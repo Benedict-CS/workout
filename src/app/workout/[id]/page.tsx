@@ -2150,7 +2150,7 @@ export default function WorkoutDetailPage({
               type="button"
               onClick={() => {
                 if (timerActive) {
-                  stopRestTimer();
+                  setTimerExpanded(true);
                 } else {
                   startRestTimer(defaultRestDuration || 150);
                 }
@@ -2160,7 +2160,7 @@ export default function WorkoutDetailPage({
                   ? "bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse font-black"
                   : "bg-[#12141c] hover:bg-[#181b26] border-[#262b3d] text-gray-300 hover:text-white"
               }`}
-              title={timerActive ? "點擊結束休息計時" : "手動啟動組間休息計時"}
+              title={timerActive ? "點擊開啟全螢幕計時 HUD" : "手動啟動組間休息計時"}
             >
               <Timer className={`w-4 h-4 ${timerActive ? "text-amber-400 animate-spin" : "text-gray-400"}`} style={timerActive ? { animationDuration: "3s" } : undefined} />
               {timerActive && timerSeconds !== null && timerSeconds > 0 ? (
@@ -3971,24 +3971,24 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 做組打勾完成後，頂部靈動快捷休息氣泡 (5秒自動消失，不遮擋下方做組、動作編輯與輸入框) */}
+      {/* 做組打勾完成後，底部快捷休息提示氣泡 (避開頂部動態島/瀏海與 Header，在大拇指最易單手操作位置) */}
       {restPromptSetId && !timerActive && !editingSet && session?.target_muscle !== "游泳" && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[94vw] animate-in slide-in-from-top-3 duration-200">
-          <div className="bg-[#12141c]/95 backdrop-blur-md border border-amber-500/50 rounded-full px-3 py-1.5 shadow-2xl flex items-center gap-1.5 ring-1 ring-amber-500/30">
+        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto w-fit max-w-[calc(100vw-1.5rem)] animate-in slide-in-from-bottom-3 duration-200">
+          <div className="bg-[#12141c]/95 backdrop-blur-md border border-amber-500/50 rounded-full px-2.5 sm:px-3 py-1.5 shadow-2xl flex items-center gap-1 sm:gap-1.5 ring-1 ring-amber-500/30 overflow-x-auto select-none">
             <button
               type="button"
               onClick={() => {
                 startRestTimer(defaultRestDuration || 90);
                 setRestPromptSetId(null);
               }}
-              className="bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-black px-3.5 py-1 rounded-full font-black text-xs shadow-md flex items-center gap-1.5 active:scale-95 cursor-pointer transition-all whitespace-nowrap shrink-0"
+              className="bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-black px-3 py-1 rounded-full font-black text-xs shadow-md flex items-center gap-1.5 active:scale-95 cursor-pointer transition-all whitespace-nowrap shrink-0"
             >
               <Timer className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
               <span className="shrink-0">
                 ⏱️ 休息 {Math.floor((defaultRestDuration || 90) / 60)}:{((defaultRestDuration || 90) % 60).toString().padStart(2, "0")}
               </span>
             </button>
-            <div className="flex items-center gap-1 text-[11px] font-mono font-bold">
+            <div className="flex items-center gap-1 text-[11px] font-mono font-bold shrink-0">
               {[60, 90, 120, 180].map((s) => (
                 <button
                   key={s}
@@ -3997,7 +3997,7 @@ export default function WorkoutDetailPage({
                     startRestTimer(s);
                     setRestPromptSetId(null);
                   }}
-                  className="px-2 py-0.5 bg-[#181b26] hover:bg-amber-500 hover:text-black text-amber-300 rounded-full border border-amber-500/30 active:scale-95 cursor-pointer transition-colors whitespace-nowrap"
+                  className="px-1.5 sm:px-2 py-0.5 bg-[#181b26] hover:bg-amber-500 hover:text-black text-amber-300 rounded-full border border-amber-500/30 active:scale-95 cursor-pointer transition-colors whitespace-nowrap"
                 >
                   {s}s
                 </button>
@@ -4015,12 +4015,143 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 🚀 休息計時器：頂部靈動懸浮膠囊 (預設置頂緊湊膠囊，不遮擋底部組數與輸入；可點擊放大遠距看) */}
-      {(((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished)) && !editingSet && session?.target_muscle !== "游泳" && (
+      {/* 🚀 休息計時器：沉浸式全螢幕 HUD 或 底部靈動懸浮膠囊 */}
+      {(((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished || timerExpanded)) && !editingSet && session?.target_muscle !== "游泳" && (
         <>
-          {/* 1. 休息結束通知 (頂部翡翠綠高亮提示) */}
-          {timerFinished ? (
-            <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 pointer-events-auto w-[92vw] max-w-sm animate-in slide-in-from-top-3 duration-200">
+          {timerExpanded ? (
+            /* 2. 專業沉浸式全螢幕 HUD (健身房放遠觀看專用，黑金/翡翠綠高對比超大字體，支援完整安全區域與直/橫螢幕) */
+            <div
+              className="fixed inset-0 z-[60] bg-[#07090e] text-white flex flex-col justify-between pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] px-4 sm:px-8 select-none animate-in fade-in duration-200 overflow-y-auto"
+            >
+              {/* 頂部導航資訊欄 */}
+              <div className="flex items-center justify-between border-b border-white/10 pb-3 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className={`p-2 rounded-xl shrink-0 ${timerFinished ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-400"}`}>
+                    {timerFinished ? (
+                      <Check className="w-5 h-5 stroke-[2.5]" />
+                    ) : (
+                      <Timer className="w-5 h-5 animate-spin" style={{ animationDuration: "3s" }} />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-black text-white truncate">
+                      {nextUpSet ? (
+                        <span className="flex items-center gap-1.5 text-amber-300">
+                          <span className="shrink-0">🔥 下組預備：</span>
+                          <span className="text-white font-bold truncate">
+                            {exercises.find((e) => e.id === nextUpSet.exercise_id)?.name || "動作"} • 第 {nextUpSet.set_order} 組
+                            {nextUpSet.weight_kg ? ` (${nextUpSet.weight_kg}kg)` : ""}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-gray-200 font-bold">{cleanSessionTitle(session.display_title, session.target_muscle)}</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-gray-400">
+                      {timerFinished ? "休息已達成 • 準備進行下一組挑戰" : "組間休息調節中 • 保持平穩深呼吸"}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setTimerExpanded(false)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 text-gray-200 hover:text-white text-xs font-bold transition-all cursor-pointer shrink-0 ml-2"
+                  title="收合回訓練記錄表"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>收合</span>
+                </button>
+              </div>
+
+              {/* 中央巨型數字時鐘主體 */}
+              <div className="my-auto py-6 sm:py-10 text-center flex flex-col items-center justify-center shrink-0">
+                <div className="relative inline-flex items-center justify-center">
+                  <span
+                    className={`tabular-nums text-8xl sm:text-[10rem] md:text-[12rem] font-black font-mono tracking-tight leading-none select-none ${
+                      timerFinished
+                        ? "text-emerald-400 drop-shadow-[0_0_40px_rgba(52,211,153,0.5)] animate-pulse"
+                        : "text-amber-400 drop-shadow-[0_0_40px_rgba(251,191,36,0.35)]"
+                    }`}
+                  >
+                    {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
+                  </span>
+                </div>
+
+                <div className="mt-3 text-xs sm:text-sm font-bold tracking-widest uppercase">
+                  {timerFinished ? (
+                    <span className="text-emerald-400 font-black animate-pulse">TIME&apos;S UP! 休息結束，準備出擊 💪</span>
+                  ) : (
+                    <span className="text-amber-400/80">組間休息倒數中</span>
+                  )}
+                </div>
+
+                {/* 快捷時間調整按鈕列 (大尺寸點擊區，手指輕鬆微調) */}
+                <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 mt-6 sm:mt-8 max-w-md w-full px-2">
+                  <button
+                    type="button"
+                    onClick={() => adjustRestSeconds(-30)}
+                    className="flex-1 min-w-[65px] py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm font-black bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 active:scale-95 transition-all cursor-pointer"
+                  >
+                    -30s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustRestSeconds(-15)}
+                    className="flex-1 min-w-[65px] py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm font-black bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 active:scale-95 transition-all cursor-pointer"
+                  >
+                    -15s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustRestSeconds(15)}
+                    className="flex-1 min-w-[65px] py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm font-black bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 active:scale-95 transition-all cursor-pointer"
+                  >
+                    +15s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustRestSeconds(30)}
+                    className="flex-1 min-w-[65px] py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm font-black bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/30 active:scale-95 transition-all cursor-pointer"
+                  >
+                    +30s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustRestSeconds(60)}
+                    className="flex-1 min-w-[65px] py-2.5 sm:py-3 rounded-2xl text-xs sm:text-sm font-black bg-amber-400/25 hover:bg-amber-400/35 text-amber-200 border border-amber-400/40 active:scale-95 transition-all cursor-pointer"
+                  >
+                    +60s
+                  </button>
+                </div>
+              </div>
+
+              {/* 底部操作主按鈕 */}
+              <div className="w-full max-w-md mx-auto space-y-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={stopRestTimer}
+                  className={`w-full py-3.5 sm:py-4 font-black text-base rounded-2xl shadow-xl flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer ${
+                    timerFinished
+                      ? "bg-emerald-400 hover:bg-emerald-300 text-black shadow-emerald-500/30 animate-pulse"
+                      : "bg-gradient-to-r from-emerald-500 to-emerald-400 hover:from-emerald-400 hover:to-emerald-300 text-black shadow-emerald-500/20"
+                  }`}
+                >
+                  <Check className="w-5 h-5 stroke-[3]" />
+                  <span>{timerFinished ? "開始下一組做組 💪" : "完成休息 • 立即開始下一組"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimerExpanded(false)}
+                  className="w-full py-2 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white text-xs font-bold rounded-xl active:scale-98 transition-all cursor-pointer"
+                >
+                  收合並返回記錄表查看組數
+                </button>
+              </div>
+            </div>
+          ) : timerFinished ? (
+            /* 1. 休息結束通知 (底部翡翠綠高亮提示) */
+            <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto w-[92vw] max-w-sm animate-in slide-in-from-bottom-2 duration-200">
               <div className="bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-4 py-2.5 shadow-2xl shadow-emerald-500/20 flex items-center justify-between text-white animate-pulse">
                 <div className="flex items-center gap-2">
                   <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
@@ -4038,80 +4169,25 @@ export default function WorkoutDetailPage({
                 </button>
               </div>
             </div>
-          ) : timerExpanded ? (
-            /* 2. 放大模式 (點擊放遠看專用，全螢幕半透明遮罩，超大數字) */
-            <div
-              className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-150"
-              onClick={() => setTimerExpanded(false)}
-            >
-              <div
-                className="bg-[#0f1118] border-2 border-amber-400/90 rounded-3xl p-6 shadow-2xl w-full max-w-sm text-center space-y-4"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between pb-2 border-b border-white/10 text-xs text-amber-400 font-bold">
-                  <div className="flex items-center gap-1.5 font-black">
-                    <Timer className="w-4 h-4 animate-spin text-amber-400" style={{ animationDuration: "3s" }} />
-                    <span>組間休息倒數</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setTimerExpanded(false)}
-                    className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-white px-2 py-0.5 rounded-lg bg-white/5 cursor-pointer"
-                  >
-                    <Minimize2 className="w-3.5 h-3.5" />
-                    <span>收合</span>
-                  </button>
-                </div>
-
-                <div className="py-4">
-                  <span className="tabular-nums text-7xl sm:text-8xl font-black font-mono tracking-widest text-amber-300 drop-shadow-[0_4px_24px_rgba(251,191,36,0.5)]">
-                    {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => adjustRestSeconds(-30)}
-                    className="flex-1 py-3 rounded-xl text-sm font-black bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 active:scale-95 transition-all cursor-pointer"
-                  >
-                    -30s
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustRestSeconds(30)}
-                    className="flex-1 py-3 rounded-xl text-sm font-black bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 border border-amber-400/40 active:scale-95 transition-all cursor-pointer"
-                  >
-                    +30s
-                  </button>
-                  <button
-                    type="button"
-                    onClick={stopRestTimer}
-                    className="py-3 px-5 rounded-xl text-sm font-black bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-600 active:scale-95 transition-all cursor-pointer"
-                  >
-                    結束
-                  </button>
-                </div>
-              </div>
-            </div>
           ) : (
-            /* 3. 預設緊湊頂部靈動膠囊 (置頂懸浮，高度僅 ~36px，完全不遮擋下方輸入與組數列表！) */
-            <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[94vw] animate-in slide-in-from-top-2 duration-150">
-              <div className="flex items-center gap-2 bg-[#0f1118]/95 backdrop-blur-md border border-amber-500/60 rounded-full px-3 py-1.5 shadow-xl text-white select-none ring-1 ring-amber-500/20">
+            /* 3. 預設緊湊底部靈動膠囊 (置底懸浮，高度 ~40px，完全不遮擋上方輸入與組數列表！) */
+            <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto w-fit max-w-[calc(100vw-1.5rem)] animate-in slide-in-from-bottom-2 duration-150">
+              <div className="flex items-center gap-1.5 sm:gap-2 bg-[#0f1118]/95 backdrop-blur-md border border-amber-500/60 rounded-full px-3 py-1.5 shadow-2xl text-white select-none ring-1 ring-amber-500/25">
                 <div
                   className="flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
                   onClick={() => setTimerExpanded(true)}
-                  title="點擊放大顯示"
+                  title="點擊全螢幕放大顯示"
                 >
                   <Timer className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
                   <span className="tabular-nums text-sm font-black font-mono text-amber-300">
                     {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
                   </span>
+                  <span className="text-[10px] text-amber-400/80 font-bold hidden sm:inline">全螢幕</span>
                 </div>
 
-                <div className="h-3.5 w-[1px] bg-white/20" />
+                <div className="h-3.5 w-[1px] bg-white/20 shrink-0" />
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => adjustRestSeconds(-30)}
@@ -4130,20 +4206,20 @@ export default function WorkoutDetailPage({
                   </button>
                 </div>
 
-                <div className="h-3.5 w-[1px] bg-white/20" />
+                <div className="h-3.5 w-[1px] bg-white/20 shrink-0" />
 
                 <button
                   type="button"
                   onClick={() => setTimerExpanded(true)}
-                  className="text-gray-400 hover:text-amber-300 p-1 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
-                  title="放大顯示（放遠看）"
+                  className="text-gray-300 hover:text-amber-300 p-1 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                  title="全螢幕放大（放遠看）"
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={stopRestTimer}
-                  className="text-gray-400 hover:text-red-400 p-1 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
+                  className="text-gray-400 hover:text-red-400 p-1 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
                   title="結束休息"
                 >
                   <X className="w-3.5 h-3.5" />
