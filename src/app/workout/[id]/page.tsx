@@ -166,8 +166,7 @@ export default function WorkoutDetailPage({
   const [showSessionNotesCard, setShowSessionNotesCard] = useState<boolean>(false);
 
   // 計時器展開/縮小顯示 (預設緊湊頂部靈動膠囊，不遮擋編輯動作與做組，可點擊放大遠距看)
-  // 休息計時器顯示模式：large (預設大字放遠看 HUD，字體 text-3xl/4xl 醒目等寬發光，不擋編輯) / compact (小巧膠囊)
-  const [timerMode, setTimerMode] = useState<"large" | "compact">("large");
+  // 休息計時器：一律直接採用大字放遠看 HUD Bar，不需縮小，放地上極清，不擋編輯操作
 
   // 槓片速算小工具狀態
   const [showPlateCalc, setShowPlateCalc] = useState(false);
@@ -4009,7 +4008,7 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 🚀 休息計時器：大字放遠看 HUD (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，且絕不遮擋上方組數列表與編輯操作) */}
+      {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
       {(((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished)) && !editingSet && session?.target_muscle !== "游泳" && (
         <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-150 select-none">
           {timerFinished ? (
@@ -4030,9 +4029,9 @@ export default function WorkoutDetailPage({
                 開始下一組
               </button>
             </div>
-          ) : timerMode === "large" ? (
-            /* 2. 【大字放遠看 HUD】：字體 text-3xl/4xl 等寬金色發光，放地上 2 公尺遠看極清，橫條高度僅約 48px，不遮擋上方任何做組與編輯 */
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-3.5 py-1.5 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
+          ) : (
+            /* 2. 【大字放遠看 HUD Bar】：字體 text-3xl/4xl 等寬金色發光，放地上 2 公尺遠看極清，橫條高度約 48px，不遮擋上方任何做組與編輯 */
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-4 py-2 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
               {/* 巨型金色等寬倒數時鐘 */}
               <div className="flex items-center gap-2 shrink-0">
                 <Timer className="w-5 h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
@@ -4065,68 +4064,15 @@ export default function WorkoutDetailPage({
 
               <div className="w-px h-6 bg-white/20 shrink-0" />
 
-              {/* 切換精簡小膠囊 & 結束休息按鈕 */}
-              <div className="flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setTimerMode("compact")}
-                  className="p-1 text-gray-400 hover:text-amber-300 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="切換為迷你小膠囊"
-                >
-                  <Minimize2 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={stopRestTimer}
-                  className="p-1 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="結束休息"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            /* 3. 【迷你小膠囊模式】：極小貼底，想要大字點擊放大即可切回放遠看大字 HUD */
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/50 rounded-full px-3 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20">
-              <div
-                className="flex items-center gap-1.5 cursor-pointer shrink-0"
-                onClick={() => setTimerMode("large")}
-                title="點擊放大為放遠看大字 HUD"
+              {/* 結束休息按鈕 */}
+              <button
+                type="button"
+                onClick={stopRestTimer}
+                className="p-1 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                title="結束休息"
               >
-                <Timer className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-                <span className="font-mono font-black text-sm text-amber-300 tracking-wider tabular-nums shrink-0">
-                  {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
-                </span>
-                <span className="text-[10px] text-amber-400/80 font-bold shrink-0">放大</span>
-              </div>
-
-              <div className="w-px h-3.5 bg-white/15 shrink-0" />
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => adjustRestSeconds(30)}
-                  className="px-1.5 py-0.5 rounded text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 active:scale-95 shrink-0"
-                >
-                  +30
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTimerMode("large")}
-                  className="p-1 text-gray-400 hover:text-amber-300 rounded-full active:scale-95 shrink-0"
-                  title="放大放遠看"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={stopRestTimer}
-                  className="p-1 text-gray-400 hover:text-red-400 rounded-full active:scale-95 shrink-0"
-                  title="結束休息"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
         </div>
