@@ -166,7 +166,8 @@ export default function WorkoutDetailPage({
   const [showSessionNotesCard, setShowSessionNotesCard] = useState<boolean>(false);
 
   // 計時器展開/縮小顯示 (預設緊湊頂部靈動膠囊，不遮擋編輯動作與做組，可點擊放大遠距看)
-  // timerExpanded removed per user request - keep page operatable at all times
+  // 休息計時器顯示模式：large (預設大字放遠看 HUD，字體 text-3xl/4xl 醒目等寬發光，不擋編輯) / compact (小巧膠囊)
+  const [timerMode, setTimerMode] = useState<"large" | "compact">("large");
 
   // 槓片速算小工具狀態
   const [showPlateCalc, setShowPlateCalc] = useState(false);
@@ -4008,62 +4009,119 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 🚀 休息計時器：極簡單行懸浮膠囊 (完全不遮擋畫面，單行乾淨排版，隨時自由操作做組與日誌) */}
+      {/* 🚀 休息計時器：大字放遠看 HUD (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，且絕不遮擋上方組數列表與編輯操作) */}
       {(((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished)) && !editingSet && session?.target_muscle !== "游泳" && (
-        <>
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-150 select-none">
           {timerFinished ? (
-            /* 1. 休息結束通知 (翡翠綠極簡單行提醒) */
-            <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-200">
-              <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0b1f14]/98 border border-emerald-400 backdrop-blur-md rounded-full px-3.5 py-1.5 shadow-2xl shadow-emerald-500/20 text-white select-none animate-pulse">
-                <Check className="w-4 h-4 text-emerald-400 stroke-[3] shrink-0" />
-                <span className="text-xs font-black text-emerald-300 shrink-0 whitespace-nowrap">休息結束！出擊下一組</span>
+            /* 1. 休息結束通知 (翡翠綠大字高亮提醒) */
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
+              <div className="flex items-center gap-2">
+                <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
+                <div className="flex flex-col">
+                  <span className="text-sm font-black text-emerald-300 shrink-0">休息結束！</span>
+                  <span className="text-[11px] text-gray-300 shrink-0">出擊下一組保持節奏 💪</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={stopRestTimer}
+                className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 shadow-lg"
+              >
+                開始下一組
+              </button>
+            </div>
+          ) : timerMode === "large" ? (
+            /* 2. 【大字放遠看 HUD】：字體 text-3xl/4xl 等寬金色發光，放地上 2 公尺遠看極清，橫條高度僅約 48px，不遮擋上方任何做組與編輯 */
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-3.5 py-1.5 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
+              {/* 巨型金色等寬倒數時鐘 */}
+              <div className="flex items-center gap-2 shrink-0">
+                <Timer className="w-5 h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
+                <span className="font-mono font-black text-3xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
+                  {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
+                </span>
+              </div>
+
+              <div className="w-px h-6 bg-white/20 shrink-0" />
+
+              {/* 快捷秒數加減大點擊區 */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => adjustRestSeconds(-15)}
+                  className="px-2 py-1.5 rounded-lg text-xs font-black text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                  title="減少 15 秒"
+                >
+                  -15
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustRestSeconds(30)}
+                  className="px-2 py-1.5 rounded-lg text-xs font-black text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-90 transition-all cursor-pointer shrink-0"
+                  title="增加 30 秒"
+                >
+                  +30
+                </button>
+              </div>
+
+              <div className="w-px h-6 bg-white/20 shrink-0" />
+
+              {/* 切換精簡小膠囊 & 結束休息按鈕 */}
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTimerMode("compact")}
+                  className="p-1 text-gray-400 hover:text-amber-300 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                  title="切換為迷你小膠囊"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={stopRestTimer}
-                  className="px-2.5 py-0.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-full active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap shadow"
+                  className="p-1 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                  title="結束休息"
                 >
-                  OK
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
           ) : (
-            /* 2. 極簡單行金邊懸浮膠囊 (不換行、小巧精緻、懸浮於導覽列上方，邊休息邊自由操作畫面) */
-            <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-150">
-              <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/50 rounded-full px-3 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
-                <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                  <Timer className="w-4 h-4 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-                  <span className="font-mono font-black text-sm text-amber-300 tracking-wider tabular-nums shrink-0">
-                    {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
-                  </span>
-                </div>
+            /* 3. 【迷你小膠囊模式】：極小貼底，想要大字點擊放大即可切回放遠看大字 HUD */
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/50 rounded-full px-3 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20">
+              <div
+                className="flex items-center gap-1.5 cursor-pointer shrink-0"
+                onClick={() => setTimerMode("large")}
+                title="點擊放大為放遠看大字 HUD"
+              >
+                <Timer className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
+                <span className="font-mono font-black text-sm text-amber-300 tracking-wider tabular-nums shrink-0">
+                  {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
+                </span>
+                <span className="text-[10px] text-amber-400/80 font-bold shrink-0">放大</span>
+              </div>
 
-                <div className="w-px h-3.5 bg-white/15 shrink-0" />
+              <div className="w-px h-3.5 bg-white/15 shrink-0" />
 
-                <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-                  <button
-                    type="button"
-                    onClick={() => adjustRestSeconds(-15)}
-                    className="px-1.5 py-0.5 rounded text-[11px] font-bold text-gray-400 hover:text-white bg-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-                    title="減少 15 秒"
-                  >
-                    -15
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustRestSeconds(30)}
-                    className="px-1.5 py-0.5 rounded text-[11px] font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-                    title="增加 30 秒"
-                  >
-                    +30
-                  </button>
-                </div>
-
-                <div className="w-px h-3.5 bg-white/15 shrink-0" />
-
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => adjustRestSeconds(30)}
+                  className="px-1.5 py-0.5 rounded text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 active:scale-95 shrink-0"
+                >
+                  +30
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimerMode("large")}
+                  className="p-1 text-gray-400 hover:text-amber-300 rounded-full active:scale-95 shrink-0"
+                  title="放大放遠看"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={stopRestTimer}
-                  className="p-1 text-gray-400 hover:text-red-400 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                  className="p-1 text-gray-400 hover:text-red-400 rounded-full active:scale-95 shrink-0"
                   title="結束休息"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -4071,7 +4129,7 @@ export default function WorkoutDetailPage({
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {/* ✏️ 修改訓練標題與場次資訊 Modal */}
