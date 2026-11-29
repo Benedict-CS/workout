@@ -173,11 +173,11 @@ export function GlobalRestTimer() {
           <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
             <button
               type="button"
-              onClick={(e) => handleAdjustSeconds(e, -15)}
+              onClick={(e) => handleAdjustSeconds(e, -30)}
               className="px-1.5 py-0.5 rounded text-[11px] font-bold text-gray-400 hover:text-white bg-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-              title="減少 15 秒"
+              title="減少 30 秒"
             >
-              -15
+              -30
             </button>
             <button
               type="button"

@@ -5,6 +5,10 @@
 
 ---
 
+> 📌 **重要開發指引**：本專案所有核心設計決策、動作拆分規則（坐姿划船機寬/窄距）、休息計時器規範（大字 HUD 不擋編輯、對稱 -30/+30）與權限規則，請參閱 [WORKOUT_RULES.md](file:///C:/Users/king/workout/WORKOUT_RULES.md)。所有接手本專案的 AI 助理均須嚴格遵守該文檔規範。
+
+---
+
 ## 🌟 核心特色 (Key Features)
 
 1. **離線優先架構 (Offline-First via Dexie.js)**

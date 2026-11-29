@@ -4046,11 +4046,11 @@ export default function WorkoutDetailPage({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => adjustRestSeconds(-15)}
+                  onClick={() => adjustRestSeconds(-30)}
                   className="px-2 py-1.5 rounded-lg text-xs font-black text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="減少 15 秒"
+                  title="減少 30 秒"
                 >
-                  -15
+                  -30
                 </button>
                 <button
                   type="button"
