@@ -1,65 +1,55 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { runFullSync } from "@/lib/db/sync";
-import { ensureDatabaseSeeded } from "@/lib/db/seed";
+import { refreshFromCloud } from "@/lib/db/cloud";
 
-const MIN_SYNC_INTERVAL_MS = 5 * 60 * 1000;
-const LAST_SYNC_ATTEMPT_KEY = "workout_last_sync_attempt";
+const MIN_REFRESH_DEBOUNCE_MS = 3_000;
+const AUTO_POLL_INTERVAL_MS = 60_000;
 
 export function AutoSyncManager() {
-  const isSyncingRef = useRef(false);
-  const lastSyncAttemptRef = useRef(0);
+  const isRefreshingRef = useRef(false);
+  const lastRefreshRef = useRef(0);
 
-  const triggerSync = async (force = false) => {
-    if (isSyncingRef.current) return;
+  const triggerRefresh = async (force = false) => {
+    if (isRefreshingRef.current) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
 
     const now = Date.now();
-    let lastAttempt = lastSyncAttemptRef.current;
-    try {
-      const storedAttempt = Number(localStorage.getItem(LAST_SYNC_ATTEMPT_KEY));
-      if (Number.isFinite(storedAttempt)) lastAttempt = Math.max(lastAttempt, storedAttempt);
-    } catch {}
-
-    if (!force && now - lastAttempt < MIN_SYNC_INTERVAL_MS) return;
+    if (!force && now - lastRefreshRef.current < MIN_REFRESH_DEBOUNCE_MS) return;
 
     try {
-      isSyncingRef.current = true;
-      lastSyncAttemptRef.current = now;
-      try {
-        localStorage.setItem(LAST_SYNC_ATTEMPT_KEY, String(now));
-      } catch {}
-      // `force` bypasses this manager's cooldown only. runFullSync has no options parameter.
-      await runFullSync();
+      isRefreshingRef.current = true;
+      lastRefreshRef.current = now;
+      await refreshFromCloud(true);
     } catch (err) {
-      console.warn("Background auto-sync skipped/failed:", err);
+      console.warn("Cloud refresh skipped/failed:", err);
     } finally {
-      isSyncingRef.current = false;
+      isRefreshingRef.current = false;
     }
   };
 
   useEffect(() => {
-    ensureDatabaseSeeded()
-      .then(() => triggerSync(false))
-      .catch((err) => console.warn("Database initialization failed:", err));
+    triggerRefresh(true);
 
-    const handleOnline = () => triggerSync(false);
+    const handleOnline = () => triggerRefresh(true);
+    const handleFocus = () => triggerRefresh(false);
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") triggerSync(false);
+      if (document.visibilityState === "visible") triggerRefresh(false);
     };
-    const handleExplicitSync = () => triggerSync(true);
+    const handleExplicitSync = () => triggerRefresh(true);
 
     window.addEventListener("online", handleOnline);
+    window.addEventListener("focus", handleFocus);
     window.addEventListener("workout:sync", handleExplicitSync);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     const intervalId = setInterval(() => {
-      if (document.visibilityState === "visible") triggerSync(false);
-    }, 10 * 60 * 1000);
+      if (document.visibilityState === "visible") triggerRefresh(false);
+    }, AUTO_POLL_INTERVAL_MS);
 
     return () => {
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("focus", handleFocus);
       window.removeEventListener("workout:sync", handleExplicitSync);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       clearInterval(intervalId);

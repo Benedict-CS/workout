@@ -19,9 +19,14 @@ import {
   SingleMetricSvgChart,
   TriMetricCorrelationSvgChart,
 } from "@/components/charts/NativeCharts";
-import { db } from "@/lib/db/schema";
-import { ensureDatabaseSeeded } from "@/lib/db/seed";
-import { runFullSync, deleteRemoteBodyWeight } from "@/lib/db/sync";
+import {
+  fetchCloudSnapshot,
+  upsertCloudBigThree,
+  upsertCloudBodyWeight,
+  deleteCloudBodyWeight,
+  upsertCloudInBody,
+  deleteCloudInBody,
+} from "@/lib/db/cloud";
 import { getStrengthStandard } from "@/lib/calc";
 import type {
   WorkoutSession,
@@ -135,31 +140,25 @@ export default function AnalyticsPage() {
     setMounted(true);
     async function loadData() {
       try {
-        try {
-          await ensureDatabaseSeeded();
-        } catch (seedErr) {
-          console.warn("Database seeding notice:", seedErr);
-        }
+        const snap = await fetchCloudSnapshot();
 
-        const b3 = await db.big_three.toArray();
-        if (b3 && b3.length > 0) setBigThree(b3[0]);
+        const b3 = snap.bigThree;
+        if (b3) setBigThree(b3);
 
-        // 讀取歷史體重數據
-        const bwList = (await db.body_weight.orderBy("date").toArray()) || [];
+        // 讀取歷史體重數據 (直接來自雲端)
+        const bwList = [...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date));
         setBodyWeights(bwList);
 
-        // 讀取 InBody 里程碑檢測紀錄
-        const ibList = (await db.inbody_records.orderBy("date").toArray()) || [];
+        // 讀取 InBody 里程碑檢測紀錄 (直接來自雲端)
+        const ibList = [...snap.inbodyRecords].sort((a, b) => a.date.localeCompare(b.date));
         setInbodyList(ibList);
 
-        const sessions = (
-          await db.sessions
-            .filter((s) => !s.deleted_at)
-            .sortBy("date")
-        ) || [];
+        const sessions = [...snap.sessions]
+          .filter((s) => !s.deleted_at)
+          .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 
         // 全歷史累計訓練總量
-        const totalCounts = { 胸: 0,背: 0, 腿: 0, 肩: 0, 游泳: 0, total: sessions.length };
+        const totalCounts = { 胸: 0, 背: 0, 腿: 0, 肩: 0, 游泳: 0, total: sessions.length };
         for (const sess of sessions) {
           const muscle = sess?.target_muscle || "";
           if (muscle.includes("胸")) totalCounts["胸"]++;
@@ -170,13 +169,11 @@ export default function AnalyticsPage() {
         }
         setAllTimeStats(totalCounts);
 
-        const allSets = (
-          await db.sets
-            .filter((s) => !s.deleted_at && typeof s.weight_kg === "number" && s.weight_kg > 0)
-            .toArray()
-        ) || [];
+        const allSets = snap.sets.filter(
+          (s) => !s.deleted_at && typeof s.weight_kg === "number" && s.weight_kg > 0
+        );
 
-        const allExercises = (await db.exercises.toArray()) || [];
+        const allExercises = snap.exercises;
 
         // 1. 每月份基本三項最高實測重量分析 (嚴格僅採計標準傳統健力三項，排除哈克/六角槓/上斜史密斯)
         const benchExIds = allExercises
@@ -232,19 +229,19 @@ export default function AnalyticsPage() {
         const latestWeight =
           validBwList.length > 0
             ? validBwList[validBwList.length - 1].weight_kg
-            : b3[0]?.body_weight_kg || 63.6;
+            : b3?.body_weight_kg || 63.6;
         const safeWeight =
           typeof latestWeight === "number" && latestWeight > 0 && isFinite(latestWeight)
             ? latestWeight
             : 63.6;
 
-        const effectiveBench = Math.max(allTimeBench, b3[0]?.bench_press_kg || 60);
-        const effectiveSquat = Math.max(allTimeSquat, b3[0]?.squat_kg || 90);
-        const effectiveDead = Math.max(allTimeDead, b3[0]?.deadlift_kg || 90);
+        const effectiveBench = Math.max(allTimeBench, b3?.bench_press_kg || 60);
+        const effectiveSquat = Math.max(allTimeSquat, b3?.squat_kg || 90);
+        const effectiveDead = Math.max(allTimeDead, b3?.deadlift_kg || 90);
         const effectiveTotal = effectiveBench + effectiveSquat + effectiveDead;
 
         const effectiveB3: BigThreeRecord = {
-          id: b3[0]?.id || "big-three-global",
+          id: b3?.id || "big-three-global",
           bench_press_kg: effectiveBench,
           squat_kg: effectiveSquat,
           deadlift_kg: effectiveDead,
@@ -253,15 +250,10 @@ export default function AnalyticsPage() {
           bench_ratio: Math.round((effectiveBench / safeWeight) * 100) / 100,
           squat_ratio: Math.round((effectiveSquat / safeWeight) * 100) / 100,
           deadlift_ratio: Math.round((effectiveDead / safeWeight) * 100) / 100,
-          updated_at: new Date().toISOString(),
-          sync_status: "pending",
+          updated_at: b3?.updated_at || new Date().toISOString(),
+          sync_status: "synced",
         };
         setBigThree(effectiveB3);
-        try {
-          await db.big_three.put(effectiveB3);
-        } catch {
-          // ignore cache put errors
-        }
 
         // 計算 PR 實測次數 (非 1RM 極限單下，標記為實際完成之組數次數)
         let bReps = 5;
@@ -343,54 +335,62 @@ export default function AnalyticsPage() {
     if (!w || w <= 0 || !newWeightDate) return;
 
     setBwSaving(true);
-    const fat = newFatValue ? parseFloat(newFatValue) : undefined;
-    const muscle = newMuscleValue ? parseFloat(newMuscleValue) : undefined;
+    try {
+      const fat = newFatValue ? parseFloat(newFatValue) : undefined;
+      const muscle = newMuscleValue ? parseFloat(newMuscleValue) : undefined;
 
-    const newRec: BodyWeightRecord = {
-      id: `bw-${newWeightDate}`,
-      date: newWeightDate,
-      weight_kg: w,
-      body_fat_pct: fat && fat > 0 ? fat : undefined,
-      skeletal_muscle_kg: muscle && muscle > 0 ? muscle : undefined,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    };
-
-    await db.body_weight.put(newRec);
-
-    // 同步更新三項中的個人體重與體重倍數比
-    const b3List = await db.big_three.toArray();
-    if (b3List.length > 0) {
-      const curB3 = b3List[0];
-      const b = curB3.bench_press_kg;
-      const s = curB3.squat_kg;
-      const d = curB3.deadlift_kg;
-      await db.big_three.update(curB3.id, {
-        body_weight_kg: w,
-        bench_ratio: b > 0 ? Math.round((b / w) * 100) / 100 : undefined,
-        squat_ratio: s > 0 ? Math.round((s / w) * 100) / 100 : undefined,
-        deadlift_ratio: d > 0 ? Math.round((d / w) * 100) / 100 : undefined,
+      const newRec: BodyWeightRecord = {
+        id: `bw-${newWeightDate}`,
+        date: newWeightDate,
+        weight_kg: w,
+        body_fat_pct: fat && fat > 0 ? fat : undefined,
+        skeletal_muscle_kg: muscle && muscle > 0 ? muscle : undefined,
+        created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      });
-    }
+        sync_status: "synced",
+      };
 
-    const updatedList = (await db.body_weight.orderBy("date").toArray()) || [];
-    setBodyWeights(updatedList);
-    setNewWeightValue("");
-    setNewFatValue("");
-    setNewMuscleValue("");
-    setBwSaving(false);
-    runFullSync().catch(() => {});
+      await upsertCloudBodyWeight(newRec);
+
+      const snap = await fetchCloudSnapshot(false);
+      if (snap.bigThree) {
+        const curB3 = snap.bigThree;
+        const b = curB3.bench_press_kg;
+        const s = curB3.squat_kg;
+        const d = curB3.deadlift_kg;
+        const updatedB3: BigThreeRecord = {
+          ...curB3,
+          body_weight_kg: w,
+          bench_ratio: b > 0 ? Math.round((b / w) * 100) / 100 : undefined,
+          squat_ratio: s > 0 ? Math.round((s / w) * 100) / 100 : undefined,
+          deadlift_ratio: d > 0 ? Math.round((d / w) * 100) / 100 : undefined,
+          updated_at: new Date().toISOString(),
+          sync_status: "synced",
+        };
+        await upsertCloudBigThree(updatedB3);
+        setBigThree(updatedB3);
+      }
+
+      setBodyWeights([...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date)));
+      setNewWeightValue("");
+      setNewFatValue("");
+      setNewMuscleValue("");
+    } catch (err: any) {
+      alert(`雲端儲存體重失敗：${err?.message || err}`);
+    } finally {
+      setBwSaving(false);
+    }
   }
 
   async function handleDeleteBodyWeight(id: string) {
     if (!confirm("確定刪除此筆體重紀錄？")) return;
-    await db.body_weight.delete(id);
-    deleteRemoteBodyWeight(id).catch(() => {});
-    runFullSync().catch(() => {});
-    const updatedList = (await db.body_weight.orderBy("date").toArray()) || [];
-    setBodyWeights(updatedList);
+    try {
+      await deleteCloudBodyWeight(id);
+      const snap = await fetchCloudSnapshot(false);
+      setBodyWeights([...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date)));
+    } catch (err: any) {
+      alert(`雲端刪除體重失敗：${err?.message || err}`);
+    }
   }
 
   async function handleAddInbody() {
@@ -399,46 +399,55 @@ export default function AnalyticsPage() {
     if (!w || !smm || !newIbDate) return;
 
     setInbodySaving(true);
-    const fatPct = newIbFatPct ? parseFloat(newIbFatPct) : 17.0;
-    const score = newIbScore ? parseInt(newIbScore) : 78;
-    const fatMass = Math.round(((w * fatPct) / 100) * 10) / 10;
-    const timingInfo = getInBodyTimingInfo(newIbTiming, newIbTime);
+    try {
+      const fatPct = newIbFatPct ? parseFloat(newIbFatPct) : 17.0;
+      const score = newIbScore ? parseInt(newIbScore) : 78;
+      const fatMass = Math.round(((w * fatPct) / 100) * 10) / 10;
+      const timingInfo = getInBodyTimingInfo(newIbTiming, newIbTime);
 
-    const newRec: InBodyRecord = {
-      id: `inbody-${newIbDate}-${(newIbTime || "1200").replace(":", "")}`,
-      date: newIbDate,
-      time: newIbTime || "12:00",
-      weight_kg: w,
-      skeletal_muscle_kg: smm,
-      body_fat_mass_kg: fatMass,
-      body_fat_pct: fatPct,
-      body_water_l: newIbWater ? parseFloat(newIbWater) : undefined,
-      inbody_score: score,
-      timing: timingInfo.timing,
-      condition_label: timingInfo.fullLabel,
-      estimated_net_weight_kg: w,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    };
+      const newRec: InBodyRecord = {
+        id: `inbody-${newIbDate}-${(newIbTime || "1200").replace(":", "")}`,
+        date: newIbDate,
+        time: newIbTime || "12:00",
+        weight_kg: w,
+        skeletal_muscle_kg: smm,
+        body_fat_mass_kg: fatMass,
+        body_fat_pct: fatPct,
+        body_water_l: newIbWater ? parseFloat(newIbWater) : undefined,
+        inbody_score: score,
+        timing: timingInfo.timing,
+        condition_label: timingInfo.fullLabel,
+        estimated_net_weight_kg: w,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
 
-    await db.inbody_records.put(newRec);
-    const updated = (await db.inbody_records.orderBy("date").toArray()) || [];
-    setInbodyList(updated);
-    setNewIbWeight("");
-    setNewIbSmm("");
-    setNewIbFatPct("");
-    setNewIbWater("");
-    setNewIbScore("");
-    setShowInbodyForm(false);
-    setInbodySaving(false);
+      await upsertCloudInBody(newRec);
+      const snap = await fetchCloudSnapshot(false);
+      setInbodyList([...snap.inbodyRecords].sort((a, b) => a.date.localeCompare(b.date)));
+      setNewIbWeight("");
+      setNewIbSmm("");
+      setNewIbFatPct("");
+      setNewIbWater("");
+      setNewIbScore("");
+      setShowInbodyForm(false);
+    } catch (err: any) {
+      alert(`雲端儲存 InBody 失敗：${err?.message || err}`);
+    } finally {
+      setInbodySaving(false);
+    }
   }
 
   async function handleDeleteInbody(id: string) {
     if (!confirm("確定刪除此筆 InBody 檢測紀錄？")) return;
-    await db.inbody_records.delete(id);
-    const updated = (await db.inbody_records.orderBy("date").toArray()) || [];
-    setInbodyList(updated);
+    try {
+      await deleteCloudInBody(id);
+      const snap = await fetchCloudSnapshot(false);
+      setInbodyList([...snap.inbodyRecords].sort((a, b) => a.date.localeCompare(b.date)));
+    } catch (err: any) {
+      alert(`雲端刪除 InBody 失敗：${err?.message || err}`);
+    }
   }
 
   // 乾淨安全提取體重列表

@@ -12,7 +12,7 @@ import {
   Play,
   Dumbbell,
 } from "lucide-react";
-import { db } from "@/lib/db/schema";
+import { getActiveInProgressSession } from "@/lib/db/cloud";
 
 export function BottomNav() {
   const pathname = usePathname();
@@ -28,41 +28,33 @@ export function BottomNav() {
 
   useEffect(() => {
     function checkActive() {
-      const stored = localStorage.getItem("active_workout_session_id");
-      if (stored) {
-        db.sessions
-          .get(stored)
-          .then((sess) => {
-            if (sess && !sess.deleted_at && sess.status === "in_progress") {
-              setActiveSessionId(stored);
-            } else {
+      getActiveInProgressSession()
+        .then((sess) => {
+          if (sess && !sess.deleted_at && sess.status === "in_progress") {
+            setActiveSessionId(sess.id);
+            try {
+              localStorage.setItem("active_workout_session_id", sess.id);
+              localStorage.setItem("active_workout_session_title", sess.display_title);
+            } catch {}
+          } else {
+            try {
               localStorage.removeItem("active_workout_session_id");
               localStorage.removeItem("active_workout_session_title");
-              setActiveSessionId(null);
-            }
-          })
-          .catch(() => setActiveSessionId(stored));
-      } else {
-        db.sessions
-          .filter((s) => !s.deleted_at && s.status === "in_progress")
-          .toArray()
-          .then((list) => {
-            if (list.length > 0) {
-              setActiveSessionId(list[list.length - 1].id);
-            } else {
-              setActiveSessionId(null);
-            }
-          })
-          .catch(() => setActiveSessionId(null));
-      }
+            } catch {}
+            setActiveSessionId(null);
+          }
+        })
+        .catch(() => {});
     }
 
     checkActive();
     window.addEventListener("storage", checkActive);
     window.addEventListener("workout_session_update", checkActive);
+    window.addEventListener("workout:data_changed", checkActive);
     return () => {
       window.removeEventListener("storage", checkActive);
       window.removeEventListener("workout_session_update", checkActive);
+      window.removeEventListener("workout:data_changed", checkActive);
     };
   }, [pathname]);
 
