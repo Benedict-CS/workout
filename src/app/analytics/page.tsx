@@ -656,12 +656,12 @@ export default function AnalyticsPage() {
       {/* 個人三項 PR 基準 & 體重倍數卡片 (動態計算 + 實測次數注記) */}
       {bigThree && (
         <section className="bg-[#12141c] border border-amber-500/30 rounded-2xl p-4 space-y-2.5 shadow-md">
-          <div className="flex items-center justify-between border-b border-[#262b3d]/60 pb-2">
-            <div className="flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-amber-400" />
+          <div className="flex items-center justify-between flex-wrap gap-1.5 border-b border-[#262b3d]/60 pb-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
               <h2 className="text-sm font-bold text-gray-100">個人三項 PR 基準 & 體重倍數</h2>
             </div>
-            <span className="text-[11px] text-gray-400">
+            <span className="text-[11px] text-gray-400 whitespace-nowrap">
               基準體重：<span className="text-white font-bold">{bigThree.body_weight_kg || 63.6} kg</span>
             </span>
           </div>
@@ -823,12 +823,12 @@ export default function AnalyticsPage() {
 
       {/* 體重追蹤與成長趨勢 (固定晨起空腹量測基準) */}
       <section className="bg-[#12141c] border border-cyan-500/30 rounded-2xl p-4 space-y-3.5 shadow-md">
-        <div className="flex items-center justify-between border-b border-[#262b3d]/60 pb-2.5">
+        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#262b3d]/60 pb-2.5">
           <div className="flex items-center gap-2">
-            <Scale className="w-4 h-4 text-cyan-400" />
+            <Scale className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="text-sm font-bold text-gray-100">體重追蹤與成長趨勢</h2>
           </div>
-          <span className="text-[10px] text-gray-400 bg-[#181b26] px-2 py-0.5 rounded border border-[#262b3d]">
+          <span className="text-[10px] text-gray-400 bg-[#181b26] px-2 py-0.5 rounded border border-[#262b3d] whitespace-nowrap">
             晨起空腹基準
           </span>
         </div>
@@ -941,7 +941,7 @@ export default function AnalyticsPage() {
         {/* 快速記錄體重 / 體脂 / 骨骼肌 輸入列 */}
         <div className="space-y-2 pt-2 border-t border-[#262b3d]/40">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div>
+            <div className="col-span-2 sm:col-span-1">
               <label className="text-[10px] text-gray-400 block mb-1">日期</label>
               <input
                 type="date"
@@ -1051,21 +1051,21 @@ export default function AnalyticsPage() {
       {/* ⭐ InBody 身體組成檢測里程碑 (八點多頻電極實測專區) */}
       <section className="bg-[#12141c] border border-emerald-500/30 rounded-2xl p-4 space-y-3.5 shadow-md">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#262b3d]/60 pb-2.5">
-          <div className="flex items-center gap-2">
-            <Award className="w-4 h-4 text-emerald-400" />
+        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#262b3d]/60 pb-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <Award className="w-4 h-4 text-emerald-400 shrink-0" />
             <h2 className="text-sm font-bold text-gray-100">
               InBody 身體組成里程碑
             </h2>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30 font-bold">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30 font-bold whitespace-nowrap">
               InBody 實測 ({inbodyList.length} 次)
             </span>
             <button
               type="button"
               onClick={() => setShowInbodyForm(!showInbodyForm)}
-              className="text-[10px] text-emerald-300 hover:text-white bg-[#181b26] hover:bg-emerald-500/20 px-2 py-0.5 rounded border border-[#262b3d] flex items-center gap-1 transition-colors cursor-pointer"
+              className="text-[10px] text-emerald-300 hover:text-white bg-[#181b26] hover:bg-emerald-500/20 px-2 py-0.5 rounded border border-[#262b3d] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-2.5 h-2.5 stroke-[3]" />
               <span>新增紀錄</span>
@@ -1076,21 +1076,21 @@ export default function AnalyticsPage() {
         {/* Latest InBody Hero Highlight Card */}
         {latestInbody && (
           <div className="bg-gradient-to-br from-[#181b26] to-[#141824] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
-            <div className="flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2">
-                <span className="font-mono font-bold text-gray-200">
+            <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <span className="font-mono font-bold text-gray-200 whitespace-nowrap">
                   {latestInbody.date} {latestInbody.time}
                 </span>
                 {(() => {
                   const tInfo = getInBodyTimingInfo(latestInbody.timing, latestInbody.time);
                   return (
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${tInfo.badgeClass}`}>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${tInfo.badgeClass}`}>
                       {tInfo.fullLabel}
                     </span>
                   );
                 })()}
               </div>
-              <span className="text-[11px] text-gray-400">
+              <span className="text-[11px] text-gray-400 whitespace-nowrap">
                 身體總評分：
                 <span className="text-emerald-400 font-black text-sm">
                   {latestInbody.inbody_score || 78}
@@ -1133,7 +1133,7 @@ export default function AnalyticsPage() {
                 </span>
               </div>
 
-              <div className="bg-[#0f1118] p-2.5 rounded-lg border border-cyan-500/30">
+              <div className="col-span-2 sm:col-span-1 bg-[#0f1118] p-2.5 rounded-lg border border-cyan-500/30">
                 <span className="text-[10px] text-cyan-400 block mb-0.5 font-bold">體重成長幅度</span>
                 <span className="text-base font-black text-cyan-300">
                   {inbodyWeightDiff > 0 ? `+${inbodyWeightDiff}` : inbodyWeightDiff}
@@ -1249,12 +1249,12 @@ export default function AnalyticsPage() {
 
         {/* 檢測時段基準線篩選 (解決空腹 vs 午餐後水分與體重干擾) */}
         <div className="flex items-center justify-between flex-wrap gap-2 pt-1 border-t border-[#262b3d]/40">
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-[11px] text-gray-400 font-medium">時段基準：</span>
+          <div className="flex items-center gap-1.5 flex-wrap text-xs">
+            <span className="text-[11px] text-gray-400 font-medium whitespace-nowrap">時段基準：</span>
             <button
               type="button"
               onClick={() => setInbodyTimingFilter("all")}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
+              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
                 inbodyTimingFilter === "all"
                   ? "bg-gray-200 text-black font-black"
                   : "bg-[#181b26] text-gray-400 hover:text-gray-200 border border-[#262b3d]"
@@ -1265,7 +1265,7 @@ export default function AnalyticsPage() {
             <button
               type="button"
               onClick={() => setInbodyTimingFilter("morning_fasting")}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
                 inbodyTimingFilter === "morning_fasting"
                   ? "bg-purple-500 text-white font-black shadow-sm"
                   : "bg-purple-500/10 text-purple-300 hover:bg-purple-500/20 border border-purple-500/30"
@@ -1277,7 +1277,7 @@ export default function AnalyticsPage() {
             <button
               type="button"
               onClick={() => setInbodyTimingFilter("after_lunch")}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
                 inbodyTimingFilter === "after_lunch"
                   ? "bg-blue-500 text-white font-black shadow-sm"
                   : "bg-blue-500/10 text-blue-300 hover:bg-blue-500/20 border border-blue-500/30"
@@ -1596,28 +1596,28 @@ export default function AnalyticsPage() {
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-3 text-[11px]">
-                    <span className="text-gray-300">
+                  <div className="flex items-center flex-wrap justify-between sm:justify-end gap-x-2.5 gap-y-1 text-[11px]">
+                    <span className="text-gray-300 whitespace-nowrap">
                       實測 <strong className="text-white">{ib.weight_kg}kg</strong>
                     </span>
-                    <span className="text-emerald-400 font-bold">
+                    <span className="text-emerald-400 font-bold whitespace-nowrap">
                       骨骼肌 {ib.skeletal_muscle_kg}kg
                     </span>
-                    <span className="text-amber-400 font-medium">
+                    <span className="text-amber-400 font-medium whitespace-nowrap">
                       體脂 {ib.body_fat_pct}%
                     </span>
                     {ib.body_water_l ? (
-                      <span className="text-sky-400 font-medium">
+                      <span className="text-sky-400 font-medium whitespace-nowrap">
                         水重 {ib.body_water_l}L
                       </span>
                     ) : null}
-                    <span className="text-gray-400 bg-[#12141c] px-1.5 py-0.5 rounded text-[10px]">
+                    <span className="text-gray-400 bg-[#12141c] px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap">
                       {ib.inbody_score || 78} 分
                     </span>
                     <button
                       type="button"
                       onClick={() => handleDeleteInbody(ib.id)}
-                      className="text-gray-500 hover:text-red-400 transition-colors cursor-pointer pl-1"
+                      className="text-gray-500 hover:text-red-400 transition-colors cursor-pointer pl-1 shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

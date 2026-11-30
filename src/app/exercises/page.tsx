@@ -635,18 +635,18 @@ export default function ExercisesPage() {
       </div>
 
       {/* 頁面標題與自訂新增按鈕 */}
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2 flex-wrap">
             <span>精選動作庫</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-bold">
+            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-bold whitespace-nowrap">
               {stats.length} 動作
             </span>
           </h1>
           <p className="text-xs text-gray-400 mt-0.5">專注核心動作、實測最高重量紀錄</p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowCalculator(true)}
@@ -880,8 +880,8 @@ export default function ExercisesPage() {
                     </button>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-black text-gray-100 text-sm sm:text-base tracking-tight truncate">
+                      <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                        <h3 className="font-black text-gray-100 text-sm sm:text-base tracking-tight break-words leading-snug">
                           {item.exercise.name}
                         </h3>
 
@@ -948,7 +948,7 @@ export default function ExercisesPage() {
                     </div>
                   ) : item.isAssisted ? (
                     <div
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-purple-500/10 border border-purple-500/30 text-xs text-purple-300"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-purple-500/10 border border-purple-500/30 text-xs text-purple-300 flex-wrap"
                       title="反向配重：配重為輔助減重磅數"
                     >
                       <Trophy className="w-3.5 h-3.5 text-purple-400 shrink-0" />
@@ -1002,7 +1002,7 @@ export default function ExercisesPage() {
                       );
                     })()
                   ) : item.totalSets > 0 ? (
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex-wrap">
                       <Trophy className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       <span>
                         歷史最佳 PR:{" "}

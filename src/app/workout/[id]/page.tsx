@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import {
   fetchCloudSnapshot,
+  refreshFromCloud,
   upsertCloudSession,
   deleteCloudSession,
   upsertCloudExercise,
@@ -478,12 +479,18 @@ export default function WorkoutDetailPage({
   useEffect(() => {
     let isCancelled = false;
 
-    async function load() {
+    async function load(forceFull = false) {
       try {
-        const snap = await fetchCloudSnapshot(true);
+        let snap = await fetchCloudSnapshot(forceFull);
         if (isCancelled) return;
 
-        const sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
+        let sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
+        if (!sess && !forceFull) {
+          const refreshed = await refreshFromCloud(false);
+          if (isCancelled) return;
+          snap = refreshed.snapshot;
+          sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
+        }
 
         if (!sess) {
           if (!isCancelled) {
@@ -621,10 +628,15 @@ export default function WorkoutDetailPage({
 
     load();
 
-    // 監聽手機鎖屏喚醒與切回視窗，自動保持同步
-    function handleVisibility() {
+    // 監聽手機鎖屏喚醒與切回視窗，執行輕量 Delta 同步 (僅拉取有變動之資料，極低 Egress)
+    async function handleVisibility() {
       if (document.visibilityState === "visible") {
-        load();
+        try {
+          const { changed } = await refreshFromCloud(false);
+          if (changed && !isCancelled) {
+            await load(false);
+          }
+        } catch {}
       }
     }
     document.addEventListener("visibilitychange", handleVisibility);
@@ -2335,8 +2347,8 @@ export default function WorkoutDetailPage({
                       {exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : "動作")}
                     </h3>
                     {exSets.some((s) => isSetNewPR(s)) && (
-                      <span className="text-[10px] font-black text-amber-300 bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0 shadow-sm animate-pulse">
-                        <Trophy className="w-3.5 h-3.5 text-amber-300" />
+                      <span className="text-[10px] font-black text-amber-300 bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0 shadow-sm animate-pulse whitespace-nowrap">
+                        <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                         <span>破紀錄 PR</span>
                       </span>
                     )}
@@ -2436,7 +2448,7 @@ export default function WorkoutDetailPage({
                     return (
                       <div
                         key={s.id}
-                        className={`px-3 py-2.5 rounded-xl border transition-all duration-300 relative ${
+                        className={`px-2.5 sm:px-3 py-2.5 rounded-xl border transition-all duration-300 relative ${
                           isPR
                             ? isCurrent
                               ? "bg-gradient-to-r from-amber-950/40 via-[#14261f] to-amber-950/40 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.35)] ring-2 ring-amber-400/80"
@@ -2451,7 +2463,7 @@ export default function WorkoutDetailPage({
                         } ${isRecentPR ? "animate-pulse ring-2 ring-amber-400 shadow-[0_0_28px_rgba(245,158,11,0.55)] scale-[1.01]" : ""}`}
                       >
                         {/* 主行：勾 + 序號 + 重量文字 + 右側按鈕 */}
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
                           {/* 打勾按鈕 — 加大為 w-7 h-7 提升健身房單手點擊體驗 */}
                           <button
                             type="button"
@@ -2473,14 +2485,14 @@ export default function WorkoutDetailPage({
                             <span className="text-xs text-cyan-400 shrink-0">🏊</span>
                           ) : isWarmup ? (
                             <span
-                              className="font-mono text-[11px] font-black px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/40 shrink-0"
+                              className="font-mono text-[10px] sm:text-[11px] font-black px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/40 shrink-0 whitespace-nowrap"
                               title="熱身/準備組 (不計入正式組序號)"
                             >
                               {warmupLabel}
                             </span>
                           ) : (
                             <span
-                              className={`font-mono font-bold ${isCurrent ? "text-emerald-400 font-black" : "text-gray-400"} w-5 shrink-0 text-xs sm:text-sm`}
+                              className={`font-mono font-bold ${isCurrent ? "text-emerald-400 font-black" : "text-gray-400"} w-5 shrink-0 text-xs sm:text-sm whitespace-nowrap`}
                               title={`第 ${formalIndex} 正式組`}
                             >
                               #{formalIndex}
@@ -2488,8 +2500,8 @@ export default function WorkoutDetailPage({
                           )}
 
                           {/* 重量文字：稍微放大至 text-sm，允許換行不截斷 */}
-                          <div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap">
-                            <span className={`text-[13px] sm:text-sm font-bold break-words ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
+                          <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                            <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
                               {cleanSetDisplay(s, exercise)}
                             </span>
                             {s.notes && (
@@ -2499,7 +2511,7 @@ export default function WorkoutDetailPage({
                             )}
                           </div>
 
-                          {/* 右側：完成標記（桌機） + 編輯 + 刪除 */}
+                          {/* 右側：完成標記（桌機） + 上下微調 + 編輯 + 刪除 */}
                           <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                             {isCurrent && (
                               <button
@@ -2515,7 +2527,7 @@ export default function WorkoutDetailPage({
                               type="button"
                               disabled={sIdx === 0}
                               onClick={() => handleMoveSet(s.id, "up")}
-                              className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
+                              className="text-gray-500 hover:text-white disabled:opacity-20 p-0.5 sm:p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
                               title="此組上移"
                             >
                               <ChevronUp className="w-3.5 h-3.5" />
@@ -2524,21 +2536,21 @@ export default function WorkoutDetailPage({
                               type="button"
                               disabled={sIdx === exSets.length - 1}
                               onClick={() => handleMoveSet(s.id, "down")}
-                              className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
+                              className="text-gray-500 hover:text-white disabled:opacity-20 p-0.5 sm:p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
                               title="此組下移"
                             >
                               <ChevronDown className="w-3.5 h-3.5" />
                             </button>
                             <button
                               onClick={() => handleStartEditSet(s)}
-                              className="text-gray-400 hover:text-amber-400 p-1.5 rounded-lg hover:bg-[#202533] transition-colors"
+                              className="text-gray-400 hover:text-amber-400 p-1 sm:p-1.5 rounded-lg hover:bg-[#202533] transition-colors"
                               title="修改此組"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
                               onClick={() => handleDeleteSet(s.id)}
-                              className="text-gray-400 hover:text-red-400 p-1.5 rounded-lg hover:bg-red-950/30 transition-colors"
+                              className="text-gray-400 hover:text-red-400 p-1 sm:p-1.5 rounded-lg hover:bg-red-950/30 transition-colors"
                               title="刪除"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -2548,10 +2560,10 @@ export default function WorkoutDetailPage({
 
                         {/* 副行：上次紀錄 + PR + 進行中/完成 徽章 */}
                         {(matchingGhost || isSetNewPR(s) || isCurrent || isDone || s.set_type === "drop") && (
-                          <div className="flex items-center gap-2 mt-1.5 ml-9 flex-wrap text-xs">
+                          <div className="flex items-center gap-1.5 sm:gap-2 mt-1.5 ml-8 sm:ml-9 flex-wrap text-xs">
                             {matchingGhost && (
                               <span
-                                className={`text-[11px] font-medium ${
+                                className={`text-[11px] font-medium break-words ${
                                   isCurrent ? "text-amber-300 font-bold" : "text-gray-400"
                                 }`}
                                 title={`上次此組實測：${cleanSetDisplay(matchingGhost)}`}
@@ -2564,7 +2576,7 @@ export default function WorkoutDetailPage({
                               if (prDetails.isPR) {
                                 return (
                                   <span
-                                    className="px-2 py-0.5 rounded-lg text-[11px] font-black bg-gradient-to-r from-amber-500/25 via-yellow-500/30 to-amber-500/25 text-amber-300 border border-amber-400/60 flex items-center gap-1 shadow-md shadow-amber-500/10 animate-pulse"
+                                    className="px-2 py-0.5 rounded-lg text-[11px] font-black bg-gradient-to-r from-amber-500/25 via-yellow-500/30 to-amber-500/25 text-amber-300 border border-amber-400/60 flex items-center gap-1 shadow-md shadow-amber-500/10 animate-pulse whitespace-nowrap"
                                     title={`突破個人歷史紀錄！(原最高：${prDetails.prevText})`}
                                   >
                                     <Trophy className="w-3 h-3 text-amber-300 shrink-0" />
@@ -2575,17 +2587,17 @@ export default function WorkoutDetailPage({
                               return null;
                             })()}
                             {s.set_type === "drop" && (
-                              <span className="bg-amber-500/20 text-amber-300 text-[11px] px-1.5 py-0.5 rounded font-bold">
+                              <span className="bg-amber-500/20 text-amber-300 text-[11px] px-1.5 py-0.5 rounded font-bold whitespace-nowrap">
                                 遞減
                               </span>
                             )}
                             {isCurrent && (
-                              <span className="bg-emerald-500 text-black text-[11px] font-black px-1.5 py-0.5 rounded-md animate-pulse">
+                              <span className="bg-emerald-500 text-black text-[11px] font-black px-1.5 py-0.5 rounded-md animate-pulse whitespace-nowrap">
                                 進行中
                               </span>
                             )}
                             {isDone && (
-                              <span className="text-[11px] text-emerald-400 font-bold">
+                              <span className="text-[11px] text-emerald-400 font-bold whitespace-nowrap">
                                 已完成 ✓
                               </span>
                             )}
@@ -2651,20 +2663,20 @@ export default function WorkoutDetailPage({
         </div>
       ) : (
         /* 額外組數新增面板 (如加碼動作或臨時加組) */
-        <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-3 shadow-lg">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-black text-gray-300 uppercase tracking-wider flex items-center gap-1.5">
-              <Plus className="w-4 h-4 text-emerald-400 stroke-[3]" />
-              <span>＋ 新增組數 (加碼動作或臨時加組)</span>
+        <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3.5 sm:p-4 space-y-3 shadow-lg">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h4 className="text-xs font-black text-gray-300 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
+              <Plus className="w-4 h-4 text-emerald-400 stroke-[3] shrink-0" />
+              <span>＋ 新增組數 (加碼或臨時加組)</span>
             </h4>
 
             <button
               type="button"
               onClick={handleRepeatLastSet}
-              className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-emerald-400 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95"
+              className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-emerald-400 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95 shrink-0 whitespace-nowrap"
               title="重複上一組"
             >
-              <Repeat className="w-3 h-3" />
+              <Repeat className="w-3 h-3 shrink-0" />
               <span>重複上一組</span>
             </button>
           </div>
@@ -2712,13 +2724,13 @@ export default function WorkoutDetailPage({
               </div>
 
               {/* 動作快速搜尋 */}
-              <div className="relative shrink-0">
+              <div className="relative flex-1 sm:flex-initial min-w-[125px] max-w-[180px] sm:max-w-none">
                 <input
                   type="text"
                   placeholder="搜尋動作..."
                   value={dockExerciseSearch}
                   onChange={(e) => setDockExerciseSearch(e.target.value)}
-                  className="w-24 sm:w-28 bg-[#181b26] border border-[#262b3d] text-white text-[11px] rounded-lg pl-2 pr-5 py-1 outline-none focus:border-emerald-500 placeholder-gray-500"
+                  className="w-full sm:w-32 bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-lg pl-2.5 pr-6 py-1 outline-none focus:border-emerald-500 placeholder-gray-500"
                 />
                 {dockExerciseSearch && (
                   <button
@@ -2816,13 +2828,13 @@ export default function WorkoutDetailPage({
             if (!targetGhost || (!targetGhost.weight_kg && !targetGhost.reps)) return null;
 
             return (
-              <div className="flex items-center justify-between bg-gradient-to-r from-[#141b2b] to-[#121622] border border-cyan-500/30 px-3 py-1.5 rounded-xl text-xs shadow-sm">
-                <div className="flex items-center gap-1.5 text-gray-300">
+              <div className="flex items-center justify-between gap-2 bg-gradient-to-r from-[#141b2b] to-[#121622] border border-cyan-500/30 px-3 py-1.5 rounded-xl text-xs shadow-sm">
+                <div className="flex items-center gap-1.5 text-gray-300 min-w-0 flex-1 flex-wrap">
                   <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                   <span className="text-[11px] text-gray-400">
                     上次{ghostSessionMap[selectedExId]?.location ? ` (${ghostSessionMap[selectedExId].location})` : ""}第 {Math.min(currentExSets.length + 1, ghostSets.length)} 組：
                   </span>
-                  <strong className="text-white font-mono font-bold">
+                  <strong className="text-white font-mono font-bold whitespace-nowrap">
                     {targetGhost.weight_kg > 0 ? `${targetGhost.weight_kg}kg` : "自重"} × {targetGhost.reps}下
                   </strong>
                 </div>
@@ -2843,7 +2855,7 @@ export default function WorkoutDetailPage({
                     if (targetGhost.reps > 0) setInputReps(targetGhost.reps.toString());
                     if (targetGhost.set_type) setInputType(targetGhost.set_type);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] active:scale-95 transition-all cursor-pointer flex items-center gap-1 shrink-0"
+                  className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] active:scale-95 transition-all cursor-pointer flex items-center gap-1 shrink-0 whitespace-nowrap"
                   title="帶入上次實測重量次數"
                 >
                   <Copy className="w-3 h-3 text-cyan-400" />
@@ -2853,28 +2865,10 @@ export default function WorkoutDetailPage({
             );
           })()}
 
-          {/* 主輸入框：重量 (Kg) 與 次數 (次) - 附帶極速微調步進鈕 */}
+          {/* 主輸入框：重量 (Kg) 與 次數 (下) — 極簡乾淨不擠壓 */}
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs text-gray-300 font-bold">重量 (Kg)</label>
-                <div className="flex items-center gap-1">
-                  {[-5, -2.5, 2.5, 5].map((delta) => (
-                    <button
-                      key={delta}
-                      type="button"
-                      onClick={() => {
-                        const cur = parseFloat(inputWeight) || 0;
-                        const next = Math.max(0, Math.round((cur + delta) * 10) / 10);
-                        setInputWeight(next > 0 ? next.toString() : "");
-                      }}
-                      className="text-[9px] px-1.5 py-0.5 rounded bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-300 font-mono font-bold active:scale-95 cursor-pointer"
-                    >
-                      {delta > 0 ? `+${delta}` : delta}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <label className="text-xs text-gray-300 font-bold block mb-1">重量 (Kg)</label>
               <input
                 type="number"
                 step="any"
@@ -2888,25 +2882,7 @@ export default function WorkoutDetailPage({
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs text-gray-300 font-bold">次數 (下)</label>
-                <div className="flex items-center gap-1">
-                  {[-1, 1, 2].map((delta) => (
-                    <button
-                      key={delta}
-                      type="button"
-                      onClick={() => {
-                        const cur = parseInt(inputReps, 10) || 0;
-                        const next = Math.max(0, cur + delta);
-                        setInputReps(next > 0 ? next.toString() : "");
-                      }}
-                      className="text-[9px] px-1.5 py-0.5 rounded bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-300 font-mono font-bold active:scale-95 cursor-pointer"
-                    >
-                      {delta > 0 ? `+${delta}` : delta}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <label className="text-xs text-gray-300 font-bold block mb-1">次數 (下)</label>
               <input
                 type="number"
                 inputMode="numeric"
@@ -2955,6 +2931,7 @@ export default function WorkoutDetailPage({
                 { label: "力竭", cls: "hover:border-purple-500/50 hover:text-purple-300" },
                 { label: "感受佳", cls: "hover:border-emerald-500/50 hover:text-emerald-300" },
                 { label: "感受差", cls: "hover:border-red-500/50 hover:text-red-300" },
+                { label: "中間有休", cls: "hover:border-cyan-500/50 hover:text-cyan-300" },
               ].map(({ label, cls }) => (
                 <button
                   key={label}
@@ -2994,8 +2971,8 @@ export default function WorkoutDetailPage({
             {/* 🏋️ 槓片速算展開面板 (Barbell Plate Calculator) */}
             {showPlateCalc && (
               <div className="bg-[#10131d] border border-cyan-500/40 rounded-xl p-3 space-y-2.5 animate-in fade-in duration-150 shadow-lg">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-cyan-300 font-bold flex items-center gap-1.5">
+                <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+                  <span className="text-cyan-300 font-bold flex items-center gap-1.5 whitespace-nowrap">
                     <Calculator className="w-3.5 h-3.5 text-cyan-400" />
                     <span>槓片速算 (單邊加掛)</span>
                   </span>
@@ -3071,8 +3048,8 @@ export default function WorkoutDetailPage({
 
           {/* ⭐ 支援在同一組內增加多個欄位 (休 / 補 / 遞減) */}
           <div className="space-y-2 pt-1 border-t border-[#262b3d]/60">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[11px] text-gray-400 font-bold">同一組附加欄位：</span>
+            <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+              <span className="text-[11px] text-gray-400 font-bold whitespace-nowrap">同一組附加欄位：</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -3121,7 +3098,7 @@ export default function WorkoutDetailPage({
                 key={idx}
                 className="bg-[#181b26] p-2 rounded-xl border border-[#262b3d] flex items-center justify-between gap-2 text-xs"
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                   <span className={`px-1.5 py-0.5 rounded font-black text-[10px] ${
                     field.mode === "休" ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" :
                     field.mode === "補" ? "bg-blue-500/20 text-blue-300 border border-blue-500/40" :
@@ -3318,7 +3295,7 @@ export default function WorkoutDetailPage({
                 className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-amber-400"
               />
               <div className="flex items-center gap-1 flex-wrap pt-1.5">
-                {["剛好", "太重", "太輕", "吃力", "力竭", "感受佳", "感受差"].map((chip) => (
+                {["剛好", "太重", "太輕", "吃力", "力竭", "感受佳", "感受差", "中間有休"].map((chip) => (
                   <button
                     key={chip}
                     type="button"
@@ -3333,8 +3310,8 @@ export default function WorkoutDetailPage({
 
             {/* 編輯附加欄位 */}
             <div className="space-y-2 border-t border-[#262b3d] pt-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[11px] text-gray-400 font-bold">同一組附加欄位：</span>
+              <div className="flex items-center justify-between flex-wrap gap-1.5 text-xs">
+                <span className="text-[11px] text-gray-400 font-bold whitespace-nowrap">同一組附加欄位：</span>
                 <div className="flex gap-1">
                   <button
                     type="button"
@@ -3993,7 +3970,7 @@ export default function WorkoutDetailPage({
 
       {/* 做組打勾完成後，極簡單行休息提示氣泡 (僅保留 2:30，持續停留直到點擊開始休息或關閉) */}
       {restPromptSetId && !timerActive && !editingSet && session?.target_muscle !== "游泳" && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-200">
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-200">
           <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/40 rounded-full pl-3.5 pr-1.5 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
             <button
               type="button"
@@ -4020,32 +3997,32 @@ export default function WorkoutDetailPage({
 
       {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
       {(((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished)) && !editingSet && session?.target_muscle !== "游泳" && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-150 select-none">
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
           {timerFinished ? (
             /* 1. 休息結束通知 (翡翠綠大字高亮提醒) */
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 sm:gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
               <div className="flex items-center gap-2">
                 <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
                 <div className="flex flex-col">
-                  <span className="text-sm font-black text-emerald-300 shrink-0">休息結束！</span>
-                  <span className="text-[11px] text-gray-300 shrink-0">出擊下一組保持節奏 💪</span>
+                  <span className="text-xs sm:text-sm font-black text-emerald-300 shrink-0">休息結束！</span>
+                  <span className="text-[10px] sm:text-[11px] text-gray-300 shrink-0">出擊下一組保持節奏 💪</span>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={stopRestTimer}
-                className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 shadow-lg"
+                className="px-2.5 sm:px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 shadow-lg"
               >
                 開始下一組
               </button>
             </div>
           ) : (
-            /* 2. 【大字放遠看 HUD Bar】：字體 text-3xl/4xl 等寬金色發光，放地上 2 公尺遠看極清，橫條高度約 48px，不遮擋上方任何做組與編輯 */
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-4 py-2 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
+            /* 2. 【大字放遠看 HUD Bar】：字體 text-2xl sm:text-4xl 等寬金色發光，適配所有手機寬度不裁切 */
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 sm:gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
               {/* 巨型金色等寬倒數時鐘 */}
-              <div className="flex items-center gap-2 shrink-0">
-                <Timer className="w-5 h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-                <span className="font-mono font-black text-3xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <Timer className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
+                <span className="font-mono font-black text-2xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
                   {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
                 </span>
               </div>

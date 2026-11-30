@@ -3,8 +3,7 @@
 import { useEffect, useRef } from "react";
 import { refreshFromCloud } from "@/lib/db/cloud";
 
-const MIN_REFRESH_DEBOUNCE_MS = 3_000;
-const AUTO_POLL_INTERVAL_MS = 60_000;
+const MIN_REFRESH_DEBOUNCE_MS = 10_000;
 
 export function AutoSyncManager() {
   const isRefreshingRef = useRef(false);
@@ -43,16 +42,11 @@ export function AutoSyncManager() {
     window.addEventListener("workout:sync", handleExplicitSync);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    const intervalId = setInterval(() => {
-      if (document.visibilityState === "visible") triggerRefresh(false);
-    }, AUTO_POLL_INTERVAL_MS);
-
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("focus", handleFocus);
       window.removeEventListener("workout:sync", handleExplicitSync);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      clearInterval(intervalId);
     };
   }, []);
 

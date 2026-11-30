@@ -16,6 +16,12 @@
   --safe-right: env(safe-area-inset-right, 0px);
 }
 
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
 body {
   background-color: var(--background);
   color: var(--text-main);

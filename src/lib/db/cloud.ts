@@ -40,7 +40,14 @@ export interface CloudSnapshot {
 
 let cachedSnapshot: CloudSnapshot | null = null;
 let inFlightFetch: Promise<CloudSnapshot> | null = null;
+let inFlightRefresh: Promise<{ snapshot: CloudSnapshot; changed: boolean }> | null = null;
 let migrationCheckedInSession = false;
+let lastServerSyncAt: {
+  workout_sessions: string;
+  exercises: string;
+  workout_sets: string;
+  big_three_records: string;
+} | null = null;
 
 export const LEGACY_ID_MAP: Record<string, string> = {
   "ex-bench-press": "ex-bench",
@@ -820,6 +827,19 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       inbodyRecords
     );
 
+    const maxRawUpdated = (rows: any[]) =>
+      rows.reduce<string>(
+        (max, r) => (r?.updated_at && r.updated_at > max ? r.updated_at : max),
+        new Date(0).toISOString()
+      );
+
+    lastServerSyncAt = {
+      workout_sessions: maxRawUpdated(rawSessions),
+      exercises: maxRawUpdated(rawExercises),
+      workout_sets: maxRawUpdated(rawSets),
+      big_three_records: maxRawUpdated(rawBigThree),
+    };
+
     cachedSnapshot = {
       sessions,
       exercises,
@@ -839,21 +859,249 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
   return inFlightFetch;
 }
 
+function subtractSecondsIso(iso: string, seconds: number): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return new Date(Date.now() - seconds * 1000).toISOString();
+  return new Date(Math.max(0, ms - seconds * 1000)).toISOString();
+}
+
+async function fetchDeltaPages(
+  supabase: SupabaseClient,
+  table: string,
+  columns: string,
+  sinceIso: string
+): Promise<any[]> {
+  const rows: any[] = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await (supabase as any)
+      .from(table)
+      .select(columns)
+      .gt("updated_at", sinceIso)
+      .order("updated_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) throw new Error(`Delta query ${table} failed: ${error.message}`);
+    const page = (data || []) as any[];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+  return rows;
+}
+
+/**
+ * Lightweight delta refresh using an in-memory watermark (-60s overlap).
+ * Falls back to full snapshot only on cold start (no cachedSnapshot yet).
+ */
 export async function refreshFromCloud(notifyIfChanged = true): Promise<{
   snapshot: CloudSnapshot;
   changed: boolean;
 }> {
-  const prevFp = cachedSnapshot?.fingerprint;
-  const snapshot = await fetchCloudSnapshot(true);
-  const changed = prevFp !== undefined && prevFp !== snapshot.fingerprint;
-  if (notifyIfChanged && changed) {
-    dispatchDataChanged(true);
+  if (!cachedSnapshot || !lastServerSyncAt) {
+    const prevFp = cachedSnapshot?.fingerprint;
+    const snapshot = await fetchCloudSnapshot(true);
+    const changed = prevFp !== undefined && prevFp !== snapshot.fingerprint;
+    if (notifyIfChanged && changed) {
+      dispatchDataChanged(true);
+    }
+    return { snapshot, changed };
   }
-  return { snapshot, changed };
+
+  if (inFlightRefresh) return inFlightRefresh;
+
+  inFlightRefresh = (async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase) throw new Error("未設定 Supabase 連線資訊");
+    const snap = cachedSnapshot!;
+    const prevFp = snap.fingerprint;
+    const marks = lastServerSyncAt!;
+
+    const [deltaSessions, deltaExercises, deltaSets, deltaB3] = await Promise.all([
+      fetchDeltaPages(
+        supabase,
+        "workout_sessions",
+        "id,date,month_key,display_title,target_muscle,monthly_index,notes,created_at,updated_at,deleted_at",
+        subtractSecondsIso(marks.workout_sessions, 60)
+      ),
+      fetchDeltaPages(
+        supabase,
+        "exercises",
+        "id,name,muscle_group,weight_type,default_notes,is_favorite,created_at,updated_at,deleted_at",
+        subtractSecondsIso(marks.exercises, 60)
+      ),
+      fetchDeltaPages(
+        supabase,
+        "workout_sets",
+        "id,session_id,exercise_id,set_order,set_type,weight_kg,reps,raw_text,rest_pause_detail,forced_reps,is_failure,feedback,notes,created_at,updated_at,deleted_at",
+        subtractSecondsIso(marks.workout_sets, 60)
+      ),
+      fetchDeltaPages(
+        supabase,
+        "big_three_records",
+        "id,bench_press_kg,squat_kg,deadlift_kg,total_kg,body_weight_kg,bench_ratio,squat_ratio,deadlift_ratio,updated_at",
+        subtractSecondsIso(marks.big_three_records, 60)
+      ),
+    ]);
+
+    const sessMap = new Map(snap.sessions.map((s) => [s.id, s]));
+    const setMap = new Map(snap.sets.map((s) => [s.id, s]));
+    const exMap = new Map(snap.exercises.map((e) => [e.id, e]));
+    const bwMap = new Map(snap.bodyWeights.map((b) => [b.id, b]));
+    const ibMap = new Map(snap.inbodyRecords.map((ib) => [ib.id, ib]));
+    let bigThree = snap.bigThree;
+
+    for (const rs of deltaSessions) {
+      if (!rs?.id || rs.id.startsWith("session-swim-")) continue;
+      const isSwim = rs.target_muscle === "游泳" || (rs.display_title && rs.display_title.includes("泳"));
+      if (rs.deleted_at && !isSwim) {
+        sessMap.delete(rs.id);
+        for (const [setId, st] of setMap.entries()) {
+          if (st.session_id === rs.id) setMap.delete(setId);
+        }
+      } else {
+        sessMap.set(rs.id, parseSessionRow(rs));
+      }
+      if (rs.updated_at && rs.updated_at > marks.workout_sessions) {
+        marks.workout_sessions = rs.updated_at;
+      }
+    }
+
+    for (const re of deltaExercises) {
+      if (!re?.id) continue;
+      if (re.id.startsWith(BW_ID_PREFIX) || re.muscle_group === META_BW_GROUP) {
+        const bwId = re.id.startsWith(BW_ID_PREFIX) ? re.id.slice(BW_ID_PREFIX.length) : re.id;
+        if (re.deleted_at) {
+          bwMap.delete(bwId);
+        } else if (re.default_notes) {
+          try {
+            const parsed = JSON.parse(re.default_notes) as BodyWeightRecord;
+            bwMap.set(parsed.id || bwId, { ...parsed, sync_status: "synced" });
+          } catch {}
+        }
+      } else if (re.id.startsWith(INBODY_ID_PREFIX) || re.muscle_group === META_INBODY_GROUP) {
+        const ibId = re.id.startsWith(INBODY_ID_PREFIX) ? re.id.slice(INBODY_ID_PREFIX.length) : re.id;
+        if (re.deleted_at) {
+          ibMap.delete(ibId);
+        } else if (re.default_notes) {
+          try {
+            const parsed = JSON.parse(re.default_notes) as InBodyRecord;
+            ibMap.set(parsed.id || ibId, normalizeInbodyRecord(parsed));
+          } catch {}
+        }
+      } else if (!LEGACY_ID_MAP[re.id] && re.id !== "ex-seated-row" && !re.name?.includes("繩索夾胸")) {
+        if (re.deleted_at) {
+          exMap.delete(re.id);
+        } else {
+          exMap.set(re.id, {
+            id: re.id,
+            name: re.name,
+            muscle_group: re.muscle_group,
+            weight_type: re.weight_type,
+            default_notes: re.default_notes || undefined,
+            is_favorite: !!re.is_favorite,
+            created_at: re.created_at,
+            updated_at: re.updated_at,
+            deleted_at: re.deleted_at,
+            sync_status: "synced",
+          });
+        }
+      }
+      if (re.updated_at && re.updated_at > marks.exercises) {
+        marks.exercises = re.updated_at;
+      }
+    }
+
+    for (const rst of deltaSets) {
+      if (!rst?.id || rst.id.startsWith("set-179464")) continue;
+      if (rst.deleted_at) {
+        setMap.delete(rst.id);
+      } else {
+        setMap.set(rst.id, parseSetRow(rst));
+      }
+      if (rst.updated_at && rst.updated_at > marks.workout_sets) {
+        marks.workout_sets = rst.updated_at;
+      }
+    }
+
+    if (deltaB3.length > 0) {
+      const b3Row = deltaB3.find((r) => r.id === "big-three-global") || deltaB3[deltaB3.length - 1];
+      if (b3Row) {
+        bigThree = {
+          id: b3Row.id,
+          bench_press_kg: Number(b3Row.bench_press_kg),
+          squat_kg: Number(b3Row.squat_kg),
+          deadlift_kg: Number(b3Row.deadlift_kg),
+          total_kg: Number(b3Row.total_kg),
+          body_weight_kg: b3Row.body_weight_kg ? Number(b3Row.body_weight_kg) : undefined,
+          bench_ratio: b3Row.bench_ratio ? Number(b3Row.bench_ratio) : undefined,
+          squat_ratio: b3Row.squat_ratio ? Number(b3Row.squat_ratio) : undefined,
+          deadlift_ratio: b3Row.deadlift_ratio ? Number(b3Row.deadlift_ratio) : undefined,
+          updated_at: b3Row.updated_at,
+          sync_status: "synced",
+        };
+        if (b3Row.updated_at > marks.big_three_records) {
+          marks.big_three_records = b3Row.updated_at;
+        }
+      }
+    }
+
+    const sessions = Array.from(sessMap.values()).sort((a, b) =>
+      (a.date || "").localeCompare(b.date || "")
+    );
+    const exercises = Array.from(exMap.values());
+    const sets = Array.from(setMap.values()).sort((a, b) => a.set_order - b.set_order);
+    const bwByDate = new Map<string, BodyWeightRecord>();
+    for (const b of bwMap.values()) {
+      const existing = bwByDate.get(b.date);
+      if (!existing) {
+        bwByDate.set(b.date, b);
+      } else {
+        const curScore = (b.source === "okok" ? 10 : 0) + (b.body_fat_pct ? 5 : 0);
+        const exScore = (existing.source === "okok" ? 10 : 0) + (existing.body_fat_pct ? 5 : 0);
+        if (curScore > exScore || (curScore === exScore && (b.updated_at || "") > (existing.updated_at || ""))) {
+          bwByDate.set(b.date, b);
+        }
+      }
+    }
+    const bodyWeights = Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const inbodyRecords = Array.from(ibMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+    const fingerprint = computeSnapshotFingerprint(
+      sessions,
+      exercises,
+      sets,
+      bigThree,
+      bodyWeights,
+      inbodyRecords
+    );
+
+    cachedSnapshot = {
+      sessions,
+      exercises,
+      sets,
+      bigThree,
+      bodyWeights,
+      inbodyRecords,
+      fetchedAt: Date.now(),
+      fingerprint,
+    };
+
+    const changed = prevFp !== fingerprint;
+    if (notifyIfChanged && changed) {
+      dispatchDataChanged(true);
+    }
+    return { snapshot: cachedSnapshot, changed };
+  })().finally(() => {
+    inFlightRefresh = null;
+  });
+
+  return inFlightRefresh;
 }
 
 export function clearCloudMemoryCache(): void {
   cachedSnapshot = null;
+  lastServerSyncAt = null;
 }
 
 async function ensureExercisesExistInCloud(

@@ -566,7 +566,7 @@ function NewWorkoutForm() {
                   }`}
                 >
                   <span className="text-lg">{m.icon}</span>
-                  <span className="text-xs sm:text-sm font-black">{m.label}</span>
+                  <span className="text-[11px] sm:text-sm font-black whitespace-nowrap">{m.label}</span>
                 </button>
               );
             })}
@@ -583,7 +583,7 @@ function NewWorkoutForm() {
             <span className="text-[10px] text-gray-500">一鍵切換場地</span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {LOCATION_PRESETS.map((loc) => {
               const isSelected = location === loc.id;
               const isSwim = loc.id === "交大游泳池";
@@ -592,7 +592,7 @@ function NewWorkoutForm() {
                   key={loc.id}
                   type="button"
                   onClick={() => handleLocationSelect(loc.id)}
-                  className={`py-3 px-2 rounded-2xl border font-black transition-all flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 text-xs sm:text-sm ${
+                  className={`py-2.5 sm:py-3 px-1.5 sm:px-2 rounded-2xl border font-black transition-all flex flex-col items-center justify-center gap-1 sm:gap-1.5 cursor-pointer active:scale-95 text-[11px] sm:text-sm ${
                     isSelected
                       ? isSwim
                         ? "bg-cyan-500/15 border-cyan-400 text-cyan-300 shadow-[0_0_15px_rgba(6,182,212,0.35)] ring-1 ring-cyan-400/50 scale-[1.02]"
@@ -601,7 +601,7 @@ function NewWorkoutForm() {
                   }`}
                 >
                   <span className="text-base sm:text-lg">{loc.icon}</span>
-                  <span className="font-black tracking-wide truncate max-w-full">
+                  <span className="font-black tracking-tight sm:tracking-wide leading-tight text-center">
                     {loc.label}
                   </span>
                 </button>

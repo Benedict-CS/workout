@@ -483,7 +483,7 @@ export default function HomePage() {
       {/* 月份分頁導航列 (順序排列，支援鍵盤左右鍵 ← → 與點選切換) */}
       <div className="space-y-2.5">
         {/* 月曆切換頂 Bar */}
-        <div className="flex items-center justify-between bg-[#12141c] border border-[#262b3d] rounded-2xl p-2.5 shadow-md">
+        <div className="flex items-center justify-between gap-1.5 bg-[#12141c] border border-[#262b3d] rounded-2xl p-2 sm:p-2.5 shadow-md">
           <button
             type="button"
             disabled={selectedMonthIndex <= 0}
@@ -492,25 +492,25 @@ export default function HomePage() {
               setSelectedMonthIndex(next);
               selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
             }}
-            className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm"
+            className="px-2 py-1.5 sm:px-3 sm:py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm whitespace-nowrap"
             title="查看上個月 (可按鍵盤 ← 鍵)"
           >
-            <ChevronLeft className="w-4 h-4 text-emerald-400 shrink-0" />
+            <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
             <span className="shrink-0">上個月</span>
           </button>
 
-          <div className="relative flex flex-col items-center">
+          <div className="relative flex flex-col items-center min-w-0">
             <button
               type="button"
               onClick={() => setShowMonthDropdown(!showMonthDropdown)}
-              className="flex items-center gap-1.5 py-1 px-2.5 rounded-xl hover:bg-[#181b26] transition-colors cursor-pointer"
+              className="flex items-center gap-1 sm:gap-1.5 py-1 px-2 sm:px-2.5 rounded-xl hover:bg-[#181b26] transition-colors cursor-pointer whitespace-nowrap"
               title="點擊切換月份"
             >
-              <Calendar className="w-4 h-4 text-emerald-400" />
-              <span className="text-base font-black text-white">
+              <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
+              <span className="text-sm sm:text-base font-black text-white whitespace-nowrap">
                 {currentGroup?.monthTitle || "訓練月份"}
               </span>
-              <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+              <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
             </button>
 
             {/* 快速切換月份下拉選單 (點選即跳轉，鎖定操作) */}
@@ -556,71 +556,71 @@ export default function HomePage() {
               setSelectedMonthIndex(next);
               selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
             }}
-            className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm"
+            className="px-2 py-1.5 sm:px-3 sm:py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm whitespace-nowrap"
             title="查看下個月 (可按鍵盤 → 鍵)"
           >
             <span className="shrink-0">下個月</span>
-            <ChevronRight className="w-4 h-4 text-emerald-400 shrink-0" />
+            <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
           </button>
         </div>
 
         {/* 當前月份的獨立卡片 (完全鎖定，僅能透過按鈕與下拉選單切換，徹底杜絕手機滑動誤跳) */}
         {currentGroup && (
           <section
-            className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3.5 sm:p-4 space-y-3.5 shadow-md transition-all"
+            className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3 sm:p-4 space-y-3.5 shadow-md transition-all"
           >
             {/* 該月統計：部位頻率 + 該月 3 項最高重量 (直觀看每個月力量進步) */}
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-2 sm:gap-2.5 text-xs">
               {/* 部位頻率 */}
-              <div className="bg-[#181b26] p-2.5 sm:p-3 rounded-xl border border-[#262b3d]/70 space-y-1.5">
+              <div className="bg-[#181b26] p-2 sm:p-3 rounded-xl border border-[#262b3d]/70 space-y-1.5 min-w-0">
                 <span className="text-[11px] sm:text-xs text-gray-300 font-bold block">
                   部位頻率
                 </span>
-                <div className="flex items-center justify-around gap-1 text-center">
+                <div className="flex items-center justify-around gap-0.5 sm:gap-1 text-center">
                   <div>
-                    <span className="text-[11px] text-red-400 block">胸</span>
-                    <span className="text-sm font-black text-white">{currentGroup.stats["胸"] || 0}</span>
+                    <span className="text-[10px] sm:text-[11px] text-red-400 block">胸</span>
+                    <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["胸"] || 0}</span>
                   </div>
                   <div>
-                    <span className="text-[11px] text-blue-400 block">背</span>
-                    <span className="text-sm font-black text-white">{currentGroup.stats["背"] || 0}</span>
+                    <span className="text-[10px] sm:text-[11px] text-blue-400 block">背</span>
+                    <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["背"] || 0}</span>
                   </div>
                   <div>
-                    <span className="text-[11px] text-emerald-400 block">腿</span>
-                    <span className="text-sm font-black text-white">{currentGroup.stats["腿"] || 0}</span>
+                    <span className="text-[10px] sm:text-[11px] text-emerald-400 block">腿</span>
+                    <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["腿"] || 0}</span>
                   </div>
                   <div>
-                    <span className="text-[11px] text-purple-400 block">肩</span>
-                    <span className="text-sm font-black text-white">{currentGroup.stats["肩"] || 0}</span>
+                    <span className="text-[10px] sm:text-[11px] text-purple-400 block">肩</span>
+                    <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["肩"] || 0}</span>
                   </div>
                   <div>
-                    <span className="text-[11px] text-cyan-400 block">游</span>
-                    <span className="text-sm font-black text-white">{currentGroup.stats["游泳"] || 0}</span>
+                    <span className="text-[10px] sm:text-[11px] text-cyan-400 block">游</span>
+                    <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["游泳"] || 0}</span>
                   </div>
                 </div>
               </div>
 
               {/* 該月 3 項最高重量 */}
-              <div className="bg-[#181b26] p-2.5 sm:p-3 rounded-xl border border-[#262b3d]/70 space-y-1.5">
+              <div className="bg-[#181b26] p-2 sm:p-3 rounded-xl border border-[#262b3d]/70 space-y-1.5 min-w-0">
                 <span className="text-[11px] sm:text-xs text-emerald-400 font-bold block">
                   當月三項最高
                 </span>
-                <div className="grid grid-cols-3 gap-1 text-center">
-                  <div>
-                    <span className="text-[11px] text-gray-400 block">臥推</span>
-                    <span className="text-sm font-black text-white">
+                <div className="grid grid-cols-3 gap-0.5 sm:gap-1 text-center">
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-[11px] text-gray-400 block">臥推</span>
+                    <span className="text-xs sm:text-sm font-black text-white whitespace-nowrap">
                       {currentGroup.bigThreeMax.bench > 0 ? `${currentGroup.bigThreeMax.bench}kg` : "-"}
                     </span>
                   </div>
-                  <div>
-                    <span className="text-[11px] text-gray-400 block">深蹲</span>
-                    <span className="text-sm font-black text-white">
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-[11px] text-gray-400 block">深蹲</span>
+                    <span className="text-xs sm:text-sm font-black text-white whitespace-nowrap">
                       {currentGroup.bigThreeMax.squat > 0 ? `${currentGroup.bigThreeMax.squat}kg` : "-"}
                     </span>
                   </div>
-                  <div>
-                    <span className="text-[11px] text-gray-400 block">硬舉</span>
-                    <span className="text-sm font-black text-white">
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-[11px] text-gray-400 block">硬舉</span>
+                    <span className="text-xs sm:text-sm font-black text-white whitespace-nowrap">
                       {currentGroup.bigThreeMax.deadlift > 0 ? `${currentGroup.bigThreeMax.deadlift}kg` : "-"}
                     </span>
                   </div>
@@ -827,12 +827,12 @@ export default function HomePage() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0 mt-0.5">
-                          {/* 一鍵複製整場訓練純文字 (適合 LINE / 微信) */}
+                        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 mt-0.5">
+                          {/* 一鍵複製整場訓練純文字 (僅桌機顯示於收合列，手機保留於展開詳情) */}
                           <button
                             type="button"
                             onClick={(e) => handleCopyPlainText(e, sess)}
-                            className="p-1.5 text-gray-400 hover:text-cyan-400 hover:bg-[#262b3d] rounded transition-all cursor-pointer"
+                            className="hidden sm:inline-flex p-1.5 text-gray-400 hover:text-cyan-400 hover:bg-[#262b3d] rounded transition-all cursor-pointer"
                             title="一鍵複製此場簡潔純文字 (適合 LINE / 微信)"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
@@ -842,7 +842,7 @@ export default function HomePage() {
                           <button
                             type="button"
                             onClick={(e) => handleCopyMarkdown(e, sess)}
-                            className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-[#262b3d] rounded transition-all cursor-pointer"
+                            className="p-1 sm:p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-[#262b3d] rounded transition-all cursor-pointer"
                             title="一鍵複製此場完整訓練紀錄 (含所有動作與組數)"
                           >
                             <Copy className="w-3.5 h-3.5" />
@@ -852,7 +852,7 @@ export default function HomePage() {
                           <button
                             type="button"
                             onClick={(e) => handleDeleteSession(e, sess)}
-                            className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-950/40 rounded transition-all cursor-pointer"
+                            className="p-1 sm:p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-950/40 rounded transition-all cursor-pointer"
                             title="刪除此場訓練"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -925,13 +925,13 @@ export default function HomePage() {
                                       return (
                                         <div
                                           key={st.id || sIdx}
-                                          className={`text-xs font-mono tracking-tight font-medium flex items-center justify-between ${
+                                          className={`text-xs font-mono tracking-tight font-medium flex items-center justify-between gap-2 min-w-0 ${
                                             isPending ? "text-gray-500 italic" : "text-gray-200"
                                           }`}
                                         >
-                                          <span>- {displayText}</span>
+                                          <span className="min-w-0 break-words">- {displayText}</span>
                                           {isPending && (
-                                            <span className="text-[10px] text-amber-400/90 font-sans font-bold not-italic">
+                                            <span className="text-[10px] text-amber-400/90 font-sans font-bold not-italic shrink-0 whitespace-nowrap">
                                               (未完成)
                                             </span>
                                           )}
