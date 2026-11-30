@@ -1,4 +1,4 @@
-const CACHE_NAME = "workout-pwa-v10";
+const CACHE_NAME = "workout-pwa-v12";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",

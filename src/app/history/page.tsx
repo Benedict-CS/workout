@@ -387,15 +387,15 @@ export default function HistoryPage() {
   return (
     <div className="space-y-4 pb-24">
       {/* 頂部導航與工具按鈕 */}
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
           <h1 className="text-xl font-black text-white">歷史月曆</h1>
-          <p className="text-xs text-gray-400">
+          <p className="text-xs text-gray-400 truncate">
             完整日曆檢視 • 掌握每月訓練頻率與進度
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* 模式切換按鈕 */}
           <button
             onClick={() => setViewMode(viewMode === "calendar" ? "list" : "calendar")}
@@ -510,27 +510,27 @@ export default function HistoryPage() {
           {/* 日曆主卡片 */}
           <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3 sm:p-4 shadow-lg space-y-3">
             {/* 月份切換列 (← 上個月 2026 年 11 月 ▾ 下個月 →) */}
-            <div className="flex items-center justify-between px-1">
+            <div className="flex items-center justify-between gap-1.5 px-0.5 sm:px-1">
               <button
                 type="button"
                 onClick={handlePrevMonth}
-                className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white transition-all cursor-pointer active:scale-95 flex items-center gap-1 text-xs font-bold shrink-0 shadow-sm"
+                className="px-2 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white transition-all cursor-pointer active:scale-95 flex items-center gap-0.5 sm:gap-1 text-[11px] sm:text-xs font-bold shrink-0 shadow-sm whitespace-nowrap"
                 title="查看上個月"
               >
-                <ChevronLeft className="w-4 h-4 text-emerald-400 shrink-0" />
+                <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
                 <span className="shrink-0">上個月</span>
               </button>
 
-              <div className="relative flex flex-col items-center">
+              <div className="relative flex flex-col items-center min-w-0">
                 <button
                   type="button"
                   onClick={() => setShowMonthDropdown(!showMonthDropdown)}
-                  className="flex items-center gap-1.5 font-black text-sm sm:text-base text-white hover:text-emerald-400 transition-colors cursor-pointer py-1 px-3 rounded-xl hover:bg-[#181b26]"
+                  className="flex items-center gap-1 sm:gap-1.5 font-black text-sm sm:text-base text-white hover:text-emerald-400 transition-colors cursor-pointer py-1 px-2 sm:px-3 rounded-xl hover:bg-[#181b26] whitespace-nowrap"
                 >
-                  <span>
+                  <span className="whitespace-nowrap">
                     {calYear} 年 {calMonth} 月
                   </span>
-                  <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+                  <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                 </button>
 
                 {calendarMonth !== todayStr.slice(0, 7) && (
@@ -592,22 +592,22 @@ export default function HistoryPage() {
               <button
                 type="button"
                 onClick={handleNextMonth}
-                className="px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white transition-all cursor-pointer active:scale-95 flex items-center gap-1 text-xs font-bold shrink-0 shadow-sm"
+                className="px-2 py-1.5 sm:px-3 sm:py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white transition-all cursor-pointer active:scale-95 flex items-center gap-0.5 sm:gap-1 text-[11px] sm:text-xs font-bold shrink-0 shadow-sm whitespace-nowrap"
                 title="查看下個月"
               >
                 <span className="shrink-0">下個月</span>
-                <ChevronRight className="w-4 h-4 text-emerald-400 shrink-0" />
+                <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
               </button>
             </div>
 
             {/* 本月統計條 */}
-            <div className="flex items-center justify-between bg-[#181b26] px-3 py-2 rounded-xl text-xs border border-[#262b3d]/60 text-gray-400 gap-2">
-              <span className="font-bold text-white shrink-0">
+            <div className="flex items-center justify-between bg-[#181b26] px-2.5 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs border border-[#262b3d]/60 text-gray-400 gap-2">
+              <span className="font-bold text-white shrink-0 whitespace-nowrap">
                 本月累計{" "}
                 <strong className="text-emerald-400 font-black">
                   {curMonthSessions.length}
                 </strong>{" "}
-                場訓練
+                場
               </span>
               <div className="flex items-center gap-2 text-xs overflow-x-auto no-scrollbar">
                 <span className="text-red-400 shrink-0">胸 <strong className="text-white font-black">{curMonthMuscleCounts["胸"]}</strong></span>
@@ -654,7 +654,7 @@ export default function HistoryPage() {
                   <button
                     key={fullDate}
                     onClick={() => setSelectedCalDate(fullDate)}
-                    className={`h-16 sm:h-20 rounded-xl sm:rounded-2xl p-1 sm:p-1.5 border text-center flex flex-col justify-between items-center transition-all cursor-pointer relative ${
+                    className={`min-h-[4.25rem] sm:min-h-[5rem] rounded-xl sm:rounded-2xl p-1 sm:p-1.5 border text-center flex flex-col justify-between items-center transition-all cursor-pointer relative ${
                       isSelected
                         ? "bg-emerald-950/40 border-2 border-emerald-500 shadow-lg ring-1 ring-emerald-400/40"
                         : daySessions.length > 0
@@ -686,7 +686,7 @@ export default function HistoryPage() {
                         return (
                           <div
                             key={ds.id}
-                            className={`text-[10px] font-black px-1 py-0.5 rounded border text-center truncate ${getMuscleBadgeColor(ds.target_muscle)}`}
+                            className={`text-[9px] sm:text-[10px] leading-tight font-black px-0.5 sm:px-1 py-0.5 rounded border text-center truncate ${getMuscleBadgeColor(ds.target_muscle)}`}
                           >
                             {shortLabel}
                           </div>
@@ -750,9 +750,9 @@ export default function HistoryPage() {
                       key={s.id}
                       className="bg-[#181b26] hover:bg-[#1e2230] border border-[#262b3d] hover:border-emerald-500/40 rounded-xl p-3.5 space-y-2.5 transition-all group shadow-sm"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <Link href={`/workout/${s.id}`} className="flex-1">
-                          <h4 className="font-bold text-white text-sm group-hover:text-emerald-400 transition-colors">
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <Link href={`/workout/${s.id}`} className="flex-1 min-w-0">
+                          <h4 className="font-bold text-white text-sm group-hover:text-emerald-400 transition-colors break-words">
                             {cleanSessionTitle(s.display_title, s.target_muscle, monthlyIndicesMap.get(s.id) || s.monthly_index)}
                           </h4>
                           <div className="flex items-center gap-2 text-xs text-gray-400 mt-1 flex-wrap">
@@ -787,7 +787,7 @@ export default function HistoryPage() {
                         </Link>
 
                         {/* 操作按鈕群 */}
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={(e) => handleShareSession(e, s)}
@@ -949,10 +949,10 @@ export default function HistoryPage() {
                 return (
                   <div
                     key={s.id}
-                    className="bg-[#12141c] hover:bg-[#181b26] border border-[#262b3d] hover:border-emerald-500/40 rounded-2xl p-3.5 flex items-center justify-between transition-all group shadow-sm"
+                    className="bg-[#12141c] hover:bg-[#181b26] border border-[#262b3d] hover:border-emerald-500/40 rounded-2xl p-3 sm:p-3.5 flex items-center justify-between gap-2 transition-all group shadow-sm"
                   >
-                    <Link href={`/workout/${s.id}`} className="space-y-1 flex-1 pr-2">
-                      <h4 className="font-bold text-gray-100 text-sm group-hover:text-emerald-400 transition-colors">
+                    <Link href={`/workout/${s.id}`} className="space-y-1 flex-1 min-w-0 pr-1">
+                      <h4 className="font-bold text-gray-100 text-sm group-hover:text-emerald-400 transition-colors break-words">
                         {cleanSessionTitle(s.display_title, s.target_muscle, monthlyIndicesMap.get(s.id) || s.monthly_index)}
                       </h4>
                       <div className="flex items-center gap-2 text-[11px] text-gray-400 flex-wrap">
@@ -997,41 +997,41 @@ export default function HistoryPage() {
                       </div>
                     </Link>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={(e) => handleShareSession(e, s)}
-                        className="p-2 text-gray-400 hover:text-blue-400 hover:bg-blue-950/30 rounded-lg transition-all cursor-pointer"
+                        className="p-1.5 sm:p-2 text-gray-400 hover:text-blue-400 hover:bg-blue-950/30 rounded-lg transition-all cursor-pointer"
                         title="分享此場紀錄"
                       >
-                        <Share2 className="w-4 h-4" />
+                        <Share2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </button>
 
                       <button
                         type="button"
                         onClick={(e) => handleCopySessionPlainText(e, s)}
-                        className="p-2 text-gray-400 hover:text-cyan-400 hover:bg-cyan-950/30 rounded-lg transition-all cursor-pointer"
+                        className="hidden sm:inline-flex p-1.5 sm:p-2 text-gray-400 hover:text-cyan-400 hover:bg-cyan-950/30 rounded-lg transition-all cursor-pointer"
                         title="複製簡潔文字 (LINE/微信)"
                       >
-                        <MessageSquare className="w-4 h-4" />
+                        <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </button>
 
                       <button
                         type="button"
                         onClick={(e) => handleCopySessionMarkdown(e, s)}
-                        className="p-2 text-gray-400 hover:text-emerald-400 hover:bg-emerald-950/30 rounded-lg transition-all cursor-pointer"
+                        className="p-1.5 sm:p-2 text-gray-400 hover:text-emerald-400 hover:bg-emerald-950/30 rounded-lg transition-all cursor-pointer"
                         title="一鍵複製 Markdown"
                       >
-                        <Copy className="w-4 h-4" />
+                        <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </button>
 
                       <button
                         type="button"
                         onClick={(e) => handleDeleteSession(e, s.id, s.display_title)}
-                        className="p-2 text-gray-400 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition-all cursor-pointer"
+                        className="p-1.5 sm:p-2 text-gray-400 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition-all cursor-pointer"
                         title="刪除"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </button>
 
                       <Link href={`/workout/${s.id}`} className="p-1">
