@@ -451,10 +451,10 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
       return false;
     }
 
-    // Fetch current cloud IDs (including deleted tombstones) so we never resurrect deleted rows
+    // Fetch `default_notes` for BW date dedupe check during one-time rescue
     const [cloudSessionsAll, cloudExercisesAll, cloudSetsAll] = await Promise.all([
       fetchAllPages(supabase, "workout_sessions", "id,updated_at,deleted_at", false),
-      fetchAllPages(supabase, "exercises", "id,muscle_group,updated_at,deleted_at", false),
+      fetchAllPages(supabase, "exercises", "id,muscle_group,default_notes,updated_at,deleted_at", false),
       fetchAllPages(supabase, "workout_sets", "id,session_id,updated_at,deleted_at", false),
     ]);
 
@@ -548,15 +548,29 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
       rescuedAnything = true;
     }
 
-    // 4. Rescue local body weight records not yet in cloud
+    // 4. Rescue local body weight records not yet in cloud (check both ID and date to avoid duplicate dates)
     const cloudBwIds = new Set(
       cloudExercisesAll
-        .filter((e) => e.id.startsWith(BW_ID_PREFIX))
+        .filter((e) => !e.deleted_at && e.id.startsWith(BW_ID_PREFIX))
         .map((e) => e.id.slice(BW_ID_PREFIX.length))
     );
-    const bwToPush = localBw
-      .filter((b) => b?.id && (!cloudBwIds.has(b.id) || b.sync_status === "pending"))
-      .map((b) => serializeBodyWeightMetaRow(b));
+    const cloudBwDates = new Set(
+      cloudExercisesAll
+        .filter((e) => !e.deleted_at && (e.id.startsWith(BW_ID_PREFIX) || e.muscle_group === META_BW_GROUP))
+        .map((e) => {
+          try { return JSON.parse(e.default_notes || "{}").date; } catch { return ""; }
+        })
+        .filter(Boolean)
+    );
+    const bwToPush = dedupeById(
+      localBw
+        .filter(
+          (b) =>
+            b?.id &&
+            ((!cloudBwIds.has(b.id) && !cloudBwDates.has(b.date)) ||
+              (cloudBwIds.has(b.id) && b.sync_status === "pending"))
+        )
+    ).map((b) => serializeBodyWeightMetaRow(b));
     if (bwToPush.length > 0) {
       const { error } = await supabase.from("exercises").upsert(bwToPush, { onConflict: "id" });
       if (error) throw new Error(`Rescue body_weight failed: ${error.message}`);
@@ -752,7 +766,21 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       }
     }
 
-    bodyWeights.sort((a, b) => a.date.localeCompare(b.date));
+    // Deduplicate bodyWeights by date (prefer okok/body_fat_pct records)
+    const bwByDate = new Map<string, BodyWeightRecord>();
+    for (const b of bodyWeights) {
+      const existing = bwByDate.get(b.date);
+      if (!existing) {
+        bwByDate.set(b.date, b);
+      } else {
+        const curScore = (b.source === "okok" ? 10 : 0) + (b.body_fat_pct ? 5 : 0);
+        const exScore = (existing.source === "okok" ? 10 : 0) + (existing.body_fat_pct ? 5 : 0);
+        if (curScore > exScore || (curScore === exScore && (b.updated_at || "") > (existing.updated_at || ""))) {
+          bwByDate.set(b.date, b);
+        }
+      }
+    }
+    const dedupedBodyWeights = Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
     inbodyRecords.sort((a, b) => a.date.localeCompare(b.date));
 
     const sessions = rawSessions
@@ -788,7 +816,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       exercises,
       sets,
       bigThree,
-      bodyWeights,
+      dedupedBodyWeights,
       inbodyRecords
     );
 
@@ -797,7 +825,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       exercises,
       sets,
       bigThree,
-      bodyWeights,
+      bodyWeights: dedupedBodyWeights,
       inbodyRecords,
       fetchedAt: Date.now(),
       fingerprint,
