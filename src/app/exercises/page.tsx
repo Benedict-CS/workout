@@ -320,8 +320,8 @@ export default function ExercisesPage() {
     }
   }
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(showSpinner = false) {
+    if (showSpinner) setLoading(true);
     try {
       const snap = await fetchCloudSnapshot();
       const rawExList = snap.exercises.filter(
@@ -436,10 +436,10 @@ export default function ExercisesPage() {
   }
 
   useEffect(() => {
-    loadData();
+    loadData(true);
 
     const handleDataChanged = () => {
-      loadData();
+      loadData(false);
     };
     window.addEventListener("workout:data_changed", handleDataChanged);
     return () => {

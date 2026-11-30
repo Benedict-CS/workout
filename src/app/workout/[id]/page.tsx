@@ -48,7 +48,7 @@ import {
   getExerciseHistorySessions,
 } from "@/lib/db/crud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
-import { cleanSessionTitle, getPrimaryMuscle, getExerciseDisplayName } from "@/lib/workout-utils";
+import { cleanSessionTitle, getPrimaryMuscle, getExerciseDisplayName, getLocalDateString } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 
 const LOCATION_OPTIONS = [
@@ -1215,7 +1215,7 @@ export default function WorkoutDetailPage({
     if (s.is_completed === true) return true;
     if (s.is_completed === false) return false;
     if (s.feedback && s.feedback.includes("completed")) return true;
-    const today = new Date().toISOString().split("T")[0];
+    const today = getLocalDateString();
     if (sessionDate && sessionDate < today) return true;
     return false;
   }

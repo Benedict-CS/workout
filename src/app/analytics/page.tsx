@@ -28,6 +28,7 @@ import {
   deleteCloudInBody,
 } from "@/lib/db/cloud";
 import { getStrengthStandard } from "@/lib/calc";
+import { getLocalDateString } from "@/lib/workout-utils";
 import type {
   WorkoutSession,
   SetItem,
@@ -108,7 +109,7 @@ export default function AnalyticsPage() {
 
   // 體重與身體成分數據狀態 (晨起空腹量測)
   const [bodyWeights, setBodyWeights] = useState<BodyWeightRecord[]>([]);
-  const [newWeightDate, setNewWeightDate] = useState(new Date().toISOString().split("T")[0]);
+  const [newWeightDate, setNewWeightDate] = useState(() => getLocalDateString());
   const [newWeightValue, setNewWeightValue] = useState("");
   const [newFatValue, setNewFatValue] = useState("");
   const [newMuscleValue, setNewMuscleValue] = useState("");
@@ -126,7 +127,7 @@ export default function AnalyticsPage() {
   const [inbodySaving, setInbodySaving] = useState(false);
 
   // 新增 InBody 檢測表單欄位
-  const [newIbDate, setNewIbDate] = useState(new Date().toISOString().split("T")[0]);
+  const [newIbDate, setNewIbDate] = useState(() => getLocalDateString());
   const [newIbTime, setNewIbTime] = useState("09:00");
   const [newIbWeight, setNewIbWeight] = useState("");
   const [newIbSmm, setNewIbSmm] = useState("");

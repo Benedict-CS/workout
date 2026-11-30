@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   fetchCloudSnapshot,
+  refreshFromCloud,
   upsertCloudSession,
   bulkUpsertCloudSessions,
   upsertCloudExercise,
@@ -234,7 +235,7 @@ function NewWorkoutForm() {
       const finalMuscle = targetMuscle;
       const sessionId = `session-${safeDate}-${Date.now()}`;
 
-      const snap = await fetchCloudSnapshot(true);
+      const { snapshot: snap } = await refreshFromCloud(false);
 
       // 計算當月第幾次
       // 注意：重訓的「第 X 次」是指當月重訓場次（排除游泳）！
@@ -259,14 +260,15 @@ function NewWorkoutForm() {
         );
 
         // 依日期正序計算本場次在當月重訓中的精準時間序號
-        const sorted = [...weightSessionsInMonth, { date, created_at: new Date().toISOString() } as WorkoutSession].sort(
-          (a, b) => {
-            const cmp = a.date.localeCompare(b.date);
-            if (cmp !== 0) return cmp;
-            return (a.created_at || "").localeCompare(b.created_at || "");
-          }
-        );
-        const myIndex = sorted.findIndex((s) => s.date === date);
+        const sorted = [
+          ...weightSessionsInMonth,
+          { id: "__new__", date, created_at: new Date().toISOString() } as WorkoutSession,
+        ].sort((a, b) => {
+          const cmp = a.date.localeCompare(b.date);
+          if (cmp !== 0) return cmp;
+          return (a.created_at || "").localeCompare(b.created_at || "");
+        });
+        const myIndex = sorted.findIndex((s) => s.id === "__new__");
         monthlyIndex = myIndex >= 0 ? myIndex + 1 : weightSessionsInMonth.length + 1;
       }
 
