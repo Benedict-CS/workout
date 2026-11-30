@@ -59,9 +59,10 @@
   - 介面追求：高對比、不花俏、留白舒適、數據直觀。
 - 檢查 `git status` 與 `git diff` 確保改動純淨精準。
 
-## 6. 資料庫同步分頁與數據保護 (Supabase Pagination & Local Protection)
-- **Supabase PostgREST 1000 筆上限**：單一查詢若超過 1000 筆，必須使用 `.range(offset, offset + batchSize - 1)` 進行全量分頁拉取，絕不可使用 `.limit(5000)`（會被截斷在 1000 筆導致 570+ 筆歷史組數遭誤判為孤兒刪除）。
-- **本地待同步保護**：本地新增或狀態為 `pending` 之組數，絕不可在同步時遭刪除。
+## 6. 資料庫全雲端單一來源與分頁鐵律 (Cloud-Direct Single Source of Truth)
+- **嚴禁任何本地資料庫（Local DB / IndexedDB / Dexie）或雙軌離線同步設計**：所有訓練日誌、組數、動作庫、三項、體重與 InBody 一律直接讀寫雲端 Supabase（[cloud.ts](file:///C:/Users/king/workout/src/lib/db/cloud.ts)），絕不再搞本地 DB 同步，徹底杜絕手機與電腦資料分裂不一致。
+- **Supabase PostgREST 1000 筆上限**：單一查詢若超過 1000 筆，必須使用 `.range(offset, offset + batchSize - 1)` 進行全量分頁拉取，絕不可使用 `.limit(5000)`（會被截斷在 1000 筆導致遺漏歷史組數）。
+- **休息提示氣泡與設定頁鐵律**：打勾完成組數跳出的休息提示僅保留 `開始休息 2:30`（移除 `60s`），且永久停留不自動消失；設定頁不放「預設組間休息」、「本機離線狀態」或「雲端同步」區塊。
 
 ## 7. PWA 快取與版本控制 (PWA Cache Control)
 - **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須在 `public/sw.js` 遞增 `CACHE_NAME`（如 `workout-pwa-v5`），並強制 `skipWaiting()` 與清理過期快取，確保客戶端載入最新 JS。
