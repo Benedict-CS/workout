@@ -33,14 +33,20 @@ import {
   Maximize2,
   Minimize2,
 } from "lucide-react";
-import { db } from "@/lib/db/schema";
+import {
+  fetchCloudSnapshot,
+  upsertCloudSession,
+  deleteCloudSession,
+  upsertCloudExercise,
+  upsertCloudSets,
+  deleteCloudSets,
+} from "@/lib/db/cloud";
 import {
   getLastExerciseSets,
   getPreviousSessionTemplate,
   getExerciseHistorySessions,
 } from "@/lib/db/crud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
-import { runFullSync, deleteRemoteSession, deleteRemoteSet } from "@/lib/db/sync";
 import { cleanSessionTitle, getPrimaryMuscle, getExerciseDisplayName } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 
@@ -115,7 +121,6 @@ export default function WorkoutDetailPage({
   const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
   const [timerActive, setTimerActive] = useState<boolean>(false);
   const [timerFinished, setTimerFinished] = useState<boolean>(false);
-  const [defaultRestDuration, setDefaultRestDuration] = useState<number>(150); // 預設 2 分半 (150秒)
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
@@ -469,35 +474,16 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 載入當前 session 與數據 (手機鎖屏喚醒與重試保護)
+  // 載入當前 session 與數據 (直接從雲端載入)
   useEffect(() => {
     let isCancelled = false;
 
     async function load() {
       try {
-        if (!db.isOpen()) {
-          await db.open();
-        }
+        const snap = await fetchCloudSnapshot(true);
+        if (isCancelled) return;
 
-        let sess = await db.sessions.get(id);
-
-        // 防呆重試機制：手機鎖屏喚醒或冷開機時，IndexedDB 可能需 100~300ms 就緒，切勿立即跳頁
-        if (!sess) {
-          for (let retry = 0; retry < 3; retry++) {
-            await new Promise((r) => setTimeout(r, 250));
-            if (isCancelled) return;
-            sess = await db.sessions.get(id);
-            if (sess) break;
-          }
-        }
-
-        // 若仍未讀到，嘗試向 Supabase 撈取
-        if (!sess) {
-          try {
-            await runFullSync();
-            sess = await db.sessions.get(id);
-          } catch {}
-        }
+        const sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
 
         if (!sess) {
           if (!isCancelled) {
@@ -531,24 +517,15 @@ export default function WorkoutDetailPage({
         setEditLocation(sess.location || "交大健身房");
 
         // 讀取所有動作，並排除「繩索夾胸」
-        const allEx = await db.exercises
-          .filter((e) => !e.deleted_at && !e.name.includes("繩索夾胸"))
-          .toArray();
+        const allEx = snap.exercises.filter(
+          (e) => !e.deleted_at && !e.name.includes("繩索夾胸")
+        );
         setExercises(allEx);
 
-        const currentSets = await db.sets
-          .where("session_id")
-          .equals(id)
-          .filter((s) => !s.deleted_at)
-          .sortBy("set_order");
+        const currentSets = snap.sets
+          .filter((s) => s.session_id === id && !s.deleted_at)
+          .sort((a, b) => a.set_order - b.set_order);
         setSets(currentSets);
-
-        // 讀取偏好預設組間休息時長
-        const savedRest = typeof window !== "undefined" ? localStorage.getItem("workout_default_rest") : null;
-        if (savedRest) {
-          const val = parseInt(savedRest, 10);
-          if (!isNaN(val) && val > 0) setDefaultRestDuration(val);
-        }
 
         // 讀取上次對照 ghost 與歷史 PR (排除本次 session，且優先匹配同健身房，如交大健身房 vs 三健客)
         const sessLoc = sess.location;
@@ -564,28 +541,24 @@ export default function WorkoutDetailPage({
             ghostSessionRecord[exId] = res.session;
           }
 
-          const historySets = await db.sets
-            .where("exercise_id")
-            .equals(exId)
-            .filter(
-              (s) =>
-                !s.deleted_at &&
-                s.session_id !== id &&
-                s.weight_kg > 0 &&
-                !isWarmupOrActivation(s) &&
-                s.is_completed !== false
-            )
-            .toArray();
+          const historySets = snap.sets.filter(
+            (s) =>
+              !s.deleted_at &&
+              s.exercise_id === exId &&
+              s.session_id !== id &&
+              s.weight_kg > 0 &&
+              !isWarmupOrActivation(s) &&
+              s.is_completed !== false
+          );
 
           const exObj = allEx.find((e) => e.id === exId);
           const isMachine = exObj?.weight_type?.includes("machine") || exObj?.weight_type === "assisted_inverse";
 
           let targetHistorySets = historySets;
           if (sessLoc && isMachine && historySets.length > 0) {
-            // 找出同一健身房的 session IDs，機器類 PR 優先以同健身房歷史比較，避免插銷槓桿不同造成假 PR
-            const sameLocSessions = await db.sessions
-              .filter((s) => !s.deleted_at && ((s.location && s.location.includes(sessLoc)) || s.display_title.includes(sessLoc)))
-              .toArray();
+            const sameLocSessions = snap.sessions.filter(
+              (s) => !s.deleted_at && ((s.location && s.location.includes(sessLoc)) || s.display_title.includes(sessLoc))
+            );
             const sameLocSessionIds = new Set(sameLocSessions.map((s) => s.id));
             const filtered = historySets.filter((s) => sameLocSessionIds.has(s.session_id));
             if (filtered.length > 0) {
@@ -662,7 +635,7 @@ export default function WorkoutDetailPage({
     };
   }, [id, router]);
 
-  // 儲存整場訓練備註 (寫入 Dexie 本地，避免頻繁打擊 Supabase)
+  // 儲存整場訓練備註 (直接寫入雲端)
   async function handleSaveSessionNotes(newNotes: string) {
     setSessionNotes(newNotes);
     if (!session) return;
@@ -670,10 +643,14 @@ export default function WorkoutDetailPage({
       ...session,
       notes: newNotes,
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
     setSession(updated);
-    await db.sessions.put(updated);
+    try {
+      await upsertCloudSession(updated);
+    } catch (err: any) {
+      alert(`雲端儲存備註失敗：${err?.message || err}`);
+    }
   }
 
   // 開啟修改場次標題與資訊 Modal
@@ -716,12 +693,17 @@ export default function WorkoutDetailPage({
       monthly_index: finalIdx,
       display_title: finalTitle,
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
-    setSession(updated);
-    await db.sessions.put(updated);
-    setShowEditSessionModal(false);
+    try {
+      await upsertCloudSession(updated);
+      setSession(updated);
+      setShowEditSessionModal(false);
+    } catch (err: any) {
+      alert(`雲端儲存場次設定失敗：${err?.message || err}`);
+      return;
+    }
 
     // ⭐ 若場地變更，立即以新場地刷新所有動作的「上次對照 (Ghost)」數據
     if (finalLoc !== session.location) {
@@ -879,11 +861,16 @@ export default function WorkoutDetailPage({
         sub_fields: undefined, // 清除上一動作的特殊加減組欄位
         is_completed: false, // 換動作後組數重設為未打勾，等待現場重新輸入打勾
         updated_at: new Date().toISOString(),
-        sync_status: "pending" as const,
+        sync_status: "synced" as const,
       };
     });
 
-    await db.sets.bulkPut(updatedSets);
+    try {
+      await upsertCloudSets(updatedSets);
+    } catch (err: any) {
+      alert(`雲端替換動作失敗：${err?.message || err}`);
+      return;
+    }
     setSets((prev) =>
       prev.map((s) => {
         const found = updatedSets.find((u) => u.id === s.id);
@@ -893,17 +880,16 @@ export default function WorkoutDetailPage({
 
     // 載入新動作歷史 PR
     const exObj = exercises.find((e) => e.id === newEx.id);
-    const historySets = await db.sets
-      .filter(
-        (s) =>
-          !s.deleted_at &&
-          s.session_id !== id &&
-          s.weight_kg > 0 &&
-          !isWarmupOrActivation(s) &&
-          s.is_completed !== false &&
-          Boolean(s.exercise_id === newEx.id || (exObj && exercises.find((e) => e.id === s.exercise_id)?.name === exObj.name))
-      )
-      .toArray();
+    const snap = await fetchCloudSnapshot();
+    const historySets = snap.sets.filter(
+      (s) =>
+        !s.deleted_at &&
+        s.session_id !== id &&
+        s.weight_kg > 0 &&
+        !isWarmupOrActivation(s) &&
+        s.is_completed !== false &&
+        Boolean(s.exercise_id === newEx.id || (exObj && exercises.find((e) => e.id === s.exercise_id)?.name === exObj.name))
+    );
 
     let maxW = 0;
     let maxR = 0;
@@ -946,16 +932,20 @@ export default function WorkoutDetailPage({
       is_favorite: true,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
-    await db.exercises.add(newEx);
-    setExercises((prev) => [...prev, newEx]);
-    setSelectedExId(newEx.id);
-    setInputWeight("");
-    setInputReps("");
-    setShowNewExerciseModal(false);
-    setNewExName("");
+    try {
+      await upsertCloudExercise(newEx);
+      setExercises((prev) => [...prev, newEx]);
+      setSelectedExId(newEx.id);
+      setInputWeight("");
+      setInputReps("");
+      setShowNewExerciseModal(false);
+      setNewExName("");
+    } catch (err: any) {
+      alert(`雲端建立動作失敗：${err?.message || err}`);
+    }
   }
 
   // 取得某組 PR 突破詳情 (重量新高、次數新高)
@@ -1075,13 +1065,12 @@ export default function WorkoutDetailPage({
       }
 
       const setsToShift = sets.filter((s) => s.set_order >= targetOrder);
-      if (setsToShift.length > 0) {
-        await db.transaction("rw", [db.sets], async () => {
-          for (const s of setsToShift) {
-            await db.sets.update(s.id, { set_order: s.set_order + 1 });
-          }
-        });
-      }
+      const shiftedUpdated: SetItem[] = setsToShift.map((s) => ({
+        ...s,
+        set_order: s.set_order + 1,
+        updated_at: new Date().toISOString(),
+        sync_status: "synced" as const,
+      }));
 
       const formalIndex = inputType === "warmup" ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
       const raw = formatSetRawText(
@@ -1108,10 +1097,10 @@ export default function WorkoutDetailPage({
         feedback: "completed",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       };
 
-      await db.sets.add(newSet);
+      await upsertCloudSets([...shiftedUpdated, newSet]);
       setSets((prev) =>
         [...prev.map((s) => (s.set_order >= targetOrder ? { ...s, set_order: s.set_order + 1 } : s)), newSet].sort(
           (a, b) => a.set_order - b.set_order
@@ -1135,6 +1124,8 @@ export default function WorkoutDetailPage({
       // 重設子欄位
       setInputSubFields([]);
       setInputNotes("");
+    } catch (err: any) {
+      alert(`雲端儲存組數失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
         isSavingSetRef.current = false;
@@ -1179,10 +1170,10 @@ export default function WorkoutDetailPage({
         feedback: "completed",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       };
 
-      await db.sets.add(newSet);
+      await upsertCloudSets([newSet]);
       setSets((prev) => [...prev, newSet]);
 
       // 若重複之組數打破個人紀錄 (PR)，觸發高光慶祝與卡片發光
@@ -1198,6 +1189,8 @@ export default function WorkoutDetailPage({
           newSet.id
         );
       }
+    } catch (err: any) {
+      alert(`雲端儲存組數失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
         isSavingSetRef.current = false;
@@ -1234,11 +1227,11 @@ export default function WorkoutDetailPage({
           ? (target.feedback ? `${target.feedback.replace(/\|?completed/g, "")}|completed` : "completed")
           : (target.feedback ? target.feedback.replace(/\|?completed/g, "").trim() || undefined : undefined),
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       };
 
-      await db.sets.put(updated);
       setSets((prev) => prev.map((s) => (s.id === setId ? updated : s)));
+      await upsertCloudSets([updated]);
 
       // 若剛標記為已完成，檢查是否打破個人紀錄 (PR) 並彈出高光慶祝與卡片光暈微動畫
       if (newStatus) {
@@ -1256,16 +1249,15 @@ export default function WorkoutDetailPage({
         }
       }
 
-      // 若剛標記為已完成，且非游泳訓練，立即彈出快速休息氣泡（5秒不點擊自動隱藏）
+      // 若剛標記為已完成，且非游泳訓練，立即顯示休息提示氣泡並持續保留，直到使用者點擊開始休息或手動關閉
       if (newStatus && session?.target_muscle !== "游泳") {
-        setRestPromptSetId(setId);
         if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
-        restPromptTimerRef.current = setTimeout(() => {
-          setRestPromptSetId(null);
-        }, 5000);
+        setRestPromptSetId(setId);
       } else {
         if (restPromptSetId === setId) setRestPromptSetId(null);
       }
+    } catch (err: any) {
+      alert(`雲端更新組數失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
         delete isTogglingSetRef.current[setId];
@@ -1316,13 +1308,18 @@ export default function WorkoutDetailPage({
       } else {
         newSetsList.push(newSet);
       }
-      const reordered = newSetsList.map((s, idx) => ({ ...s, set_order: idx + 1 }));
+      const reordered = newSetsList.map((s, idx) => ({
+        ...s,
+        set_order: idx + 1,
+        updated_at: new Date().toISOString(),
+        sync_status: "synced" as const,
+      }));
 
-      await db.transaction("rw", [db.sets], async () => {
-        await db.sets.bulkPut(reordered);
-      });
+      await upsertCloudSets(reordered);
 
       setSets(reordered);
+    } catch (err: any) {
+      alert(`雲端加組失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
         isSavingSetRef.current = false;
@@ -1362,12 +1359,16 @@ export default function WorkoutDetailPage({
         ...st,
         set_order: currentOrder++,
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       });
     }
 
-    await db.sets.bulkPut(newSetsList);
-    setSets(newSetsList);
+    try {
+      await upsertCloudSets(newSetsList);
+      setSets(newSetsList);
+    } catch (err: any) {
+      alert(`雲端調整動作順序失敗：${err?.message || err}`);
+    }
   }
 
   // 微調單一組數順序 (組數上移 / 下移)
@@ -1385,19 +1386,23 @@ export default function WorkoutDetailPage({
 
     const targetOrder = targetSet.set_order;
     const otherOrder = otherSet.set_order;
+    const now = new Date().toISOString();
 
-    await db.transaction("rw", [db.sets], async () => {
-      await db.sets.update(targetSet.id, { set_order: otherOrder, updated_at: new Date().toISOString() });
-      await db.sets.update(otherSet.id, { set_order: targetOrder, updated_at: new Date().toISOString() });
-    });
+    const updatedTarget: SetItem = { ...targetSet, set_order: otherOrder, updated_at: now, sync_status: "synced" };
+    const updatedOther: SetItem = { ...otherSet, set_order: targetOrder, updated_at: now, sync_status: "synced" };
 
-    setSets((prev) =>
-      prev.map((s) => {
-        if (s.id === targetSet.id) return { ...s, set_order: otherOrder };
-        if (s.id === otherSet.id) return { ...s, set_order: targetOrder };
-        return s;
-      }).sort((a, b) => a.set_order - b.set_order)
-    );
+    try {
+      await upsertCloudSets([updatedTarget, updatedOther]);
+      setSets((prev) =>
+        prev.map((s) => {
+          if (s.id === targetSet.id) return updatedTarget;
+          if (s.id === otherSet.id) return updatedOther;
+          return s;
+        }).sort((a, b) => a.set_order - b.set_order)
+      );
+    } catch (err: any) {
+      alert(`雲端調整組數順序失敗：${err?.message || err}`);
+    }
   }
 
   // 乾淨格式化組數文字（過濾掉殘留的舊 set X: 字樣，並統一休組重複重量格式與自重動作顯示）
@@ -1429,53 +1434,55 @@ export default function WorkoutDetailPage({
       router.push("/");
       return;
     }
-    const emptySets = sets.filter(
-      (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
-    );
-    if (emptySets.length > 0) {
-      await db.sets.bulkDelete(emptySets.map((s) => s.id));
-      emptySets.forEach((s) => deleteRemoteSet(s.id).catch(() => {}));
-    }
-    const updated: WorkoutSession = {
-      ...session,
-      status: "completed",
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    };
-    await db.sessions.put(updated);
-    updateActiveSessionStorage();
-    runFullSync().catch(() => {});
+    try {
+      const emptySets = sets.filter(
+        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
+      );
+      if (emptySets.length > 0) {
+        await deleteCloudSets(emptySets.map((s) => s.id));
+      }
+      const updated: WorkoutSession = {
+        ...session,
+        status: "completed",
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
+      await upsertCloudSession(updated);
+      updateActiveSessionStorage();
 
-    const remainingSets = sets.filter((s) => !emptySets.some((e) => e.id === s.id));
-    setSets(remainingSets);
-    setSession(updated);
-    setShowFinishModal(false);
-    setShowExitModal(false);
+      const remainingSets = sets.filter((s) => !emptySets.some((e) => e.id === s.id));
+      setSets(remainingSets);
+      setSession(updated);
+      setShowFinishModal(false);
+      setShowExitModal(false);
 
-    const prList: { exName: string; weight: number; reps: number }[] = [];
-    const distinctExIds = Array.from(new Set(remainingSets.map((s) => s.exercise_id)));
-    for (const exId of distinctExIds) {
-      const exObj = exercises.find((e) => e.id === exId);
-      const exSets = remainingSets.filter((s) => s.exercise_id === exId);
-      for (const s of exSets) {
-        if (getSetPRDetails(s).isPR) {
-          prList.push({
-            exName: exObj?.name || "未知動作",
-            weight: s.weight_kg,
-            reps: s.reps,
-          });
-          break;
+      const prList: { exName: string; weight: number; reps: number }[] = [];
+      const distinctExIds = Array.from(new Set(remainingSets.map((s) => s.exercise_id)));
+      for (const exId of distinctExIds) {
+        const exObj = exercises.find((e) => e.id === exId);
+        const exSets = remainingSets.filter((s) => s.exercise_id === exId);
+        for (const s of exSets) {
+          if (getSetPRDetails(s).isPR) {
+            prList.push({
+              exName: exObj?.name || "未知動作",
+              weight: s.weight_kg,
+              reps: s.reps,
+            });
+            break;
+          }
         }
       }
-    }
 
-    setSummaryReportData({
-      completedSetsCount: remainingSets.length,
-      formalSetsCount: remainingSets.filter((s) => !isWarmupOrActivation(s)).length,
-      exercisesCount: distinctExIds.length,
-      prList,
-    });
-    setShowCelebrationSummaryModal(true);
+      setSummaryReportData({
+        completedSetsCount: remainingSets.length,
+        formalSetsCount: remainingSets.filter((s) => !isWarmupOrActivation(s)).length,
+        exercisesCount: distinctExIds.length,
+        prList,
+      });
+      setShowCelebrationSummaryModal(true);
+    } catch (err: any) {
+      alert(`雲端完成訓練失敗：${err?.message || err}`);
+    }
   }
 
   // 點擊返回鍵：檢查當前訓練進度，彈出確認選項，避免預設將未做完場次當作完整保存
@@ -1510,71 +1517,73 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    const uncompletedSets = sets.filter((s) => !isSetCompleted(s, session.date));
-    const emptySets = sets.filter(
-      (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
-    );
+    try {
+      const uncompletedSets = sets.filter((s) => !isSetCompleted(s, session.date));
+      const emptySets = sets.filter(
+        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
+      );
 
-    const idsToDelete = Array.from(new Set([...uncompletedSets.map((s) => s.id), ...emptySets.map((s) => s.id)]));
-    if (idsToDelete.length > 0) {
-      await db.sets.bulkDelete(idsToDelete);
-      idsToDelete.forEach((sId) => deleteRemoteSet(sId).catch(() => {}));
-    }
+      const idsToDelete = Array.from(new Set([...uncompletedSets.map((s) => s.id), ...emptySets.map((s) => s.id)]));
+      if (idsToDelete.length > 0) {
+        await deleteCloudSets(idsToDelete);
+      }
 
-    // 重整剩餘已完成組數的 set_order
-    const remainingSets = sets.filter((s) => !idsToDelete.includes(s.id));
-    let order = 1;
-    const reordered: SetItem[] = remainingSets.map((s) => ({
-      ...s,
-      set_order: order++,
-      updated_at: new Date().toISOString(),
-      sync_status: "pending" as const,
-    }));
-    if (reordered.length > 0) {
-      await db.sets.bulkPut(reordered);
-    }
+      // 重整剩餘已完成組數的 set_order
+      const remainingSets = sets.filter((s) => !idsToDelete.includes(s.id));
+      let order = 1;
+      const reordered: SetItem[] = remainingSets.map((s) => ({
+        ...s,
+        set_order: order++,
+        updated_at: new Date().toISOString(),
+        sync_status: "synced" as const,
+      }));
+      if (reordered.length > 0) {
+        await upsertCloudSets(reordered);
+      }
 
-    const updatedSession: WorkoutSession = {
-      ...session,
-      status: "completed",
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    };
+      const updatedSession: WorkoutSession = {
+        ...session,
+        status: "completed",
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
 
-    await db.sessions.put(updatedSession);
-    updateActiveSessionStorage();
-    runFullSync().catch(() => {});
+      await upsertCloudSession(updatedSession);
+      updateActiveSessionStorage();
 
-    setSets(reordered);
-    setSession(updatedSession);
-    setShowFinishModal(false);
-    setShowExitModal(false);
+      setSets(reordered);
+      setSession(updatedSession);
+      setShowFinishModal(false);
+      setShowExitModal(false);
 
-    // 收集打破 PR 的動作名單
-    const prList: { exName: string; weight: number; reps: number }[] = [];
-    const distinctExIds = Array.from(new Set(reordered.map((s) => s.exercise_id)));
-    for (const exId of distinctExIds) {
-      const exObj = exercises.find((e) => e.id === exId);
-      const exSets = reordered.filter((s) => s.exercise_id === exId);
-      for (const s of exSets) {
-        if (getSetPRDetails(s).isPR) {
-          prList.push({
-            exName: exObj?.name || "未知動作",
-            weight: s.weight_kg,
-            reps: s.reps,
-          });
-          break;
+      // 收集打破 PR 的動作名單
+      const prList: { exName: string; weight: number; reps: number }[] = [];
+      const distinctExIds = Array.from(new Set(reordered.map((s) => s.exercise_id)));
+      for (const exId of distinctExIds) {
+        const exObj = exercises.find((e) => e.id === exId);
+        const exSets = reordered.filter((s) => s.exercise_id === exId);
+        for (const s of exSets) {
+          if (getSetPRDetails(s).isPR) {
+            prList.push({
+              exName: exObj?.name || "未知動作",
+              weight: s.weight_kg,
+              reps: s.reps,
+            });
+            break;
+          }
         }
       }
-    }
 
-    setSummaryReportData({
-      completedSetsCount: reordered.length,
-      formalSetsCount: reordered.filter((s) => !isWarmupOrActivation(s)).length,
-      exercisesCount: distinctExIds.length,
-      prList,
-    });
-    setShowCelebrationSummaryModal(true);
+      setSummaryReportData({
+        completedSetsCount: reordered.length,
+        formalSetsCount: reordered.filter((s) => !isWarmupOrActivation(s)).length,
+        exercisesCount: distinctExIds.length,
+        prList,
+      });
+      setShowCelebrationSummaryModal(true);
+    } catch (err: any) {
+      alert(`雲端儲存結束訓練失敗：${err?.message || err}`);
+    }
   }
 
   // 放棄本次訓練：徹底刪除此場訓練紀錄與所有組數（不留假紀錄，並具備防誤觸二次確認保護）
@@ -1588,14 +1597,13 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    await db.transaction("rw", [db.sessions, db.sets], async () => {
-      await db.sets.where("session_id").equals(id).delete();
-      await db.sessions.delete(id);
-    });
-    updateActiveSessionStorage();
-    deleteRemoteSession(id).catch(() => {});
-    runFullSync().catch(() => {});
-    router.push("/");
+    try {
+      await deleteCloudSession(id);
+      updateActiveSessionStorage();
+      router.push("/");
+    } catch (err: any) {
+      alert(`雲端刪除訓練失敗：${err?.message || err}`);
+    }
   }
 
   // 保留為進行中草稿（稍後繼續訓練）
@@ -1609,13 +1617,16 @@ export default function WorkoutDetailPage({
       ...session,
       status: "in_progress",
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
-    await db.sessions.put(updatedSession);
-    updateActiveSessionStorage(session.id, session.display_title);
-    runFullSync().catch(() => {});
-    router.push("/");
+    try {
+      await upsertCloudSession(updatedSession);
+      updateActiveSessionStorage(session.id, session.display_title);
+      router.push("/");
+    } catch (err: any) {
+      alert(`雲端儲存草稿失敗：${err?.message || err}`);
+    }
   }
 
   // 將所有組數皆標記為已完成並結束
@@ -1625,73 +1636,75 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    const emptySets = sets.filter(
-      (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
-    );
-    if (emptySets.length > 0) {
-      await db.sets.bulkDelete(emptySets.map((s) => s.id));
-      emptySets.forEach((s) => deleteRemoteSet(s.id).catch(() => {}));
-    }
+    try {
+      const emptySets = sets.filter(
+        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
+      );
+      if (emptySets.length > 0) {
+        await deleteCloudSets(emptySets.map((s) => s.id));
+      }
 
-    const validSets = sets.filter(
-      (s) => !(s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳")
-    );
+      const validSets = sets.filter(
+        (s) => !(s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳")
+      );
 
-    const allCompletedSets = validSets.map((s) => ({
-      ...s,
-      is_completed: true,
-      feedback: s.feedback
-        ? (s.feedback.includes("completed") ? s.feedback : `${s.feedback}|completed`)
-        : "completed",
-      updated_at: new Date().toISOString(),
-      sync_status: "pending" as const,
-    }));
+      const allCompletedSets = validSets.map((s) => ({
+        ...s,
+        is_completed: true,
+        feedback: s.feedback
+          ? (s.feedback.includes("completed") ? s.feedback : `${s.feedback}|completed`)
+          : "completed",
+        updated_at: new Date().toISOString(),
+        sync_status: "synced" as const,
+      }));
 
-    if (allCompletedSets.length > 0) {
-      await db.sets.bulkPut(allCompletedSets);
-    }
+      if (allCompletedSets.length > 0) {
+        await upsertCloudSets(allCompletedSets);
+      }
 
-    const updatedSession: WorkoutSession = {
-      ...session,
-      status: "completed",
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    };
+      const updatedSession: WorkoutSession = {
+        ...session,
+        status: "completed",
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
 
-    await db.sessions.put(updatedSession);
-    updateActiveSessionStorage();
-    runFullSync().catch(() => {});
+      await upsertCloudSession(updatedSession);
+      updateActiveSessionStorage();
 
-    setSets(allCompletedSets);
-    setSession(updatedSession);
-    setShowFinishModal(false);
-    setShowExitModal(false);
+      setSets(allCompletedSets);
+      setSession(updatedSession);
+      setShowFinishModal(false);
+      setShowExitModal(false);
 
-    // 收集打破 PR 的動作名單
-    const prList: { exName: string; weight: number; reps: number }[] = [];
-    const distinctExIds = Array.from(new Set(allCompletedSets.map((s) => s.exercise_id)));
-    for (const exId of distinctExIds) {
-      const exObj = exercises.find((e) => e.id === exId);
-      const exSets = allCompletedSets.filter((s) => s.exercise_id === exId);
-      for (const s of exSets) {
-        if (getSetPRDetails(s).isPR) {
-          prList.push({
-            exName: exObj?.name || "未知動作",
-            weight: s.weight_kg,
-            reps: s.reps,
-          });
-          break;
+      // 收集打破 PR 的動作名單
+      const prList: { exName: string; weight: number; reps: number }[] = [];
+      const distinctExIds = Array.from(new Set(allCompletedSets.map((s) => s.exercise_id)));
+      for (const exId of distinctExIds) {
+        const exObj = exercises.find((e) => e.id === exId);
+        const exSets = allCompletedSets.filter((s) => s.exercise_id === exId);
+        for (const s of exSets) {
+          if (getSetPRDetails(s).isPR) {
+            prList.push({
+              exName: exObj?.name || "未知動作",
+              weight: s.weight_kg,
+              reps: s.reps,
+            });
+            break;
+          }
         }
       }
-    }
 
-    setSummaryReportData({
-      completedSetsCount: allCompletedSets.length,
-      formalSetsCount: allCompletedSets.filter((s) => !isWarmupOrActivation(s)).length,
-      exercisesCount: distinctExIds.length,
-      prList,
-    });
-    setShowCelebrationSummaryModal(true);
+      setSummaryReportData({
+        completedSetsCount: allCompletedSets.length,
+        formalSetsCount: allCompletedSets.filter((s) => !isWarmupOrActivation(s)).length,
+        exercisesCount: distinctExIds.length,
+        prList,
+      });
+      setShowCelebrationSummaryModal(true);
+    } catch (err: any) {
+      alert(`雲端儲存完成訓練失敗：${err?.message || err}`);
+    }
   }
 
   // 結束 / 完成本次訓練（點擊上方或下方完成按鈕）
@@ -1715,9 +1728,8 @@ export default function WorkoutDetailPage({
 
   // 記錄游泳 (3 個快選：早上游、下午游、晚上游)
   async function handleLogSwim(swimTimeLabel: string) {
-    let swimEx = exercises.find((e) => e.id === "ex-swim" || e.name === "游泳");
-    if (!swimEx) {
-      swimEx = await db.exercises.get("ex-swim");
+    try {
+      let swimEx = exercises.find((e) => e.id === "ex-swim" || e.name === "游泳");
       if (!swimEx) {
         swimEx = {
           id: "ex-swim",
@@ -1727,40 +1739,43 @@ export default function WorkoutDetailPage({
           is_favorite: true,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
-          sync_status: "pending",
+          sync_status: "synced",
         };
-        await db.exercises.put(swimEx);
+        await upsertCloudExercise(swimEx);
+        setExercises((prev) => [...prev, swimEx!]);
       }
-      setExercises((prev) => [...prev, swimEx!]);
-    }
-    const newOrder = sets.length + 1;
-    const newSet: SetItem = {
-      id: `set-${Date.now()}-${newOrder}`,
-      session_id: id,
-      exercise_id: swimEx ? swimEx.id : "ex-swim",
-      set_order: newOrder,
-      set_type: "normal",
-      weight_kg: 0,
-      reps: 1,
-      raw_text: `${swimTimeLabel} (${session?.location || "交大游泳池"})`,
-      notes: swimTimeLabel,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    };
+      const newOrder = sets.length + 1;
+      const newSet: SetItem = {
+        id: `set-${Date.now()}-${newOrder}`,
+        session_id: id,
+        exercise_id: swimEx ? swimEx.id : "ex-swim",
+        set_order: newOrder,
+        set_type: "normal",
+        weight_kg: 0,
+        reps: 1,
+        raw_text: `${swimTimeLabel} (${session?.location || "交大游泳池"})`,
+        notes: swimTimeLabel,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
 
-    await db.sets.add(newSet);
-    setSets((prev) => [...prev, newSet]);
-    runFullSync().catch(() => {});
+      await upsertCloudSets([newSet]);
+      setSets((prev) => [...prev, newSet]);
+    } catch (err: any) {
+      alert(`雲端記錄游泳失敗：${err?.message || err}`);
+    }
   }
 
   // 刪除組數
   async function handleDeleteSet(setId: string) {
     if (!confirm("確定刪除此組？")) return;
-    await db.sets.delete(setId);
-    setSets((prev) => prev.filter((s) => s.id !== setId));
-    deleteRemoteSet(setId).catch(() => {});
-    runFullSync().catch(() => {});
+    try {
+      await deleteCloudSets([setId]);
+      setSets((prev) => prev.filter((s) => s.id !== setId));
+    } catch (err: any) {
+      alert(`雲端刪除組數失敗：${err?.message || err}`);
+    }
   }
 
   // 刪除整個動作組 (包含該動作的所有組數)
@@ -1780,22 +1795,18 @@ export default function WorkoutDetailPage({
       ...s,
       set_order: currentOrder++,
       updated_at: new Date().toISOString(),
-      sync_status: "pending" as const,
+      sync_status: "synced" as const,
     }));
 
-    await db.transaction("rw", [db.sets], async () => {
-      await db.sets.bulkDelete(toDelete.map((s) => s.id));
+    try {
+      await deleteCloudSets(toDelete.map((s) => s.id));
       if (reordered.length > 0) {
-        await db.sets.bulkPut(reordered);
+        await upsertCloudSets(reordered);
       }
-    });
-
-    setSets(reordered);
-
-    // 同步至雲端刪除
-    toDelete.forEach((s) => {
-      deleteRemoteSet(s.id).catch(() => {});
-    });
+      setSets(reordered);
+    } catch (err: any) {
+      alert(`雲端刪除動作組失敗：${err?.message || err}`);
+    }
   }
 
   // 開啟修改單組
@@ -1886,16 +1897,21 @@ export default function WorkoutDetailPage({
             raw_text: newRaw,
             sub_fields: updatedSubFields,
             updated_at: new Date().toISOString(),
-            sync_status: "pending",
+            sync_status: "synced",
           });
         }
       }
     }
 
-    await db.sets.bulkPut(toUpdate);
-    const updateMap = new Map(toUpdate.map((s) => [s.id, s]));
-    setSets((prev) => prev.map((s) => updateMap.get(s.id) || s));
-    setEditingSet(null);
+    try {
+      await upsertCloudSets(toUpdate);
+      const updateMap = new Map(toUpdate.map((s) => [s.id, s]));
+      setSets((prev) => prev.map((s) => updateMap.get(s.id) || s));
+      setEditingSet(null);
+    } catch (err: any) {
+      alert(`雲端儲存單組修改失敗：${err?.message || err}`);
+      return;
+    }
 
     // 若修改後打破個人紀錄 (PR) 且為已完成狀態，觸發高光慶祝與卡片發光
     const prDetails = getSetPRDetails(updated);
@@ -1932,12 +1948,17 @@ export default function WorkoutDetailPage({
       location: newLoc,
       display_title: newTitle,
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
-    await db.sessions.put(updated);
-    setSession(updated);
-    setShowLocationQuickPicker(false);
+    try {
+      await upsertCloudSession(updated);
+      setSession(updated);
+      setShowLocationQuickPicker(false);
+    } catch (err: any) {
+      alert(`雲端更新場地失敗：${err?.message || err}`);
+      return;
+    }
 
     // ⭐ 切換場地後，立即以新場地刷新所有動作的「上次對照 (Ghost)」數據
     try {
@@ -1970,14 +1991,13 @@ export default function WorkoutDetailPage({
   // 刪除整場
   async function handleDeleteEntireSession() {
     if (!confirm(`確定要刪除這場訓練【${session?.display_title}】嗎？`)) return;
-    await db.transaction("rw", [db.sessions, db.sets], async () => {
-      await db.sets.where("session_id").equals(id).delete();
-      await db.sessions.delete(id);
-    });
-    updateActiveSessionStorage();
-    deleteRemoteSession(id).catch(() => {});
-    runFullSync().catch(() => {});
-    router.push("/");
+    try {
+      await deleteCloudSession(id);
+      updateActiveSessionStorage();
+      router.push("/");
+    } catch (err: any) {
+      alert(`雲端刪除訓練失敗：${err?.message || err}`);
+    }
   }
 
   if (loading) {
@@ -2152,7 +2172,7 @@ export default function WorkoutDetailPage({
                 if (timerActive) {
                   stopRestTimer();
                 } else {
-                  startRestTimer(defaultRestDuration || 90);
+                  startRestTimer(150);
                 }
               }}
               className={`p-2.5 rounded-xl border flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${
@@ -3971,30 +3991,20 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 做組打勾完成後，極簡單行休息提示氣泡 (絕不換行、不擋畫面、單手秒按) */}
+      {/* 做組打勾完成後，極簡單行休息提示氣泡 (僅保留 2:30，持續停留直到點擊開始休息或關閉) */}
       {restPromptSetId && !timerActive && !editingSet && session?.target_muscle !== "游泳" && (
         <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto animate-in slide-in-from-bottom-2 duration-200">
-          <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/40 rounded-full pl-3 pr-1.5 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
+          <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/40 rounded-full pl-3.5 pr-1.5 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
             <button
               type="button"
               onClick={() => {
-                startRestTimer(defaultRestDuration || 90);
+                startRestTimer(150);
                 setRestPromptSetId(null);
               }}
               className="flex items-center gap-1.5 text-xs font-black text-amber-300 hover:text-amber-200 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Timer className="w-3.5 h-3.5 text-amber-400 stroke-[2.5]" />
-              <span>開始休息 {Math.floor((defaultRestDuration || 90) / 60)}:{((defaultRestDuration || 90) % 60).toString().padStart(2, "0")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                startRestTimer(60);
-                setRestPromptSetId(null);
-              }}
-              className="px-2 py-0.5 rounded-full bg-white/5 hover:bg-amber-500/20 text-gray-300 hover:text-amber-300 text-[11px] font-mono font-bold border border-white/10 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              60s
+              <span>開始休息 2:30</span>
             </button>
             <button
               type="button"

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Play, WifiOff, ChevronRight, User } from "lucide-react";
-import { db } from "@/lib/db/schema";
+import { getActiveInProgressSession } from "@/lib/db/cloud";
 import { useAuth } from "@/contexts/AuthContext";
 
 export function HeaderNavStatus() {
@@ -26,44 +26,30 @@ export function HeaderNavStatus() {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
 
-    // 進行中訓練監聽
+    // 進行中訓練監聽 (直接從雲端查詢)
     function checkActive() {
-      const stored = localStorage.getItem("active_workout_session_id");
-      if (stored) {
-        db.sessions
-          .get(stored)
-          .then((sess) => {
-            if (sess && !sess.deleted_at && sess.status === "in_progress") {
-              setActiveSessionId(stored);
-            } else {
-              setActiveSessionId(null);
-            }
-          })
-          .catch(() => setActiveSessionId(stored));
-      } else {
-        db.sessions
-          .filter((s) => !s.deleted_at && s.status === "in_progress")
-          .toArray()
-          .then((list) => {
-            if (list.length > 0) {
-              setActiveSessionId(list[list.length - 1].id);
-            } else {
-              setActiveSessionId(null);
-            }
-          })
-          .catch(() => setActiveSessionId(null));
-      }
+      getActiveInProgressSession()
+        .then((sess) => {
+          if (sess && !sess.deleted_at && sess.status === "in_progress") {
+            setActiveSessionId(sess.id);
+          } else {
+            setActiveSessionId(null);
+          }
+        })
+        .catch(() => {});
     }
 
     checkActive();
     window.addEventListener("storage", checkActive);
     window.addEventListener("workout_session_update", checkActive);
+    window.addEventListener("workout:data_changed", checkActive);
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("storage", checkActive);
       window.removeEventListener("workout_session_update", checkActive);
+      window.removeEventListener("workout:data_changed", checkActive);
     };
   }, [pathname]);
 
@@ -73,10 +59,10 @@ export function HeaderNavStatus() {
       {!isOnline && (
         <span
           className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold shadow-sm"
-          title="離線模式：所有動作組與重量秒存本機 IndexedDB，連上網路時自動雙向同步"
+          title="網路離線中：無法存取雲端資料庫，請檢查網路連線"
         >
           <WifiOff className="w-3 h-3 text-amber-400 shrink-0" />
-          <span className="hidden xs:inline">離線秒存</span>
+          <span className="hidden xs:inline">離線中</span>
         </span>
       )}
 
@@ -96,10 +82,10 @@ export function HeaderNavStatus() {
       {isOnline && (!activeSessionId || isCurrentWorkout) && (
         <div
           className="flex items-center gap-1.5 text-[10px] text-gray-400 bg-[#121520] border border-[#262b3d] px-2 py-0.5 rounded-full"
-          title="Supabase 雲端雙向同步啟用中"
+          title="Supabase 雲端即時同步中"
         >
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span className="text-gray-300 font-medium hidden sm:inline">雲端同步</span>
+          <span className="text-gray-300 font-medium hidden sm:inline">雲端直連</span>
         </div>
       )}
 

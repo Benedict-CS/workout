@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, RefreshCw, ChevronLeft, Database, Terminal } from "lucide-react";
-import { db } from "@/lib/db/schema";
+import { clearCloudMemoryCache } from "@/lib/db/cloud";
 
 export default function AnalyticsError({
   error,
@@ -22,11 +22,10 @@ export default function AnalyticsError({
   async function handleResetCache() {
     try {
       setResetting(true);
-      // 清空本地 IndexedDB 快取，強制下一次載入時從 seedData 乾淨初始化
-      await db.delete();
+      clearCloudMemoryCache();
       window.location.reload();
     } catch (err) {
-      console.error("Failed to reset DB cache:", err);
+      console.error("Failed to reset cache:", err);
       window.location.reload();
     }
   }

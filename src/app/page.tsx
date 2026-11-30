@@ -16,10 +16,8 @@ import {
   MessageSquare,
   Flame,
 } from "lucide-react";
-import { db } from "@/lib/db/schema";
-import { ensureDatabaseSeeded } from "@/lib/db/seed";
+import { fetchCloudSnapshot, deleteCloudSession } from "@/lib/db/cloud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
-import { deleteRemoteSession, runFullSync } from "@/lib/db/sync";
 import { PWAInstallBanner } from "@/components/PWAInstallBanner";
 import {
   getPrimaryMuscle,
@@ -173,22 +171,20 @@ export default function HomePage() {
 
   const loadData = useCallback(async () => {
     try {
-      await ensureDatabaseSeeded();
+      const snap = await fetchCloudSnapshot();
 
-      const allEx = await db.exercises.toArray();
+      const allEx = snap.exercises;
       setExercises(allEx);
 
-      const allSessions = await db.sessions
+      const allSessions = [...snap.sessions]
         .filter((s) => !s.deleted_at)
-        .sortBy("date");
+        .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 
       // 檢查是否有進行中的訓練場次
       const inProgress = allSessions.slice().reverse().find((s) => s.status === "in_progress");
       setActiveSession(inProgress || null);
 
-      const allSets = await db.sets
-        .filter((s) => !s.deleted_at)
-        .toArray();
+      const allSets = snap.sets.filter((s) => !s.deleted_at);
 
       // 整理組數 Map，並依 set_order 嚴格排序
       const setsMap: Record<string, SetItem[]> = {};
@@ -326,13 +322,7 @@ export default function HomePage() {
     }
 
     try {
-      await db.transaction("rw", [db.sessions, db.sets], async () => {
-        await db.sets.where("session_id").equals(sess.id).delete();
-        await db.sessions.delete(sess.id);
-      });
-
-      deleteRemoteSession(sess.id).catch(() => {});
-      runFullSync().catch(() => {});
+      await deleteCloudSession(sess.id);
 
       setCopyToast(`已刪除【${sess.display_title}】！`);
       setTimeout(() => setCopyToast(null), 2500);

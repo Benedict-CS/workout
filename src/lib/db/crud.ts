@@ -1,4 +1,4 @@
-import { db } from "./schema";
+import { fetchCloudSnapshot, resolveCanonicalExerciseId } from "./cloud";
 import type {
   Exercise,
   SetItem,
@@ -7,33 +7,35 @@ import type {
 } from "@/lib/types";
 
 export async function getRecentSessions(limit = 30): Promise<WorkoutSession[]> {
-  const all = await db.sessions
+  const snap = await fetchCloudSnapshot();
+  const all = [...snap.sessions]
     .filter((s) => !s.deleted_at)
-    .sortBy("date");
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
   return all.reverse().slice(0, limit);
 }
 
 export async function getSessionById(id: string): Promise<WorkoutSession | undefined> {
-  return await db.sessions.get(id);
+  const snap = await fetchCloudSnapshot();
+  return snap.sessions.find((s) => s.id === id && !s.deleted_at);
 }
 
 export async function getSessionSets(sessionId: string): Promise<SetItem[]> {
-  return await db.sets
-    .where("session_id")
-    .equals(sessionId)
-    .filter((s) => !s.deleted_at)
-    .sortBy("set_order");
+  const snap = await fetchCloudSnapshot();
+  return snap.sets
+    .filter((s) => s.session_id === sessionId && !s.deleted_at)
+    .sort((a, b) => a.set_order - b.set_order);
 }
 
 export async function getAllExercises(): Promise<Exercise[]> {
-  return await db.exercises
+  const snap = await fetchCloudSnapshot();
+  return [...snap.exercises]
     .filter((e) => !e.deleted_at)
-    .sortBy("name");
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function getLatestBigThree(): Promise<BigThreeRecord | undefined> {
-  const records = await db.big_three.toArray();
-  return records[0];
+  const snap = await fetchCloudSnapshot();
+  return snap.bigThree || undefined;
 }
 
 /**
@@ -45,25 +47,25 @@ export async function getLastExerciseSets(
   excludeSessionId?: string,
   preferredLocation?: string
 ): Promise<{ session: WorkoutSession; sets: SetItem[] } | null> {
-  const sets = await db.sets
-    .where("exercise_id")
-    .equals(exerciseId)
-    .filter((s) => !s.deleted_at && s.session_id !== excludeSessionId)
-    .toArray();
+  const snap = await fetchCloudSnapshot();
+  const targetExId = resolveCanonicalExerciseId(exerciseId);
+
+  const sets = snap.sets.filter(
+    (s) =>
+      !s.deleted_at &&
+      resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
+      s.session_id !== excludeSessionId
+  );
 
   if (sets.length === 0) return null;
 
-  // 找出所有相關 session
-  const sessionIds = Array.from(new Set(sets.map((s) => s.session_id)));
-  const sessions = await db.sessions
-    .where("id")
-    .anyOf(sessionIds)
-    .filter((s) => !s.deleted_at)
-    .sortBy("date");
+  const sessionIds = new Set(sets.map((s) => s.session_id));
+  const sessions = snap.sessions
+    .filter((s) => !s.deleted_at && sessionIds.has(s.id))
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 
   if (sessions.length === 0) return null;
 
-  // ⭐ 優先尋找同地點 (preferredLocation，例如「交大健身房」或「三健客」) 的最近場次
   let lastSession: WorkoutSession | undefined;
   if (preferredLocation && preferredLocation.trim()) {
     const normPref = preferredLocation.trim();
@@ -79,7 +81,6 @@ export async function getLastExerciseSets(
     }
   }
 
-  // 若該地點尚無歷史紀錄，則退回該動作全歷史最近一次的訓練
   if (!lastSession) {
     lastSession = sessions[sessions.length - 1];
   }
@@ -101,34 +102,30 @@ export async function getExerciseHistorySessions(
   exerciseId: string,
   limit = 5
 ): Promise<{ session: WorkoutSession; sets: SetItem[] }[]> {
-  const sets = await db.sets
-    .where("exercise_id")
-    .equals(exerciseId)
-    .filter((s) => !s.deleted_at && s.weight_kg > 0)
-    .toArray();
+  const snap = await fetchCloudSnapshot();
+  const targetExId = resolveCanonicalExerciseId(exerciseId);
+
+  const sets = snap.sets.filter(
+    (s) =>
+      !s.deleted_at &&
+      resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
+      s.weight_kg > 0
+  );
 
   if (sets.length === 0) return [];
 
-  const sessionIds = Array.from(new Set(sets.map((s) => s.session_id)));
-  const sessions = (
-    await db.sessions
-      .where("id")
-      .anyOf(sessionIds)
-      .filter((s) => !s.deleted_at)
-      .sortBy("date")
-  ).reverse();
+  const sessionIds = new Set(sets.map((s) => s.session_id));
+  const sessions = snap.sessions
+    .filter((s) => !s.deleted_at && sessionIds.has(s.id))
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+    .reverse();
 
-  const topSessions = sessions.slice(0, limit);
-  const result: { session: WorkoutSession; sets: SetItem[] }[] = [];
-
-  for (const sess of topSessions) {
-    const sessSets = sets
+  return sessions.slice(0, limit).map((sess) => ({
+    session: sess,
+    sets: sets
       .filter((s) => s.session_id === sess.id)
-      .sort((a, b) => a.set_order - b.set_order);
-    result.push({ session: sess, sets: sessSets });
-  }
-
-  return result;
+      .sort((a, b) => a.set_order - b.set_order),
+  }));
 }
 
 /**
@@ -139,34 +136,41 @@ export async function getPreviousSessionTemplate(
   targetMuscle: string,
   preferredLocation?: string
 ): Promise<{ session: WorkoutSession; exerciseIds: string[]; sets: SetItem[] } | null> {
-  const sessions = (
-    await db.sessions
-      .filter((s) => !s.deleted_at && s.target_muscle.includes(targetMuscle))
-      .sortBy("date")
-  ).reverse();
+  const snap = await fetchCloudSnapshot();
+  const sessions = snap.sessions
+    .filter((s) => !s.deleted_at && s.target_muscle.includes(targetMuscle))
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+    .reverse();
 
   if (sessions.length === 0) return null;
 
-  // ⭐ 優先尋找同地點且有組數紀錄的訓練菜單
+  const setsBySession = new Map<string, SetItem[]>();
+  for (const s of snap.sets) {
+    if (s.deleted_at) continue;
+    const list = setsBySession.get(s.session_id) || [];
+    list.push(s);
+    setsBySession.set(s.session_id, list);
+  }
+  for (const list of setsBySession.values()) {
+    list.sort((a, b) => a.set_order - b.set_order);
+  }
+
   let prevSession: WorkoutSession | undefined;
   let prevSets: SetItem[] = [];
 
-  const candidateSessions = preferredLocation && preferredLocation.trim()
-    ? sessions.filter((s) => {
-        const normPref = preferredLocation.trim();
-        return (
-          (s.location && (s.location.includes(normPref) || normPref.includes(s.location))) ||
-          (s.display_title && s.display_title.includes(normPref))
-        );
-      })
-    : [];
+  const candidateSessions =
+    preferredLocation && preferredLocation.trim()
+      ? sessions.filter((s) => {
+          const normPref = preferredLocation.trim();
+          return (
+            (s.location && (s.location.includes(normPref) || normPref.includes(s.location))) ||
+            (s.display_title && s.display_title.includes(normPref))
+          );
+        })
+      : [];
 
   for (const cand of candidateSessions) {
-    const cSets = await db.sets
-      .where("session_id")
-      .equals(cand.id)
-      .filter((s) => !s.deleted_at)
-      .sortBy("set_order");
+    const cSets = setsBySession.get(cand.id) || [];
     if (cSets.length > 0) {
       prevSession = cand;
       prevSets = cSets;
@@ -174,14 +178,9 @@ export async function getPreviousSessionTemplate(
     }
   }
 
-  // 若該地點尚無有組數的紀錄，則退回該部位最近一次有組數的訓練
   if (!prevSession) {
     for (const cand of sessions) {
-      const cSets = await db.sets
-        .where("session_id")
-        .equals(cand.id)
-        .filter((s) => !s.deleted_at)
-        .sortBy("set_order");
+      const cSets = setsBySession.get(cand.id) || [];
       if (cSets.length > 0) {
         prevSession = cand;
         prevSets = cSets;
@@ -192,11 +191,7 @@ export async function getPreviousSessionTemplate(
 
   if (!prevSession) {
     prevSession = sessions[0];
-    prevSets = await db.sets
-      .where("session_id")
-      .equals(prevSession.id)
-      .filter((s) => !s.deleted_at)
-      .sortBy("set_order");
+    prevSets = setsBySession.get(prevSession.id) || [];
   }
 
   const exerciseIds: string[] = [];
@@ -222,11 +217,15 @@ export async function getExerciseMaxPR(exerciseId: string): Promise<{
   max1RM: number;
   bestSet: SetItem | null;
 }> {
-  const sets = await db.sets
-    .where("exercise_id")
-    .equals(exerciseId)
-    .filter((s) => !s.deleted_at && s.weight_kg > 0)
-    .toArray();
+  const snap = await fetchCloudSnapshot();
+  const targetExId = resolveCanonicalExerciseId(exerciseId);
+
+  const sets = snap.sets.filter(
+    (s) =>
+      !s.deleted_at &&
+      resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
+      s.weight_kg > 0
+  );
 
   if (sets.length === 0) {
     return { maxWeight: 0, maxWeightReps: 0, max1RM: 0, bestSet: null };

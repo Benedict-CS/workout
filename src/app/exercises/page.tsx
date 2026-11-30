@@ -24,8 +24,11 @@ import {
   History,
   Calendar,
 } from "lucide-react";
-import { db } from "@/lib/db/schema";
-import { runFullSync, deleteRemoteExercise } from "@/lib/db/sync";
+import {
+  fetchCloudSnapshot,
+  upsertCloudExercise,
+  deleteCloudExercise,
+} from "@/lib/db/cloud";
 import { calculate1RM, calculateBarbellPlates, generateWarmupPlan } from "@/lib/calc";
 import type { Exercise, MuscleGroup, WeightType, WorkoutSession, SetItem } from "@/lib/types";
 
@@ -283,16 +286,17 @@ export default function ExercisesPage() {
     setViewingHistoryEx(ex);
     setLoadingHistory(true);
     try {
+      const snap = await fetchCloudSnapshot();
       const allExIds = [ex.id];
       for (const [legacyId, canonicalId] of Object.entries(LEGACY_ID_MAP)) {
         if (canonicalId === ex.id && !allExIds.includes(legacyId)) allExIds.push(legacyId);
       }
-      const matchingSets = await db.sets
-        .filter((s) => !s.deleted_at && allExIds.includes(s.exercise_id))
-        .toArray();
+      const matchingSets = snap.sets.filter(
+        (s) => !s.deleted_at && allExIds.includes(s.exercise_id)
+      );
 
-      const sessionIds = Array.from(new Set(matchingSets.map((s) => s.session_id)));
-      const sessions = await db.sessions.where("id").anyOf(sessionIds).toArray();
+      const sessionIds = new Set(matchingSets.map((s) => s.session_id));
+      const sessions = snap.sessions.filter((sess) => sessionIds.has(sess.id));
 
       const historyList = sessions
         .sort((a, b) => b.date.localeCompare(a.date))
@@ -318,15 +322,17 @@ export default function ExercisesPage() {
 
   async function loadData() {
     setLoading(true);
-    const rawExList = await db.exercises
-      .filter((e) => !e.deleted_at && !e.name.includes("繩索夾胸"))
-      .toArray();
-    const allSets = await db.sets.filter((s) => !s.deleted_at).toArray();
-    const allSessions = await db.sessions.toArray();
-    const sessionMap = new Map<string, WorkoutSession>();
-    for (const sess of allSessions) {
-      sessionMap.set(sess.id, sess);
-    }
+    try {
+      const snap = await fetchCloudSnapshot();
+      const rawExList = snap.exercises.filter(
+        (e) => !e.deleted_at && !e.name.includes("繩索夾胸")
+      );
+      const allSets = snap.sets.filter((s) => !s.deleted_at);
+      const allSessions = snap.sessions;
+      const sessionMap = new Map<string, WorkoutSession>();
+      for (const sess of allSessions) {
+        sessionMap.set(sess.id, sess);
+      }
 
     // 1. 去重與合併重複動作 (以標準動作名稱與 ID 為準，排除 legacy 重複項目)
     const dedupedExMap = new Map<string, Exercise>();
@@ -422,7 +428,11 @@ export default function ExercisesPage() {
     });
 
     setStats(calculated);
-    setLoading(false);
+    } catch (err) {
+      console.error("載入動作庫失敗:", err);
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -471,12 +481,17 @@ export default function ExercisesPage() {
       )
     );
 
-    await db.exercises.update(ex.id, {
-      is_favorite: updated,
-      updated_at: new Date().toISOString(),
-      sync_status: "pending",
-    });
-    runFullSync().catch(() => {});
+    try {
+      await upsertCloudExercise({
+        ...ex,
+        is_favorite: updated,
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      });
+    } catch (err: any) {
+      alert(`雲端儲存失敗：${err?.message || err}`);
+      await loadData();
+    }
   }
 
   // 儲存新增自訂動作
@@ -492,15 +507,18 @@ export default function ExercisesPage() {
       is_favorite: true,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
-    await db.exercises.add(newEx);
-    setNewName("");
-    setNewNotes("");
-    setShowAddModal(false);
-    runFullSync().catch(() => {});
-    await loadData();
+    try {
+      await upsertCloudExercise(newEx);
+      setNewName("");
+      setNewNotes("");
+      setShowAddModal(false);
+      await loadData();
+    } catch (err: any) {
+      alert(`雲端新增動作失敗：${err?.message || err}`);
+    }
   }
 
   // 開啟編輯
@@ -523,13 +541,16 @@ export default function ExercisesPage() {
       weight_type: editWeightType,
       default_notes: editNotes.trim() || undefined,
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
-    await db.exercises.put(updated);
-    setEditingEx(null);
-    runFullSync().catch(() => {});
-    await loadData();
+    try {
+      await upsertCloudExercise(updated);
+      setEditingEx(null);
+      await loadData();
+    } catch (err: any) {
+      alert(`雲端更新動作失敗：${err?.message || err}`);
+    }
   }
 
   // 二次確認後刪除動作
@@ -538,11 +559,13 @@ export default function ExercisesPage() {
     const targetId = deletingEx.id;
     setDeletingEx(null);
 
-    setStats((prev) => prev.filter((item) => item.exercise.id !== targetId));
-
-    await db.exercises.delete(targetId);
-    deleteRemoteExercise(targetId).catch(() => {});
-    runFullSync().catch(() => {});
+    try {
+      await deleteCloudExercise(targetId);
+      setStats((prev) => prev.filter((item) => item.exercise.id !== targetId));
+    } catch (err: any) {
+      alert(`雲端刪除動作失敗：${err?.message || err}`);
+      await loadData();
+    }
   }
 
   // 篩選與排序計算 (零跳動、零跑版)

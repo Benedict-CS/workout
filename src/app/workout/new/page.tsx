@@ -15,9 +15,14 @@ import {
   Layers,
   AlertTriangle,
 } from "lucide-react";
-import { db } from "@/lib/db/schema";
+import {
+  fetchCloudSnapshot,
+  upsertCloudSession,
+  bulkUpsertCloudSessions,
+  upsertCloudExercise,
+  upsertCloudSets,
+} from "@/lib/db/cloud";
 import { getPreviousSessionTemplate } from "@/lib/db/crud";
-import { runFullSync } from "@/lib/db/sync";
 import { cleanSessionTitle, getLocalDateString } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
 
@@ -91,17 +96,19 @@ function NewWorkoutForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingActiveSession, setExistingActiveSession] = useState<WorkoutSession | null>(null);
 
-  // 檢查是否有正在進行中的未完成訓練
+  // 檢查是否有正在進行中的未完成訓練 (直接從雲端讀取)
   useEffect(() => {
-    db.sessions
-      .filter((s) => !s.deleted_at && s.status === "in_progress")
-      .toArray()
-      .then((list) => {
+    fetchCloudSnapshot()
+      .then((snap) => {
+        const list = snap.sessions.filter((s) => !s.deleted_at && s.status === "in_progress");
         if (list.length > 0) {
           setExistingActiveSession(list[list.length - 1]);
         } else {
           setExistingActiveSession(null);
         }
+        const map: Record<string, Exercise> = {};
+        for (const ex of snap.exercises) map[ex.id] = ex;
+        setExercisesMap(map);
       })
       .catch(() => {});
   }, []);
@@ -125,14 +132,7 @@ function NewWorkoutForm() {
     }
   }, [searchParams]);
 
-  // 載入所有動作名稱快照
-  useEffect(() => {
-    db.exercises.toArray().then((list) => {
-      const map: Record<string, Exercise> = {};
-      for (const ex of list) map[ex.id] = ex;
-      setExercisesMap(map);
-    });
-  }, []);
+  // (Exercises loaded together in initial fetchCloudSnapshot above)
 
   // 當部位或地點切換時，自動尋找該健身房上次同部位菜單 (如交大健身房 vs 三健客)
   useEffect(() => {
@@ -182,10 +182,11 @@ function NewWorkoutForm() {
     if (!confirmed) return;
 
     try {
-      await db.sessions.update(existingActiveSession.id, {
+      await upsertCloudSession({
+        ...existingActiveSession,
         status: "completed",
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       });
 
       if (typeof window !== "undefined") {
@@ -195,9 +196,9 @@ function NewWorkoutForm() {
       }
 
       setExistingActiveSession(null);
-      runFullSync().catch(() => {});
     } catch (err) {
       console.error("結束舊訓練失敗:", err);
+      alert("雲端結束舊訓練失敗，請檢查網路連線後重試");
     }
   }
 
@@ -233,29 +234,29 @@ function NewWorkoutForm() {
       const finalMuscle = targetMuscle;
       const sessionId = `session-${safeDate}-${Date.now()}`;
 
+      const snap = await fetchCloudSnapshot(true);
+
       // 計算當月第幾次
       // 注意：重訓的「第 X 次」是指當月重訓場次（排除游泳）！
       // 游泳不帶「第 X 次」序號，且不計入重訓累計序號
       let monthlyIndex = 1;
       if (finalMuscle === "游泳") {
-        const swimCount = await db.sessions
-          .where("month_key")
-          .equals(monthKey)
-          .filter((s) => !s.deleted_at && (s.target_muscle === "游泳" || s.display_title.includes("泳")))
-          .count();
+        const swimCount = snap.sessions.filter(
+          (s) =>
+            s.month_key === monthKey &&
+            !s.deleted_at &&
+            (s.target_muscle === "游泳" || s.display_title.includes("泳"))
+        ).length;
         monthlyIndex = swimCount + 1;
       } else {
-        const weightSessionsInMonth = await db.sessions
-          .where("month_key")
-          .equals(monthKey)
-          .filter(
-            (s) =>
-              !s.deleted_at &&
-              s.target_muscle !== "游泳" &&
-              !s.target_muscle.includes("泳") &&
-              !s.display_title.includes("泳")
-          )
-          .toArray();
+        const weightSessionsInMonth = snap.sessions.filter(
+          (s) =>
+            s.month_key === monthKey &&
+            !s.deleted_at &&
+            s.target_muscle !== "游泳" &&
+            !s.target_muscle.includes("泳") &&
+            !s.display_title.includes("泳")
+        );
 
         // 依日期正序計算本場次在當月重訓中的精準時間序號
         const sorted = [...weightSessionsInMonth, { date, created_at: new Date().toISOString() } as WorkoutSession].sort(
@@ -293,24 +294,24 @@ function NewWorkoutForm() {
         status: finalMuscle === "游泳" ? "completed" : "in_progress",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       };
 
-      await db.sessions.add(newSession);
+      await upsertCloudSession(newSession);
 
       // 若為重訓，自動對當月所有重訓場次按日期正序校正場次序號（防止補登導致後續場次序號重複）
       if (finalMuscle !== "游泳") {
-        const allWeightInMonth = await db.sessions
-          .where("month_key")
-          .equals(monthKey)
-          .filter(
+        const allWeightInMonth = [
+          ...snap.sessions.filter(
             (s) =>
+              s.month_key === monthKey &&
               !s.deleted_at &&
               s.target_muscle !== "游泳" &&
               !s.target_muscle.includes("泳") &&
               !s.display_title.includes("泳")
-          )
-          .toArray();
+          ),
+          newSession,
+        ];
 
         allWeightInMonth.sort((a, b) => {
           const cmp = a.date.localeCompare(b.date);
@@ -332,19 +333,19 @@ function NewWorkoutForm() {
               monthly_index: correctIdx,
               display_title: newTitle,
               updated_at: new Date().toISOString(),
-              sync_status: "pending",
+              sync_status: "synced",
             });
           }
         });
 
         if (updates.length > 0) {
-          await db.sessions.bulkPut(updates);
+          await bulkUpsertCloudSessions(updates);
         }
       }
 
       // 若為游泳，自動建立動作與對應 set，並直接返回首頁完成記錄
       if (finalMuscle === "游泳") {
-        let swimEx = await db.exercises.get("ex-swim");
+        let swimEx = snap.exercises.find((e) => e.id === "ex-swim");
         if (!swimEx) {
           swimEx = {
             id: "ex-swim",
@@ -354,9 +355,9 @@ function NewWorkoutForm() {
             is_favorite: true,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
-            sync_status: "pending",
+            sync_status: "synced",
           };
-          await db.exercises.put(swimEx);
+          await upsertCloudExercise(swimEx);
         }
 
         const rawText = swimTimeSlot !== "全天" ? `${swimTimeSlot}游泳` : `游泳 (${finalLocation})`;
@@ -372,11 +373,10 @@ function NewWorkoutForm() {
           notes: swimNotes.trim() || rawText,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
-          sync_status: "pending",
+          sync_status: "synced",
         };
 
-        await db.sets.add(swimSet);
-        runFullSync().catch(() => {});
+        await upsertCloudSets([swimSet]);
         router.push("/");
         return;
       }
@@ -399,10 +399,10 @@ function NewWorkoutForm() {
           notes: undefined,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
-          sync_status: "pending",
+          sync_status: "synced",
         }));
 
-        await db.sets.bulkAdd(newSets);
+        await upsertCloudSets(newSets);
       }
 
       if (finalMuscle !== "游泳") {
@@ -413,10 +413,10 @@ function NewWorkoutForm() {
         }
       }
 
-      runFullSync().catch(() => {});
       router.push(`/workout/${sessionId}`);
-    } catch (err) {
+    } catch (err: any) {
       console.error("建立訓練失敗:", err);
+      alert(`雲端建立訓練失敗，請檢查網路連線：${err?.message || err}`);
       setIsSubmitting(false);
     }
   }

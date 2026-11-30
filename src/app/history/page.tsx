@@ -23,15 +23,17 @@ import {
   Clock,
   MessageSquare,
 } from "lucide-react";
-import { db } from "@/lib/db/schema";
-import { ensureDatabaseSeeded } from "@/lib/db/seed";
+import {
+  fetchCloudSnapshot,
+  deleteCloudSession,
+  importBackupToCloud,
+} from "@/lib/db/cloud";
 import {
   formatSessionToMarkdown,
   formatSessionToPlainText,
   exportAllSessionsToMarkdown,
 } from "@/lib/markdown-generator";
 import { parseWorkoutMarkdown } from "@/lib/parser/markdown-parser";
-import { runFullSync, deleteRemoteSession } from "@/lib/db/sync";
 import {
   getPrimaryMuscle,
   getMuscleBadgeColor,
@@ -90,40 +92,40 @@ export default function HistoryPage() {
 
   async function loadData() {
     try {
-      await ensureDatabaseSeeded();
-    } catch {}
+      const snap = await fetchCloudSnapshot();
 
-    const allSessions = (
-      await db.sessions
+      const allSessions = [...snap.sessions]
         .filter((s) => !s.deleted_at)
-        .sortBy("date")
-    ).reverse();
-    setSessions(allSessions);
+        .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+        .reverse();
+      setSessions(allSessions);
 
-    const allSets = (await db.sets.filter((s) => !s.deleted_at).toArray()).sort((a, b) => a.set_order - b.set_order);
-    setSets(allSets);
+      const allSets = [...snap.sets]
+        .filter((s) => !s.deleted_at)
+        .sort((a, b) => a.set_order - b.set_order);
+      setSets(allSets);
 
-    const allEx = await db.exercises.toArray();
-    setExercises(allEx);
+      setExercises(snap.exercises);
+      if (snap.bigThree) setBigThree(snap.bigThree);
 
-    const b3 = await db.big_three.toArray();
-    if (b3.length > 0) setBigThree(b3[0]);
+      const monthsSet = new Set(allSessions.map((s) => s.month_key));
+      monthsSet.add(todayStr.slice(0, 7));
+      const distinctMonths = Array.from(monthsSet).sort().reverse();
+      setMonthKeys(distinctMonths);
 
-    const monthsSet = new Set(allSessions.map((s) => s.month_key));
-    monthsSet.add(todayStr.slice(0, 7));
-    const distinctMonths = Array.from(monthsSet).sort().reverse();
-    setMonthKeys(distinctMonths);
-
-    // 僅在初次載入時設定預設月曆月份，避免後續背景同步重置使用者正在瀏覽的月份！
-    if (!hasInitializedMonthRef.current && distinctMonths.length > 0) {
-      hasInitializedMonthRef.current = true;
-      if (distinctMonths.includes(todayStr.slice(0, 7))) {
-        setCalendarMonth(todayStr.slice(0, 7));
-      } else {
-        setCalendarMonth(distinctMonths[0]);
+      if (!hasInitializedMonthRef.current && distinctMonths.length > 0) {
+        hasInitializedMonthRef.current = true;
+        if (distinctMonths.includes(todayStr.slice(0, 7))) {
+          setCalendarMonth(todayStr.slice(0, 7));
+        } else {
+          setCalendarMonth(distinctMonths[0]);
+        }
       }
+    } catch (err) {
+      console.error("Failed to load history from cloud:", err);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }
 
   useEffect(() => {
@@ -148,16 +150,13 @@ export default function HistoryPage() {
     )
       return;
 
-    await db.transaction("rw", [db.sessions, db.sets], async () => {
-      await db.sets.where("session_id").equals(sessionId).delete();
-      await db.sessions.delete(sessionId);
-    });
-
-    deleteRemoteSession(sessionId).catch(() => {});
-    runFullSync().catch(() => {});
-
-    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-    setSets((prev) => prev.filter((s) => s.session_id !== sessionId));
+    try {
+      await deleteCloudSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setSets((prev) => prev.filter((s) => s.session_id !== sessionId));
+    } catch (err: any) {
+      alert(`刪除失敗：${err?.message || err}`);
+    }
   }
 
   function handleCopySessionMarkdown(e: React.MouseEvent, session: WorkoutSession) {
@@ -311,23 +310,12 @@ export default function HistoryPage() {
         return;
       }
 
-      await db.transaction("rw", [db.sessions, db.exercises, db.sets, db.big_three], async () => {
-        for (const ex of parsed.exercises) {
-          const exists = await db.exercises.get(ex.id);
-          if (!exists) await db.exercises.put(ex);
-        }
-        for (const sess of parsed.sessions) {
-          await db.sessions.put(sess);
-        }
-        for (const s of parsed.sets) {
-          await db.sets.put(s);
-        }
-        if (parsed.bigThree) {
-          await db.big_three.put(parsed.bigThree);
-        }
+      await importBackupToCloud({
+        exercises: parsed.exercises,
+        sessions: parsed.sessions,
+        sets: parsed.sets,
+        bigThree: parsed.bigThree ? [parsed.bigThree] : undefined,
       });
-
-      runFullSync().catch(() => {});
 
       setImportSuccessMsg(`成功匯入 ${parsed.sessions.length} 場訓練、${parsed.sets.length} 組紀錄！`);
       await loadData();
