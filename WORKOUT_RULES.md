@@ -50,4 +50,15 @@
 ## 6. PWA 與 iOS 瀏海/動態島安全區適配 (Safe Area Rule)
 - **全面支援 PWA 獨立視窗與 iOS Safe Area**：
   - 頂部元素必須具備 `pt-[max(...,env(safe-area-inset-top))]`，防止被 iPhone 瀏海或動態島（Dynamic Island）切割或遮擋。
-  - 底部浮動元素必須具備 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`，防止被 Home Bar 橫條遮擋。
+- **底部浮動元素必須具備 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`**，防止被 Home Bar 橫條遮擋。
+
+---
+
+## 7. 全雲端單一來源鐵律 (Cloud-Only Architecture — NO Local DB)
+- **❌ 嚴禁任何本地 DB / IndexedDB / Local-First 雙軌同步**：
+  - 本專案所有資料（訓練場次、組數、動作庫、三項、體重、InBody）**100% 直接讀寫雲端 Supabase**，絕不設計或引入任何本地資料庫快取層或背景游標同步機制，確保手機與電腦永遠完全一致。
+- **⏱️ 做組完成後休息提示氣泡規範**：
+  - 僅保留 **`開始休息 2:30`**（150 秒）與關閉鈕（不要 `60s` 按鈕，進入計時 HUD 後可按 `-30` / `+30` 調整）。
+  - 跳出後**不得自動消失**，必須持續保留直到使用者點擊開始休息或關閉。
+- **⚙️ 設定頁精簡規範**：
+  - 設定頁不放置「預設組間休息時間」、「本機離線數據狀態」或「雲端同步」區塊。
