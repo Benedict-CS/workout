@@ -953,8 +953,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
 
     for (const rs of deltaSessions) {
       if (!rs?.id || rs.id.startsWith("session-swim-")) continue;
-      const isSwim = rs.target_muscle === "游泳" || (rs.display_title && rs.display_title.includes("泳"));
-      if (rs.deleted_at && !isSwim) {
+      if (rs.deleted_at) {
         sessMap.delete(rs.id);
         for (const [setId, st] of setMap.entries()) {
           if (st.session_id === rs.id) setMap.delete(setId);
