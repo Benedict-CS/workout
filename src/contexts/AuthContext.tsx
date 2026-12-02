@@ -16,6 +16,7 @@ interface AuthContextType {
 }
 
 const LEGACY_STORAGE_KEYS = ["workout_auth_user", "workout_auth_token", "workout_auth_remember"];
+const AUTH_HINT_KEY = "workout_auth_ok_v1";
 
 function clearLegacyAuthStorage() {
   try {
@@ -26,6 +27,18 @@ function clearLegacyAuthStorage() {
   } catch {
     // 忽略無痕模式等儲存錯誤
   }
+}
+
+function setAuthHint(ok: boolean, userName?: string | null) {
+  try {
+    if (ok) {
+      localStorage.setItem(AUTH_HINT_KEY, "1");
+      if (userName) localStorage.setItem("workout_auth_hint_user", userName);
+    } else {
+      localStorage.removeItem(AUTH_HINT_KEY);
+      localStorage.removeItem("workout_auth_hint_user");
+    }
+  } catch {}
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -42,10 +55,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [, startTransition] = useTransition();
 
-  // 初始化向伺服器驗證 HttpOnly session cookie
+  // 初始化向伺服器驗證 HttpOnly session cookie (有既有登入提示時先並發渲染頁面，避免串行等待)
   useEffect(() => {
     let cancelled = false;
     clearLegacyAuthStorage();
+
+    try {
+      if (localStorage.getItem(AUTH_HINT_KEY) === "1") {
+        setUser(localStorage.getItem("workout_auth_hint_user") || "Benedict");
+        setIsAuthenticated(true);
+        setIsLoading(false);
+      }
+    } catch {}
 
     (async () => {
       try {
@@ -57,15 +78,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const data = await res.json();
         if (!cancelled) {
           if (data?.authenticated && data?.user) {
+            setAuthHint(true, data.user);
             setUser(data.user);
             setIsAuthenticated(true);
           } else {
+            setAuthHint(false);
             setUser(null);
             setIsAuthenticated(false);
           }
         }
       } catch {
         if (!cancelled) {
+          setAuthHint(false);
           setUser(null);
           setIsAuthenticated(false);
         }
@@ -103,6 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       clearLegacyAuthStorage();
       clearCloudMemoryCache();
+      setAuthHint(true, data.user || "Benedict");
       startTransition(() => {
         setUser(data.user || "Benedict");
         setIsAuthenticated(true);
@@ -129,6 +154,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     clearLegacyAuthStorage();
     clearCloudMemoryCache();
+    setAuthHint(false);
     startTransition(() => {
       setUser(null);
       setIsAuthenticated(false);
