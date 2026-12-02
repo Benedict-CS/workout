@@ -1,4 +1,4 @@
-const CACHE_NAME = "workout-pwa-v13";
+const CACHE_NAME = "workout-pwa-v14";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -48,8 +48,12 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
 
-  // 只攔截同源的 GET 請求
-  if (request.method !== "GET" || url.origin !== location.origin) {
+  // 只攔截同源的 GET 請求，且絕不快取 /api/ 路由
+  if (
+    request.method !== "GET" ||
+    url.origin !== location.origin ||
+    url.pathname.startsWith("/api/")
+  ) {
     return;
   }
 

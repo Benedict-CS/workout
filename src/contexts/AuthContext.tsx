@@ -1,29 +1,39 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useTransition } from "react";
+import { clearCloudMemoryCache } from "@/lib/db/cloud";
 
 interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   user: string | null;
-  login: (username: string, password: string, remember?: boolean) => { success: boolean; error?: string };
-  logout: () => void;
+  login: (
+    username: string,
+    password: string,
+    remember?: boolean
+  ) => Promise<{ success: boolean; error?: string }>;
+  logout: () => Promise<void>;
 }
 
-const AUTH_USER_KEY = "workout_auth_user";
-const AUTH_TOKEN_KEY = "workout_auth_token";
-const AUTH_REMEMBER_KEY = "workout_auth_remember";
+const LEGACY_STORAGE_KEYS = ["workout_auth_user", "workout_auth_token", "workout_auth_remember"];
 
-// 驗證憑證 (使用者指定)
-const VALID_USERNAME = "Benedict";
-const VALID_PASSWORD = "108ac1033";
+function clearLegacyAuthStorage() {
+  try {
+    for (const k of LEGACY_STORAGE_KEYS) {
+      localStorage.removeItem(k);
+      sessionStorage.removeItem(k);
+    }
+  } catch {
+    // 忽略無痕模式等儲存錯誤
+  }
+}
 
 const AuthContext = createContext<AuthContextType>({
   isAuthenticated: false,
   isLoading: true,
   user: null,
-  login: () => ({ success: false }),
-  logout: () => {},
+  login: async () => ({ success: false }),
+  logout: async () => {},
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -32,87 +42,97 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [, startTransition] = useTransition();
 
-  // 初始化檢查登入狀態 (支援 localStorage 與 sessionStorage)
+  // 初始化向伺服器驗證 HttpOnly session cookie
   useEffect(() => {
-    try {
-      const remember = localStorage.getItem(AUTH_REMEMBER_KEY) !== "false";
-      const storedUser = remember
-        ? localStorage.getItem(AUTH_USER_KEY)
-        : sessionStorage.getItem(AUTH_USER_KEY);
-      const storedToken = remember
-        ? localStorage.getItem(AUTH_TOKEN_KEY)
-        : sessionStorage.getItem(AUTH_TOKEN_KEY);
+    let cancelled = false;
+    clearLegacyAuthStorage();
 
-      if (storedUser && storedToken && storedToken.startsWith("auth_token_")) {
-        setUser(storedUser);
-        setIsAuthenticated(true);
-      } else {
-        setUser(null);
-        setIsAuthenticated(false);
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/me", {
+          credentials: "include",
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("Auth check failed");
+        const data = await res.json();
+        if (!cancelled) {
+          if (data?.authenticated && data?.user) {
+            setUser(data.user);
+            setIsAuthenticated(true);
+          } else {
+            setUser(null);
+            setIsAuthenticated(false);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setUser(null);
+          setIsAuthenticated(false);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
-    } catch {
-      setUser(null);
-      setIsAuthenticated(false);
-    } finally {
-      setIsLoading(false);
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const login = (usernameInput: string, passwordInput: string, remember = true) => {
-    const cleanUser = usernameInput.trim();
-    const cleanPass = passwordInput.trim();
+  const login = async (usernameInput: string, passwordInput: string, remember = true) => {
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          username: usernameInput,
+          password: passwordInput,
+          remember,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          error: data?.error || "登入失敗，請確認帳號與密碼",
+        };
+      }
 
-    // 帳號不分大小寫比對，密碼嚴格比對
-    const isUserValid = cleanUser.toLowerCase() === VALID_USERNAME.toLowerCase();
-    const isPassValid = cleanPass === VALID_PASSWORD;
+      clearLegacyAuthStorage();
+      clearCloudMemoryCache();
+      startTransition(() => {
+        setUser(data.user || "Benedict");
+        setIsAuthenticated(true);
+      });
 
-    if (!isUserValid || !isPassValid) {
+      return { success: true };
+    } catch {
       return {
         success: false,
-        error: !isUserValid ? "帳號不存在，請輸入正確的帳號 (Benedict)" : "密碼錯誤，請重新確認",
+        error: "無法連線至驗證伺服器，請稍後再試",
       };
     }
-
-    const token = `auth_token_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-
-    startTransition(() => {
-      setUser(VALID_USERNAME);
-      setIsAuthenticated(true);
-    });
-
-    try {
-      localStorage.setItem(AUTH_REMEMBER_KEY, remember ? "true" : "false");
-      if (remember) {
-        localStorage.setItem(AUTH_USER_KEY, VALID_USERNAME);
-        localStorage.setItem(AUTH_TOKEN_KEY, token);
-      } else {
-        sessionStorage.setItem(AUTH_USER_KEY, VALID_USERNAME);
-        sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-        localStorage.removeItem(AUTH_USER_KEY);
-        localStorage.removeItem(AUTH_TOKEN_KEY);
-      }
-    } catch {
-      // 容錯防護 (例如無痕模式禁用 localStorage)
-    }
-
-    return { success: true };
   };
 
-  const logout = () => {
+  const logout = async () => {
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch {
+      // 忽略網路錯誤，仍清除前端狀態
+    }
+
+    clearLegacyAuthStorage();
+    clearCloudMemoryCache();
     startTransition(() => {
       setUser(null);
       setIsAuthenticated(false);
     });
-
-    try {
-      localStorage.removeItem(AUTH_USER_KEY);
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      localStorage.removeItem(AUTH_REMEMBER_KEY);
-      sessionStorage.removeItem(AUTH_USER_KEY);
-      sessionStorage.removeItem(AUTH_TOKEN_KEY);
-    } catch {
-      // 忽略錯誤
-    }
   };
 
   return (
