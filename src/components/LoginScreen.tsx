@@ -13,7 +13,7 @@ export function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -28,14 +28,16 @@ export function LoginScreen() {
 
     setIsSubmitting(true);
 
-    // 短暫動畫增加體驗質感
-    setTimeout(() => {
-      const res = login(username, password, remember);
+    try {
+      const res = await login(username, password, remember);
       if (!res.success) {
         setError(res.error || "登入失敗，請確認帳號與密碼");
         setIsSubmitting(false);
       }
-    }, 250);
+    } catch {
+      setError("登入發生錯誤，請稍後再試");
+      setIsSubmitting(false);
+    }
   };
 
   return (

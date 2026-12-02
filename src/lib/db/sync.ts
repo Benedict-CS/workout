@@ -1,5 +1,4 @@
 import {
-  getSupabaseClient,
   testSupabaseConnection,
   extractLocationFromSession,
   refreshFromCloud,
@@ -64,7 +63,6 @@ export async function deleteRemoteExercise(id: string): Promise<void> {
 }
 
 export {
-  getSupabaseClient,
   testSupabaseConnection,
   extractLocationFromSession,
   getRecentSessions,

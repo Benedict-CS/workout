@@ -1,4 +1,3 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import Dexie from "dexie";
 import bwSeedData from "./bodyweight-data.json";
 import inbodySeedData from "./inbody-data.json";
@@ -11,11 +10,6 @@ import type {
   WorkoutSession,
 } from "@/lib/types";
 
-const DEFAULT_SUPABASE_URL = "https://sbvcbkvnvhwalypmzbvt.supabase.co";
-const DEFAULT_SUPABASE_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNidmNia3Zudmh3YWx5cG16YnZ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQyNTkzODksImV4cCI6MjEwOTgzNTM4OX0.flhfWoAIdfpp-5cQ98R_H1Hs6y5xTnCKD16eG6-VP_8";
-
-const PAGE_SIZE = 500;
 const CACHE_TTL_MS = 10_000;
 const MIGRATION_FLAG_KEY = "workout_cloud_migrated_v2";
 const BW_ID_PREFIX = "__bw__:";
@@ -23,9 +17,33 @@ const INBODY_ID_PREFIX = "__inbody__:";
 const META_BW_GROUP = "__meta_bw__";
 const META_INBODY_GROUP = "__meta_inbody__";
 
-let cachedClient: SupabaseClient | null = null;
-let cachedUrl = "";
-let cachedKey = "";
+async function cloudGet<T = any>(params: Record<string, string>): Promise<T> {
+  const qs = new URLSearchParams(params).toString();
+  const res = await fetch(`/api/cloud?${qs}`, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `雲端讀取失敗 (HTTP ${res.status})`);
+  }
+  return data as T;
+}
+
+async function cloudPost<T = any>(body: Record<string, any>): Promise<T> {
+  const res = await fetch("/api/cloud", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `雲端寫入失敗 (HTTP ${res.status})`);
+  }
+  return data as T;
+}
 
 export interface CloudSnapshot {
   sessions: WorkoutSession[];
@@ -78,39 +96,6 @@ export const LEGACY_ID_MAP: Record<string, string> = {
   "ex-incline-dumbbell-curl": "ex-incline-db-curl",
 };
 
-const REQUIRED_EXERCISES: Exercise[] = [
-  {
-    id: "ex-seated-row-wide",
-    name: "坐姿划船機 (寬握)",
-    muscle_group: "背",
-    weight_type: "machine_single",
-    is_favorite: true,
-    created_at: "2026-06-01T00:00:00.000Z",
-    updated_at: "2026-11-29T00:00:00.000Z",
-    sync_status: "synced",
-  },
-  {
-    id: "ex-seated-row-close",
-    name: "坐姿划船機 (窄握)",
-    muscle_group: "背",
-    weight_type: "machine_single",
-    is_favorite: true,
-    created_at: "2026-06-01T00:00:00.000Z",
-    updated_at: "2026-11-29T00:00:00.000Z",
-    sync_status: "synced",
-  },
-  {
-    id: "ex-swim",
-    name: "游泳",
-    muscle_group: "游泳",
-    weight_type: "bodyweight",
-    is_favorite: true,
-    created_at: "2026-06-01T00:00:00.000Z",
-    updated_at: "2026-06-01T00:00:00.000Z",
-    sync_status: "synced",
-  },
-];
-
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
   const map = new Map<string, T>();
   for (const item of items) {
@@ -123,48 +108,9 @@ export function resolveCanonicalExerciseId(id: string): string {
   return LEGACY_ID_MAP[id] || id;
 }
 
-export function getSupabaseClient(): SupabaseClient | null {
-  const url =
-    (typeof window !== "undefined" ? localStorage.getItem("workout_supabase_url") : null) ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    DEFAULT_SUPABASE_URL;
-  const key =
-    (typeof window !== "undefined" ? localStorage.getItem("workout_supabase_key") : null) ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    DEFAULT_SUPABASE_KEY;
-
-  if (!url || !key) return null;
-  if (cachedClient && cachedUrl === url && cachedKey === key) return cachedClient;
+export async function testSupabaseConnection(): Promise<{ ok: boolean; message: string }> {
   try {
-    cachedClient = createClient(url, key, { auth: { persistSession: false } });
-    cachedUrl = url;
-    cachedKey = key;
-    return cachedClient;
-  } catch (err) {
-    console.error("Failed to initialize Supabase client", err);
-    return null;
-  }
-}
-
-export async function testSupabaseConnection(
-  customUrl?: string,
-  customKey?: string
-): Promise<{ ok: boolean; message: string }> {
-  try {
-    const url =
-      customUrl ||
-      (typeof window !== "undefined" ? localStorage.getItem("workout_supabase_url") || "" : "") ||
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      DEFAULT_SUPABASE_URL;
-    const key =
-      customKey ||
-      (typeof window !== "undefined" ? localStorage.getItem("workout_supabase_key") || "" : "") ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      DEFAULT_SUPABASE_KEY;
-    if (!url || !key) return { ok: false, message: "請先輸入 Project URL 與 Public Anon Key" };
-    const client = createClient(url, key, { auth: { persistSession: false } });
-    const { error } = await client.from("workout_sessions").select("id").limit(1);
-    if (error) return { ok: false, message: `連線失敗: ${error.message}` };
+    await cloudGet({ mode: "ping" });
     return { ok: true, message: "雲端資料庫連線成功！" };
   } catch (e: any) {
     return { ok: false, message: `連線發生錯誤: ${e?.message || e}` };
@@ -321,33 +267,6 @@ function normalizeInbodyRecord(ib: InBodyRecord): InBodyRecord {
   };
 }
 
-async function fetchAllPages(
-  supabase: SupabaseClient,
-  table: string,
-  columns: string,
-  onlyActive = true
-): Promise<any[]> {
-  const rows: any[] = [];
-  let offset = 0;
-  while (true) {
-    let query = (supabase as any)
-      .from(table)
-      .select(columns)
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (onlyActive && table !== "big_three_records") {
-      query = query.is("deleted_at", null);
-    }
-    const { data, error } = await query;
-    if (error) throw new Error(`Cloud query ${table} failed: ${error.message}`);
-    const page = (data || []) as any[];
-    rows.push(...page);
-    if (page.length < PAGE_SIZE) break;
-    offset += PAGE_SIZE;
-  }
-  return rows;
-}
-
 function computeSnapshotFingerprint(
   sessions: WorkoutSession[],
   exercises: Exercise[],
@@ -381,8 +300,8 @@ function dispatchDataChanged(sessionChanged = false) {
   }
 }
 
-/** One-time rescue of unsynced data from legacy browser IndexedDB (`workout_db`) into Supabase. */
-async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<boolean> {
+/** One-time rescue of unsynced data from legacy browser IndexedDB (`workout_db`) into cloud API. */
+async function migrateLocalDexieToCloudOnce(): Promise<boolean> {
   if (typeof window === "undefined") return false;
   if (migrationCheckedInSession) return false;
 
@@ -459,11 +378,13 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
     }
 
     // Fetch `default_notes` for BW date dedupe check during one-time rescue
-    const [cloudSessionsAll, cloudExercisesAll, cloudSetsAll] = await Promise.all([
-      fetchAllPages(supabase, "workout_sessions", "id,updated_at,deleted_at", false),
-      fetchAllPages(supabase, "exercises", "id,muscle_group,default_notes,updated_at,deleted_at", false),
-      fetchAllPages(supabase, "workout_sets", "id,session_id,updated_at,deleted_at", false),
-    ]);
+    const {
+      sessionsAll: cloudSessionsAll,
+      exercisesAll: cloudExercisesAll,
+      setsAll: cloudSetsAll,
+    } = await cloudGet<{ sessionsAll: any[]; exercisesAll: any[]; setsAll: any[] }>({
+      mode: "all_ids",
+    });
 
     const cloudSessionMap = new Map<string, any>(cloudSessionsAll.map((s) => [s.id, s]));
     const cloudExerciseMap = new Map<string, any>(cloudExercisesAll.map((e) => [e.id, e]));
@@ -471,21 +392,6 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
 
     // 1. Rescue missing/pending exercises first (so set FK inserts never fail)
     const exercisesToPush: any[] = [];
-    for (const reqEx of REQUIRED_EXERCISES) {
-      if (!cloudExerciseMap.has(reqEx.id)) {
-        exercisesToPush.push({
-          id: reqEx.id,
-          name: reqEx.name,
-          muscle_group: reqEx.muscle_group,
-          weight_type: reqEx.weight_type,
-          default_notes: reqEx.default_notes || null,
-          is_favorite: !!reqEx.is_favorite,
-          created_at: reqEx.created_at,
-          updated_at: reqEx.updated_at,
-          deleted_at: null,
-        });
-      }
-    }
     for (const ex of localExercises) {
       if (!ex?.id || ex.deleted_at || LEGACY_ID_MAP[ex.id] || ex.id === "ex-seated-row") continue;
       if (ex.name?.includes("繩索夾胸")) continue;
@@ -508,8 +414,7 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
       }
     }
     if (exercisesToPush.length > 0) {
-      const { error } = await supabase.from("exercises").upsert(exercisesToPush, { onConflict: "id" });
-      if (error) throw new Error(`Rescue exercises failed: ${error.message}`);
+      await cloudPost({ action: "upsert_exercises", rows: exercisesToPush });
       rescuedAnything = true;
     }
 
@@ -528,8 +433,7 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
       }
     }
     if (sessionsToPush.length > 0) {
-      const { error } = await supabase.from("workout_sessions").upsert(sessionsToPush, { onConflict: "id" });
-      if (error) throw new Error(`Rescue sessions failed: ${error.message}`);
+      await cloudPost({ action: "upsert_sessions", rows: sessionsToPush });
       rescuedAnything = true;
     }
 
@@ -548,10 +452,8 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
         setsToPush.push(serializeSetRow(st));
       }
     }
-    for (let i = 0; i < setsToPush.length; i += 150) {
-      const chunk = setsToPush.slice(i, i + 150);
-      const { error } = await supabase.from("workout_sets").upsert(chunk, { onConflict: "id" });
-      if (error) throw new Error(`Rescue sets failed: ${error.message}`);
+    if (setsToPush.length > 0) {
+      await cloudPost({ action: "upsert_sets", rows: setsToPush });
       rescuedAnything = true;
     }
 
@@ -579,8 +481,7 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
         )
     ).map((b) => serializeBodyWeightMetaRow(b));
     if (bwToPush.length > 0) {
-      const { error } = await supabase.from("exercises").upsert(bwToPush, { onConflict: "id" });
-      if (error) throw new Error(`Rescue body_weight failed: ${error.message}`);
+      await cloudPost({ action: "upsert_exercises", rows: bwToPush });
       rescuedAnything = true;
     }
 
@@ -594,8 +495,7 @@ async function migrateLocalDexieToCloudOnce(supabase: SupabaseClient): Promise<b
       .filter((ib) => ib?.id && (!cloudIbIds.has(ib.id) || ib.sync_status === "pending"))
       .map((ib) => serializeInbodyMetaRow(normalizeInbodyRecord(ib)));
     if (ibToPush.length > 0) {
-      const { error } = await supabase.from("exercises").upsert(ibToPush, { onConflict: "id" });
-      if (error) throw new Error(`Rescue inbody_records failed: ${error.message}`);
+      await cloudPost({ action: "upsert_exercises", rows: ibToPush });
       rescuedAnything = true;
     }
 
@@ -657,58 +557,16 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
   if (inFlightFetch) return inFlightFetch;
 
   inFlightFetch = (async () => {
-    const supabase = getSupabaseClient();
-    if (!supabase) throw new Error("未設定 Supabase 連線資訊");
-
     // 1. Run one-time Dexie rescue before reading snapshot
-    await migrateLocalDexieToCloudOnce(supabase);
+    await migrateLocalDexieToCloudOnce();
 
-    // 2. Fetch all active cloud tables in parallel with full range pagination
-    const [rawSessions, rawExercises, rawSets, rawBigThree] = await Promise.all([
-      fetchAllPages(
-        supabase,
-        "workout_sessions",
-        "id,date,month_key,display_title,target_muscle,monthly_index,notes,created_at,updated_at,deleted_at",
-        true
-      ),
-      fetchAllPages(
-        supabase,
-        "exercises",
-        "id,name,muscle_group,weight_type,default_notes,is_favorite,created_at,updated_at,deleted_at",
-        true
-      ),
-      fetchAllPages(
-        supabase,
-        "workout_sets",
-        "id,session_id,exercise_id,set_order,set_type,weight_kg,reps,raw_text,rest_pause_detail,forced_reps,is_failure,feedback,notes,created_at,updated_at,deleted_at",
-        true
-      ),
-      fetchAllPages(
-        supabase,
-        "big_three_records",
-        "id,bench_press_kg,squat_kg,deadlift_kg,total_kg,body_weight_kg,bench_ratio,squat_ratio,deadlift_ratio,updated_at",
-        false
-      ),
-    ]);
-
-    // Ensure required canonical exercises exist in Supabase
-    const existingExIds = new Set(rawExercises.map((e) => e.id));
-    const missingRequired = REQUIRED_EXERCISES.filter((req) => !existingExIds.has(req.id));
-    if (missingRequired.length > 0) {
-      const payload = missingRequired.map((e) => ({
-        id: e.id,
-        name: e.name,
-        muscle_group: e.muscle_group,
-        weight_type: e.weight_type,
-        default_notes: e.default_notes || null,
-        is_favorite: !!e.is_favorite,
-        created_at: e.created_at,
-        updated_at: e.updated_at,
-        deleted_at: null,
-      }));
-      await supabase.from("exercises").upsert(payload, { onConflict: "id" });
-      rawExercises.push(...payload);
-    }
+    // 2. Fetch all active cloud tables via authenticated server API
+    const { rawSessions, rawExercises, rawSets, rawBigThree } = await cloudGet<{
+      rawSessions: any[];
+      rawExercises: any[];
+      rawSets: any[];
+      rawBigThree: any[];
+    }>({ mode: "full" });
 
     // Separate exercises vs cloud-stored body_weight & inbody metadata rows
     const exercises: Exercise[] = [];
@@ -755,9 +613,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     // Seed baseline body_weight / inbody into Supabase once if cloud has none yet
     if (bodyWeights.length === 0 && (bwSeedData as any[]).length > 0) {
       const seedRows = dedupeById((bwSeedData as any[]).map((b) => serializeBodyWeightMetaRow(b)));
-      for (let i = 0; i < seedRows.length; i += 150) {
-        await supabase.from("exercises").upsert(seedRows.slice(i, i + 150), { onConflict: "id" });
-      }
+      await cloudPost({ action: "upsert_exercises", rows: seedRows });
       for (const row of seedRows) {
         bodyWeights.push(JSON.parse(row.default_notes));
       }
@@ -765,9 +621,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
 
     if (inbodyRecords.length === 0 && (inbodySeedData as any[]).length > 0) {
       const seedRows = dedupeById((inbodySeedData as any[]).map((ib) => serializeInbodyMetaRow(ib)));
-      for (let i = 0; i < seedRows.length; i += 150) {
-        await supabase.from("exercises").upsert(seedRows.slice(i, i + 150), { onConflict: "id" });
-      }
+      await cloudPost({ action: "upsert_exercises", rows: seedRows });
       for (const row of seedRows) {
         inbodyRecords.push(JSON.parse(row.default_notes));
       }
@@ -865,31 +719,6 @@ function subtractSecondsIso(iso: string, seconds: number): string {
   return new Date(Math.max(0, ms - seconds * 1000)).toISOString();
 }
 
-async function fetchDeltaPages(
-  supabase: SupabaseClient,
-  table: string,
-  columns: string,
-  sinceIso: string
-): Promise<any[]> {
-  const rows: any[] = [];
-  let offset = 0;
-  while (true) {
-    const { data, error } = await (supabase as any)
-      .from(table)
-      .select(columns)
-      .gt("updated_at", sinceIso)
-      .order("updated_at", { ascending: true })
-      .order("id", { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (error) throw new Error(`Delta query ${table} failed: ${error.message}`);
-    const page = (data || []) as any[];
-    rows.push(...page);
-    if (page.length < PAGE_SIZE) break;
-    offset += PAGE_SIZE;
-  }
-  return rows;
-}
-
 /**
  * Lightweight delta refresh using an in-memory watermark (-60s overlap).
  * Falls back to full snapshot only on cold start (no cachedSnapshot yet).
@@ -911,38 +740,22 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
   if (inFlightRefresh) return inFlightRefresh;
 
   inFlightRefresh = (async () => {
-    const supabase = getSupabaseClient();
-    if (!supabase) throw new Error("未設定 Supabase 連線資訊");
     const snap = cachedSnapshot!;
     const prevFp = snap.fingerprint;
     const marks = lastServerSyncAt!;
 
-    const [deltaSessions, deltaExercises, deltaSets, deltaB3] = await Promise.all([
-      fetchDeltaPages(
-        supabase,
-        "workout_sessions",
-        "id,date,month_key,display_title,target_muscle,monthly_index,notes,created_at,updated_at,deleted_at",
-        subtractSecondsIso(marks.workout_sessions, 60)
-      ),
-      fetchDeltaPages(
-        supabase,
-        "exercises",
-        "id,name,muscle_group,weight_type,default_notes,is_favorite,created_at,updated_at,deleted_at",
-        subtractSecondsIso(marks.exercises, 60)
-      ),
-      fetchDeltaPages(
-        supabase,
-        "workout_sets",
-        "id,session_id,exercise_id,set_order,set_type,weight_kg,reps,raw_text,rest_pause_detail,forced_reps,is_failure,feedback,notes,created_at,updated_at,deleted_at",
-        subtractSecondsIso(marks.workout_sets, 60)
-      ),
-      fetchDeltaPages(
-        supabase,
-        "big_three_records",
-        "id,bench_press_kg,squat_kg,deadlift_kg,total_kg,body_weight_kg,bench_ratio,squat_ratio,deadlift_ratio,updated_at",
-        subtractSecondsIso(marks.big_three_records, 60)
-      ),
-    ]);
+    const { deltaSessions, deltaExercises, deltaSets, deltaB3 } = await cloudGet<{
+      deltaSessions: any[];
+      deltaExercises: any[];
+      deltaSets: any[];
+      deltaB3: any[];
+    }>({
+      mode: "delta",
+      s: subtractSecondsIso(marks.workout_sessions, 60),
+      e: subtractSecondsIso(marks.exercises, 60),
+      st: subtractSecondsIso(marks.workout_sets, 60),
+      b: subtractSecondsIso(marks.big_three_records, 60),
+    });
 
     const sessMap = new Map(snap.sessions.map((s) => [s.id, s]));
     const setMap = new Map(snap.sets.map((s) => [s.id, s]));
@@ -1103,43 +916,6 @@ export function clearCloudMemoryCache(): void {
   lastServerSyncAt = null;
 }
 
-async function ensureExercisesExistInCloud(
-  supabase: SupabaseClient,
-  exerciseIds: string[]
-): Promise<void> {
-  const canonicalIds = Array.from(new Set(exerciseIds.map(resolveCanonicalExerciseId)));
-  const knownIds = new Set((cachedSnapshot?.exercises || []).map((e) => e.id));
-  const missingIds = canonicalIds.filter((id) => !knownIds.has(id));
-  if (missingIds.length === 0) return;
-
-  const { data: existingRows } = await supabase
-    .from("exercises")
-    .select("id")
-    .in("id", missingIds);
-  const existingSet = new Set((existingRows || []).map((r: any) => r.id));
-  const stillMissing = missingIds.filter((id) => !existingSet.has(id));
-  if (stillMissing.length === 0) return;
-
-  const toInsert = stillMissing
-    .map((id) => REQUIRED_EXERCISES.find((r) => r.id === id))
-    .filter(Boolean)
-    .map((e) => ({
-      id: e!.id,
-      name: e!.name,
-      muscle_group: e!.muscle_group,
-      weight_type: e!.weight_type,
-      default_notes: e!.default_notes || null,
-      is_favorite: !!e!.is_favorite,
-      created_at: e!.created_at,
-      updated_at: e!.updated_at,
-      deleted_at: null,
-    }));
-
-  if (toInsert.length > 0) {
-    await supabase.from("exercises").upsert(toInsert, { onConflict: "id" });
-  }
-}
-
 function updateCachedSnapshot(updater: (snap: CloudSnapshot) => CloudSnapshot, sessionChanged = false) {
   if (!cachedSnapshot) return;
   const next = updater(cachedSnapshot);
@@ -1163,13 +939,8 @@ function updateCachedSnapshot(updater: (snap: CloudSnapshot) => CloudSnapshot, s
 // ================================
 
 export async function upsertCloudSession(session: WorkoutSession): Promise<WorkoutSession> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
   const synced: WorkoutSession = { ...session, sync_status: "synced" };
-  const { error } = await supabase
-    .from("workout_sessions")
-    .upsert(serializeSessionRow(synced), { onConflict: "id" });
-  if (error) throw new Error(`雲端儲存訓練場次失敗: ${error.message}`);
+  await cloudPost({ action: "upsert_sessions", rows: [serializeSessionRow(synced)] });
 
   updateCachedSnapshot((snap) => {
     const exists = snap.sessions.some((s) => s.id === synced.id);
@@ -1184,13 +955,11 @@ export async function upsertCloudSession(session: WorkoutSession): Promise<Worko
 
 export async function bulkUpsertCloudSessions(sessions: WorkoutSession[]): Promise<void> {
   if (sessions.length === 0) return;
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
   const syncedList = sessions.map((s) => ({ ...s, sync_status: "synced" as const }));
-  const { error } = await supabase
-    .from("workout_sessions")
-    .upsert(syncedList.map(serializeSessionRow), { onConflict: "id" });
-  if (error) throw new Error(`雲端批次更新訓練場次失敗: ${error.message}`);
+  await cloudPost({
+    action: "upsert_sessions",
+    rows: syncedList.map(serializeSessionRow),
+  });
 
   const updateMap = new Map(syncedList.map((s) => [s.id, s]));
   updateCachedSnapshot((snap) => {
@@ -1204,19 +973,7 @@ export async function bulkUpsertCloudSessions(sessions: WorkoutSession[]): Promi
 }
 
 export async function deleteCloudSession(sessionId: string): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
-  const now = new Date().toISOString();
-  const { error: setsError } = await supabase
-    .from("workout_sets")
-    .update({ deleted_at: now, updated_at: now })
-    .eq("session_id", sessionId);
-  if (setsError) throw new Error(`雲端刪除組數失敗: ${setsError.message}`);
-  const { error } = await supabase
-    .from("workout_sessions")
-    .update({ deleted_at: now, updated_at: now })
-    .eq("id", sessionId);
-  if (error) throw new Error(`雲端刪除訓練場次失敗: ${error.message}`);
+  await cloudPost({ action: "delete_session", sessionId });
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1226,24 +983,23 @@ export async function deleteCloudSession(sessionId: string): Promise<void> {
 }
 
 export async function upsertCloudExercise(exercise: Exercise): Promise<Exercise> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
   const synced: Exercise = { ...exercise, sync_status: "synced" };
-  const { error } = await supabase.from("exercises").upsert(
-    {
-      id: synced.id,
-      name: synced.name,
-      muscle_group: synced.muscle_group,
-      weight_type: synced.weight_type,
-      default_notes: synced.default_notes || null,
-      is_favorite: !!synced.is_favorite,
-      created_at: synced.created_at,
-      updated_at: synced.updated_at,
-      deleted_at: synced.deleted_at || null,
-    },
-    { onConflict: "id" }
-  );
-  if (error) throw new Error(`雲端儲存動作失敗: ${error.message}`);
+  await cloudPost({
+    action: "upsert_exercises",
+    rows: [
+      {
+        id: synced.id,
+        name: synced.name,
+        muscle_group: synced.muscle_group,
+        weight_type: synced.weight_type,
+        default_notes: synced.default_notes || null,
+        is_favorite: !!synced.is_favorite,
+        created_at: synced.created_at,
+        updated_at: synced.updated_at,
+        deleted_at: synced.deleted_at || null,
+      },
+    ],
+  });
 
   updateCachedSnapshot((snap) => {
     const exists = snap.exercises.some((e) => e.id === synced.id);
@@ -1256,14 +1012,7 @@ export async function upsertCloudExercise(exercise: Exercise): Promise<Exercise>
 }
 
 export async function deleteCloudExercise(exerciseId: string): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
-  const now = new Date().toISOString();
-  const { error } = await supabase
-    .from("exercises")
-    .update({ deleted_at: now, updated_at: now })
-    .eq("id", exerciseId);
-  if (error) throw new Error(`雲端刪除動作失敗: ${error.message}`);
+  await cloudPost({ action: "delete_exercise", id: exerciseId });
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1273,8 +1022,6 @@ export async function deleteCloudExercise(exerciseId: string): Promise<void> {
 
 export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
   if (sets.length === 0) return [];
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
 
   const syncedSets = dedupeById(
     sets.map((s) => ({
@@ -1284,18 +1031,10 @@ export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
     }))
   );
 
-  await ensureExercisesExistInCloud(
-    supabase,
-    syncedSets.map((s) => s.exercise_id)
-  );
-
-  for (let i = 0; i < syncedSets.length; i += 150) {
-    const chunk = syncedSets.slice(i, i + 150);
-    const { error } = await supabase
-      .from("workout_sets")
-      .upsert(chunk.map(serializeSetRow), { onConflict: "id" });
-    if (error) throw new Error(`雲端儲存組數失敗: ${error.message}`);
-  }
+  await cloudPost({
+    action: "upsert_sets",
+    rows: syncedSets.map(serializeSetRow),
+  });
 
   const updateMap = new Map(syncedSets.map((s) => [s.id, s]));
   updateCachedSnapshot((snap) => {
@@ -1311,17 +1050,7 @@ export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
 
 export async function deleteCloudSets(setIds: string[]): Promise<void> {
   if (setIds.length === 0) return;
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
-  const now = new Date().toISOString();
-  for (let i = 0; i < setIds.length; i += 150) {
-    const chunk = setIds.slice(i, i + 150);
-    const { error } = await supabase
-      .from("workout_sets")
-      .update({ deleted_at: now, updated_at: now })
-      .in("id", chunk);
-    if (error) throw new Error(`雲端刪除組數失敗: ${error.message}`);
-  }
+  await cloudPost({ action: "delete_sets", ids: setIds });
 
   const idSet = new Set(setIds);
   updateCachedSnapshot((snap) => ({
@@ -1331,11 +1060,10 @@ export async function deleteCloudSets(setIds: string[]): Promise<void> {
 }
 
 export async function upsertCloudBigThree(record: BigThreeRecord): Promise<BigThreeRecord> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
   const synced: BigThreeRecord = { ...record, sync_status: "synced" };
-  const { error } = await supabase.from("big_three_records").upsert(
-    {
+  await cloudPost({
+    action: "upsert_big_three",
+    row: {
       id: synced.id,
       bench_press_kg: synced.bench_press_kg,
       squat_kg: synced.squat_kg,
@@ -1347,20 +1075,15 @@ export async function upsertCloudBigThree(record: BigThreeRecord): Promise<BigTh
       deadlift_ratio: synced.deadlift_ratio || null,
       updated_at: synced.updated_at,
     },
-    { onConflict: "id" }
-  );
-  if (error) throw new Error(`雲端儲存三項紀錄失敗: ${error.message}`);
+  });
 
   updateCachedSnapshot((snap) => ({ ...snap, bigThree: synced }));
   return synced;
 }
 
 export async function upsertCloudBodyWeight(record: BodyWeightRecord): Promise<BodyWeightRecord> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
   const row = serializeBodyWeightMetaRow(record);
-  const { error } = await supabase.from("exercises").upsert(row, { onConflict: "id" });
-  if (error) throw new Error(`雲端儲存體重紀錄失敗: ${error.message}`);
+  await cloudPost({ action: "upsert_exercises", rows: [row] });
 
   const synced: BodyWeightRecord = JSON.parse(row.default_notes);
   updateCachedSnapshot((snap) => {
@@ -1375,14 +1098,7 @@ export async function upsertCloudBodyWeight(record: BodyWeightRecord): Promise<B
 }
 
 export async function deleteCloudBodyWeight(id: string): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
-  const now = new Date().toISOString();
-  const { error } = await supabase
-    .from("exercises")
-    .update({ deleted_at: now, updated_at: now })
-    .eq("id", `${BW_ID_PREFIX}${id}`);
-  if (error) throw new Error(`雲端刪除體重紀錄失敗: ${error.message}`);
+  await cloudPost({ action: "delete_exercise", id: `${BW_ID_PREFIX}${id}` });
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1391,11 +1107,8 @@ export async function deleteCloudBodyWeight(id: string): Promise<void> {
 }
 
 export async function upsertCloudInBody(record: InBodyRecord): Promise<InBodyRecord> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
   const row = serializeInbodyMetaRow(record);
-  const { error } = await supabase.from("exercises").upsert(row, { onConflict: "id" });
-  if (error) throw new Error(`雲端儲存 InBody 紀錄失敗: ${error.message}`);
+  await cloudPost({ action: "upsert_exercises", rows: [row] });
 
   const synced: InBodyRecord = JSON.parse(row.default_notes);
   updateCachedSnapshot((snap) => {
@@ -1410,14 +1123,7 @@ export async function upsertCloudInBody(record: InBodyRecord): Promise<InBodyRec
 }
 
 export async function deleteCloudInBody(id: string): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
-  const now = new Date().toISOString();
-  const { error } = await supabase
-    .from("exercises")
-    .update({ deleted_at: now, updated_at: now })
-    .eq("id", `${INBODY_ID_PREFIX}${id}`);
-  if (error) throw new Error(`雲端刪除 InBody 紀錄失敗: ${error.message}`);
+  await cloudPost({ action: "delete_exercise", id: `${INBODY_ID_PREFIX}${id}` });
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1433,38 +1139,31 @@ export async function importBackupToCloud(data: {
   bodyWeights?: BodyWeightRecord[];
   inbodyRecords?: InBodyRecord[];
 }): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error("未設定 Supabase 連線");
-
   if (data.exercises?.length) {
     const filtered = data.exercises.filter(
       (e) => e?.id && !LEGACY_ID_MAP[e.id] && e.id !== "ex-seated-row"
     );
-    for (let i = 0; i < filtered.length; i += 150) {
-      const chunk = filtered.slice(i, i + 150).map((e) => ({
-        id: e.id,
-        name: e.name,
-        muscle_group: e.muscle_group,
-        weight_type: e.weight_type,
-        default_notes: e.default_notes || null,
-        is_favorite: !!e.is_favorite,
-        created_at: e.created_at || new Date().toISOString(),
-        updated_at: e.updated_at || new Date().toISOString(),
-        deleted_at: e.deleted_at || null,
-      }));
-      const { error } = await supabase.from("exercises").upsert(chunk, { onConflict: "id" });
-      if (error) throw new Error(`匯入動作庫失敗: ${error.message}`);
+    const rows = filtered.map((e) => ({
+      id: e.id,
+      name: e.name,
+      muscle_group: e.muscle_group,
+      weight_type: e.weight_type,
+      default_notes: e.default_notes || null,
+      is_favorite: !!e.is_favorite,
+      created_at: e.created_at || new Date().toISOString(),
+      updated_at: e.updated_at || new Date().toISOString(),
+      deleted_at: e.deleted_at || null,
+    }));
+    if (rows.length > 0) {
+      await cloudPost({ action: "upsert_exercises", rows });
     }
   }
 
   if (data.sessions?.length) {
-    for (let i = 0; i < data.sessions.length; i += 150) {
-      const chunk = data.sessions.slice(i, i + 150).map(serializeSessionRow);
-      const { error } = await supabase
-        .from("workout_sessions")
-        .upsert(chunk, { onConflict: "id" });
-      if (error) throw new Error(`匯入訓練場次失敗: ${error.message}`);
-    }
+    await cloudPost({
+      action: "upsert_sessions",
+      rows: data.sessions.map(serializeSessionRow),
+    });
   }
 
   if (data.sets?.length) {
@@ -1476,23 +1175,17 @@ export async function importBackupToCloud(data: {
   }
 
   if (data.bodyWeights?.length) {
-    const rows = data.bodyWeights.map(serializeBodyWeightMetaRow);
-    for (let i = 0; i < rows.length; i += 150) {
-      const { error } = await supabase
-        .from("exercises")
-        .upsert(rows.slice(i, i + 150), { onConflict: "id" });
-      if (error) throw new Error(`匯入體重失敗: ${error.message}`);
-    }
+    await cloudPost({
+      action: "upsert_exercises",
+      rows: data.bodyWeights.map(serializeBodyWeightMetaRow),
+    });
   }
 
   if (data.inbodyRecords?.length) {
-    const rows = data.inbodyRecords.map(serializeInbodyMetaRow);
-    for (let i = 0; i < rows.length; i += 150) {
-      const { error } = await supabase
-        .from("exercises")
-        .upsert(rows.slice(i, i + 150), { onConflict: "id" });
-      if (error) throw new Error(`匯入 InBody 失敗: ${error.message}`);
-    }
+    await cloudPost({
+      action: "upsert_exercises",
+      rows: data.inbodyRecords.map(serializeInbodyMetaRow),
+    });
   }
 
   await refreshFromCloud(true);

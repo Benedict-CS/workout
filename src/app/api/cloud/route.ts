@@ -1,0 +1,357 @@
+import { NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { getAuthenticatedUser } from "@/lib/server/auth";
+import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
+
+const PAGE_SIZE = 500;
+
+const REQUIRED_EXERCISES = [
+  {
+    id: "ex-seated-row-wide",
+    name: "坐姿划船機 (寬握)",
+    muscle_group: "背",
+    weight_type: "machine_single",
+    default_notes: null,
+    is_favorite: true,
+    created_at: "2026-06-01T00:00:00.000Z",
+    updated_at: "2026-11-29T00:00:00.000Z",
+    deleted_at: null,
+  },
+  {
+    id: "ex-seated-row-close",
+    name: "坐姿划船機 (窄握)",
+    muscle_group: "背",
+    weight_type: "machine_single",
+    default_notes: null,
+    is_favorite: true,
+    created_at: "2026-06-01T00:00:00.000Z",
+    updated_at: "2026-11-29T00:00:00.000Z",
+    deleted_at: null,
+  },
+  {
+    id: "ex-swim",
+    name: "游泳",
+    muscle_group: "游泳",
+    weight_type: "bodyweight",
+    default_notes: null,
+    is_favorite: true,
+    created_at: "2026-06-01T00:00:00.000Z",
+    updated_at: "2026-06-01T00:00:00.000Z",
+    deleted_at: null,
+  },
+];
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of items) {
+    if (item?.id) map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+async function fetchAllPages(
+  supabase: SupabaseClient,
+  table: string,
+  columns: string,
+  onlyActive = true
+): Promise<any[]> {
+  const rows: any[] = [];
+  let offset = 0;
+  while (true) {
+    let query = (supabase as any)
+      .from(table)
+      .select(columns)
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (onlyActive && table !== "big_three_records") {
+      query = query.is("deleted_at", null);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(`Cloud query ${table} failed: ${error.message}`);
+    const page = (data || []) as any[];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+  return rows;
+}
+
+async function fetchDeltaPages(
+  supabase: SupabaseClient,
+  table: string,
+  columns: string,
+  sinceIso: string
+): Promise<any[]> {
+  const rows: any[] = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await (supabase as any)
+      .from(table)
+      .select(columns)
+      .gt("updated_at", sinceIso)
+      .order("updated_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) throw new Error(`Delta query ${table} failed: ${error.message}`);
+    const page = (data || []) as any[];
+    rows.push(...page);
+    if (page.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
+  }
+  return rows;
+}
+
+async function ensureExercisesExist(
+  supabase: SupabaseClient,
+  exerciseIds: string[]
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(exerciseIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  const { data: existingRows } = await supabase
+    .from("exercises")
+    .select("id")
+    .in("id", uniqueIds);
+  const existingSet = new Set((existingRows || []).map((r: any) => r.id));
+  const missing = uniqueIds
+    .filter((id) => !existingSet.has(id))
+    .map((id) => REQUIRED_EXERCISES.find((r) => r.id === id))
+    .filter((item): item is (typeof REQUIRED_EXERCISES)[number] => Boolean(item));
+
+  if (missing.length > 0) {
+    await supabase.from("exercises").upsert(missing, { onConflict: "id" });
+  }
+}
+
+export async function GET(req: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "未登入或登入已過期" },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  try {
+    const supabase = getSupabaseAdmin();
+    const { searchParams } = new URL(req.url);
+    const mode = searchParams.get("mode") || "full";
+
+    if (mode === "ping") {
+      const { error } = await supabase.from("workout_sessions").select("id").limit(1);
+      if (error) throw new Error(error.message);
+      return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (mode === "all_ids") {
+      const [sessionsAll, exercisesAll, setsAll] = await Promise.all([
+        fetchAllPages(supabase, "workout_sessions", "id,updated_at,deleted_at", false),
+        fetchAllPages(supabase, "exercises", "id,muscle_group,default_notes,updated_at,deleted_at", false),
+        fetchAllPages(supabase, "workout_sets", "id,session_id,updated_at,deleted_at", false),
+      ]);
+      return NextResponse.json(
+        { sessionsAll, exercisesAll, setsAll },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    if (mode === "delta") {
+      const sSince = searchParams.get("s") || new Date(0).toISOString();
+      const eSince = searchParams.get("e") || new Date(0).toISOString();
+      const stSince = searchParams.get("st") || new Date(0).toISOString();
+      const bSince = searchParams.get("b") || new Date(0).toISOString();
+
+      const [deltaSessions, deltaExercises, deltaSets, deltaB3] = await Promise.all([
+        fetchDeltaPages(
+          supabase,
+          "workout_sessions",
+          "id,date,month_key,display_title,target_muscle,monthly_index,notes,created_at,updated_at,deleted_at",
+          sSince
+        ),
+        fetchDeltaPages(
+          supabase,
+          "exercises",
+          "id,name,muscle_group,weight_type,default_notes,is_favorite,created_at,updated_at,deleted_at",
+          eSince
+        ),
+        fetchDeltaPages(
+          supabase,
+          "workout_sets",
+          "id,session_id,exercise_id,set_order,set_type,weight_kg,reps,raw_text,rest_pause_detail,forced_reps,is_failure,feedback,notes,created_at,updated_at,deleted_at",
+          stSince
+        ),
+        fetchDeltaPages(
+          supabase,
+          "big_three_records",
+          "id,bench_press_kg,squat_kg,deadlift_kg,total_kg,body_weight_kg,bench_ratio,squat_ratio,deadlift_ratio,updated_at",
+          bSince
+        ),
+      ]);
+
+      return NextResponse.json(
+        { deltaSessions, deltaExercises, deltaSets, deltaB3 },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const [rawSessions, rawExercises, rawSets, rawBigThree] = await Promise.all([
+      fetchAllPages(
+        supabase,
+        "workout_sessions",
+        "id,date,month_key,display_title,target_muscle,monthly_index,notes,created_at,updated_at,deleted_at",
+        true
+      ),
+      fetchAllPages(
+        supabase,
+        "exercises",
+        "id,name,muscle_group,weight_type,default_notes,is_favorite,created_at,updated_at,deleted_at",
+        true
+      ),
+      fetchAllPages(
+        supabase,
+        "workout_sets",
+        "id,session_id,exercise_id,set_order,set_type,weight_kg,reps,raw_text,rest_pause_detail,forced_reps,is_failure,feedback,notes,created_at,updated_at,deleted_at",
+        true
+      ),
+      fetchAllPages(
+        supabase,
+        "big_three_records",
+        "id,bench_press_kg,squat_kg,deadlift_kg,total_kg,body_weight_kg,bench_ratio,squat_ratio,deadlift_ratio,updated_at",
+        false
+      ),
+    ]);
+
+    const existingExIds = new Set(rawExercises.map((e) => e.id));
+    const missingRequired = REQUIRED_EXERCISES.filter((req) => !existingExIds.has(req.id));
+    if (missingRequired.length > 0) {
+      await supabase.from("exercises").upsert(missingRequired, { onConflict: "id" });
+      rawExercises.push(...missingRequired);
+    }
+
+    return NextResponse.json(
+      { rawSessions, rawExercises, rawSets, rawBigThree },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "讀取雲端資料失敗" },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+}
+
+export async function POST(req: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json(
+      { error: "未登入或登入已過期" },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  try {
+    const supabase = getSupabaseAdmin();
+    const body = await req.json();
+    const action = body?.action as string;
+    const now = new Date().toISOString();
+
+    switch (action) {
+      case "upsert_sessions": {
+        const rows = dedupeById((body.rows || []) as any[]);
+        for (let i = 0; i < rows.length; i += 150) {
+          const { error } = await supabase
+            .from("workout_sessions")
+            .upsert(rows.slice(i, i + 150), { onConflict: "id" });
+          if (error) throw new Error(error.message);
+        }
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      case "delete_session": {
+        const sessionId = body.sessionId as string;
+        if (!sessionId) throw new Error("Missing sessionId");
+        const { error: setsErr } = await supabase
+          .from("workout_sets")
+          .update({ deleted_at: now, updated_at: now })
+          .eq("session_id", sessionId);
+        if (setsErr) throw new Error(setsErr.message);
+        const { error: sessErr } = await supabase
+          .from("workout_sessions")
+          .update({ deleted_at: now, updated_at: now })
+          .eq("id", sessionId);
+        if (sessErr) throw new Error(sessErr.message);
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      case "upsert_exercises": {
+        const rows = dedupeById((body.rows || []) as any[]);
+        for (let i = 0; i < rows.length; i += 150) {
+          const { error } = await supabase
+            .from("exercises")
+            .upsert(rows.slice(i, i + 150), { onConflict: "id" });
+          if (error) throw new Error(error.message);
+        }
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      case "delete_exercise": {
+        const id = body.id as string;
+        if (!id) throw new Error("Missing exercise id");
+        const { error } = await supabase
+          .from("exercises")
+          .update({ deleted_at: now, updated_at: now })
+          .eq("id", id);
+        if (error) throw new Error(error.message);
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      case "upsert_sets": {
+        const rows = dedupeById((body.rows || []) as any[]);
+        await ensureExercisesExist(
+          supabase,
+          rows.map((r) => r.exercise_id)
+        );
+        for (let i = 0; i < rows.length; i += 150) {
+          const { error } = await supabase
+            .from("workout_sets")
+            .upsert(rows.slice(i, i + 150), { onConflict: "id" });
+          if (error) throw new Error(error.message);
+        }
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      case "delete_sets": {
+        const ids = (body.ids || []) as string[];
+        for (let i = 0; i < ids.length; i += 150) {
+          const { error } = await supabase
+            .from("workout_sets")
+            .update({ deleted_at: now, updated_at: now })
+            .in("id", ids.slice(i, i + 150));
+          if (error) throw new Error(error.message);
+        }
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      case "upsert_big_three": {
+        const row = body.row;
+        if (!row) throw new Error("Missing big_three row");
+        const { error } = await supabase
+          .from("big_three_records")
+          .upsert(row, { onConflict: "id" });
+        if (error) throw new Error(error.message);
+        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      default:
+        return NextResponse.json(
+          { error: `Unknown action: ${action}` },
+          { status: 400, headers: { "Cache-Control": "no-store" } }
+        );
+    }
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "寫入雲端資料失敗" },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+}
