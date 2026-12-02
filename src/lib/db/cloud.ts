@@ -12,6 +12,7 @@ import type {
 
 const CACHE_TTL_MS = 10_000;
 const MIGRATION_FLAG_KEY = "workout_cloud_migrated_v2";
+const READ_CACHE_KEY = "workout_cloud_read_cache_v1";
 const BW_ID_PREFIX = "__bw__:";
 const INBODY_ID_PREFIX = "__inbody__:";
 const META_BW_GROUP = "__meta_bw__";
@@ -60,12 +61,47 @@ let cachedSnapshot: CloudSnapshot | null = null;
 let inFlightFetch: Promise<CloudSnapshot> | null = null;
 let inFlightRefresh: Promise<{ snapshot: CloudSnapshot; changed: boolean }> | null = null;
 let migrationCheckedInSession = false;
+let diskCacheHydratedInSession = false;
 let lastServerSyncAt: {
   workout_sessions: string;
   exercises: string;
   workout_sets: string;
   big_three_records: string;
 } | null = null;
+
+function readWorkoutDiskCache(): {
+  snapshot: CloudSnapshot;
+  marks: NonNullable<typeof lastServerSyncAt>;
+} | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(READ_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed?.snapshot &&
+      Array.isArray(parsed.snapshot.sessions) &&
+      Array.isArray(parsed.snapshot.exercises) &&
+      Array.isArray(parsed.snapshot.sets) &&
+      parsed?.marks?.workout_sessions &&
+      parsed?.marks?.exercises &&
+      parsed?.marks?.workout_sets
+    ) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeWorkoutDiskCache() {
+  if (typeof window === "undefined" || !cachedSnapshot || !lastServerSyncAt) return;
+  try {
+    localStorage.setItem(
+      READ_CACHE_KEY,
+      JSON.stringify({ snapshot: cachedSnapshot, marks: lastServerSyncAt })
+    );
+  } catch {}
+}
 
 export const LEGACY_ID_MAP: Record<string, string> = {
   "ex-bench-press": "ex-bench",
@@ -554,6 +590,21 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
   if (!force && cachedSnapshot && Date.now() - cachedSnapshot.fetchedAt < CACHE_TTL_MS) {
     return cachedSnapshot;
   }
+
+  // 冷啟動有唯讀快取時：0ms 先回傳快取畫面，並在背景立即跑 mode=delta 拉取跨裝置異動
+  if (!force && !cachedSnapshot && !diskCacheHydratedInSession) {
+    diskCacheHydratedInSession = true;
+    const disk = readWorkoutDiskCache();
+    if (disk) {
+      cachedSnapshot = { ...disk.snapshot, fetchedAt: Date.now() };
+      lastServerSyncAt = disk.marks;
+      void refreshFromCloud(true).catch((err) => {
+        console.warn("Background delta sync after disk hydration failed:", err);
+      });
+      return cachedSnapshot;
+    }
+  }
+
   if (inFlightFetch) return inFlightFetch;
 
   inFlightFetch = (async () => {
@@ -704,6 +755,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       fetchedAt: Date.now(),
       fingerprint,
     };
+    writeWorkoutDiskCache();
 
     return cachedSnapshot;
   })().finally(() => {
@@ -898,6 +950,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       fetchedAt: Date.now(),
       fingerprint,
     };
+    writeWorkoutDiskCache();
 
     const changed = prevFp !== fingerprint;
     if (notifyIfChanged && changed) {
@@ -914,6 +967,12 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
 export function clearCloudMemoryCache(): void {
   cachedSnapshot = null;
   lastServerSyncAt = null;
+  diskCacheHydratedInSession = false;
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.removeItem(READ_CACHE_KEY);
+    } catch {}
+  }
 }
 
 function updateCachedSnapshot(updater: (snap: CloudSnapshot) => CloudSnapshot, sessionChanged = false) {
@@ -931,6 +990,7 @@ function updateCachedSnapshot(updater: (snap: CloudSnapshot) => CloudSnapshot, s
       next.inbodyRecords
     ),
   };
+  writeWorkoutDiskCache();
   dispatchDataChanged(sessionChanged);
 }
 
