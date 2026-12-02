@@ -28,7 +28,8 @@ export function AutoSyncManager() {
   };
 
   useEffect(() => {
-    triggerRefresh(true);
+    // 初次掛載時由當前頁面主 fetchCloudSnapshot() 拉全量即可，避免同時多發一次冗餘刷新
+    lastRefreshRef.current = Date.now();
 
     const handleOnline = () => triggerRefresh(true);
     const handleFocus = () => triggerRefresh(false);

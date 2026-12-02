@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAuthenticatedUser } from "@/lib/server/auth";
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
 
-const PAGE_SIZE = 500;
+const PAGE_SIZE = 1000;
 
 const REQUIRED_EXERCISES = [
   {
