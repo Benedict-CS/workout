@@ -17,6 +17,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { fetchCloudSnapshot, importBackupToCloud } from "@/lib/db/cloud";
 import { exportAllSessionsToMarkdown } from "@/lib/markdown-generator";
 import { parseWorkoutMarkdown } from "@/lib/parser/markdown-parser";
+import { getLocalDateString } from "@/lib/workout-utils";
 
 export default function SettingsPage() {
   const { user, logout } = useAuth();
@@ -37,7 +38,7 @@ export default function SettingsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `workout_journal_${new Date().toISOString().split("T")[0]}.md`;
+    a.download = `workout_journal_${getLocalDateString()}.md`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -62,7 +63,7 @@ export default function SettingsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `workout-backup-${new Date().toISOString().split("T")[0]}.json`;
+    a.download = `workout-backup-${getLocalDateString()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }

@@ -17,8 +17,25 @@ export function GlobalRestTimer() {
   const [timerInfo, setTimerInfo] = useState<TimerInfo | null>(null);
   const [isFinished, setIsFinished] = useState(false);
   const hasAlertedRef = useRef(false);
+  const finishTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 如果目前使用者就在當前的 workout 詳情頁，由該頁內建的吸底浮動膠囊展示，避免雙重覆蓋
+  const isCurrentlyInWorkoutPage =
+    pathname.startsWith("/workout/") && pathname !== "/workout/new";
+
+  function clearFinishTimeout() {
+    if (finishTimeoutRef.current) {
+      clearTimeout(finishTimeoutRef.current);
+      finishTimeoutRef.current = null;
+    }
+  }
 
   useEffect(() => {
+    if (isCurrentlyInWorkoutPage) {
+      clearFinishTimeout();
+      return;
+    }
+
     function updateState() {
       const storedEndStr = localStorage.getItem("workout_timer_end");
       const storedInfoStr = localStorage.getItem("workout_timer_info");
@@ -42,12 +59,15 @@ export function GlobalRestTimer() {
           hasAlertedRef.current = true;
         }
 
-        setTimeout(() => {
+        clearFinishTimeout();
+        finishTimeoutRef.current = setTimeout(() => {
           setIsFinished(false);
           setRemaining(null);
           hasAlertedRef.current = false;
+          finishTimeoutRef.current = null;
         }, 4000);
       } else {
+        clearFinishTimeout();
         setRemaining(remain);
         setIsFinished(false);
       }
@@ -76,15 +96,12 @@ export function GlobalRestTimer() {
 
     return () => {
       clearInterval(interval);
+      clearFinishTimeout();
       window.removeEventListener("storage", updateState);
       window.removeEventListener("workout_timer_update", updateState);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, []);
-
-  // 如果目前使用者就在當前的 workout 詳情頁，由該頁內建的吸底浮動膠囊展示，避免雙重覆蓋
-  const isCurrentlyInWorkoutPage =
-    pathname.startsWith("/workout/") && pathname !== "/workout/new";
+  }, [isCurrentlyInWorkoutPage]);
 
   if (isCurrentlyInWorkoutPage) {
     return null;
@@ -103,6 +120,8 @@ export function GlobalRestTimer() {
 
   function handleAdjustSeconds(e: React.MouseEvent, secondsToAdd: number) {
     e.stopPropagation();
+    clearFinishTimeout();
+    setIsFinished(false);
     const storedEndStr = localStorage.getItem("workout_timer_end");
     const endMs = storedEndStr ? parseInt(storedEndStr, 10) : Date.now();
     const newEnd = endMs + secondsToAdd * 1000;
@@ -116,9 +135,11 @@ export function GlobalRestTimer() {
 
   function handleDismiss(e: React.MouseEvent) {
     e.stopPropagation();
+    clearFinishTimeout();
     localStorage.removeItem("workout_timer_end");
     setRemaining(null);
     setIsFinished(false);
+    hasAlertedRef.current = false;
     window.dispatchEvent(new Event("workout_timer_update"));
   }
 
@@ -131,7 +152,7 @@ export function GlobalRestTimer() {
   return (
     <aside
       aria-label="全域組間休息計時器"
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none"
     >
       {isFinished ? (
         <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0b1f14]/98 border border-emerald-400 backdrop-blur-md rounded-full px-3.5 py-1.5 shadow-2xl shadow-emerald-500/20 text-white select-none animate-pulse">

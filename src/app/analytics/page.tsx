@@ -53,19 +53,25 @@ function safeDateSlice(dateStr?: string): string {
 }
 
 function getInBodyTimingInfo(timing?: string, timeStr?: string) {
-  let h = 12;
-  let m = 0;
-  if (typeof timeStr === "string" && timeStr.includes(":")) {
-    const parts = timeStr.split(":");
-    const parsedH = parseInt(parts[0], 10);
-    const parsedM = parseInt(parts[1], 10);
-    if (!isNaN(parsedH)) h = parsedH;
-    if (!isNaN(parsedM)) m = parsedM;
+  let resolved: "morning_fasting" | "before_lunch" | "after_lunch";
+  if (timing === "morning_fasting" || timing === "before_lunch" || timing === "after_lunch") {
+    resolved = timing;
+  } else {
+    let h = 12;
+    let m = 0;
+    if (typeof timeStr === "string" && timeStr.includes(":")) {
+      const parts = timeStr.split(":");
+      const parsedH = parseInt(parts[0], 10);
+      const parsedM = parseInt(parts[1], 10);
+      if (!isNaN(parsedH)) h = parsedH;
+      if (!isNaN(parsedM)) m = parsedM;
+    }
+    const totalM = h * 60 + m;
+    resolved = totalM < 10 * 60 ? "morning_fasting" : totalM < 13 * 60 ? "before_lunch" : "after_lunch";
   }
-  const totalM = h * 60 + m;
 
-  // 10:00 前（如 08:52, 09:09, 09:12）或 timing 為 morning_fasting：早晨空腹 (未吃早餐)
-  if (timing === "morning_fasting" || (!timing && totalM < 10 * 60) || totalM < 10 * 60) {
+  // 早晨空腹 (未吃早餐)
+  if (resolved === "morning_fasting") {
     return {
       timing: "morning_fasting" as const,
       fullLabel: "早晨空腹 (未吃早餐)",
@@ -74,8 +80,8 @@ function getInBodyTimingInfo(timing?: string, timeStr?: string) {
     };
   }
 
-  // 13:00 後（如 15:28）或 timing 為 after_lunch：午餐後 (已吃午餐)
-  if (timing === "after_lunch" || totalM >= 13 * 60) {
+  // 午餐後 (已吃午餐)
+  if (resolved === "after_lunch") {
     return {
       timing: "after_lunch" as const,
       fullLabel: "午餐後 (已吃午餐)",
@@ -84,7 +90,7 @@ function getInBodyTimingInfo(timing?: string, timeStr?: string) {
     };
   }
 
-  // 10:00 ~ 13:00（如 12:xx）：午餐前 (僅吃早餐)
+  // 午餐前 (僅吃早餐)
   return {
     timing: "before_lunch" as const,
     fullLabel: "午餐前 (僅吃早餐)",
@@ -121,7 +127,7 @@ export default function AnalyticsPage() {
   // InBody 身體組成檢測狀態 (八點多頻電極實測)
   const [inbodyList, setInbodyList] = useState<InBodyRecord[]>([]);
   const [inbodyMetricTab, setInbodyMetricTab] = useState<"smm" | "pbf" | "water" | "weight" | "relation">("smm");
-  const [inbodyTimingFilter, setInbodyTimingFilter] = useState<"all" | "morning_fasting" | "after_lunch">("all");
+  const [inbodyTimingFilter, setInbodyTimingFilter] = useState<"all" | "morning_fasting" | "before_lunch" | "after_lunch">("all");
   const [showInbodyForm, setShowInbodyForm] = useState(false);
   const [showAllInbody, setShowAllInbody] = useState(false);
   const [inbodySaving, setInbodySaving] = useState(false);
@@ -362,6 +368,7 @@ export default function AnalyticsPage() {
         weight_kg: w,
         body_fat_pct: fat && fat > 0 ? fat : undefined,
         skeletal_muscle_kg: muscle && muscle > 0 ? muscle : undefined,
+        source: "manual",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         sync_status: "synced",
@@ -1293,6 +1300,18 @@ export default function AnalyticsPage() {
             </button>
             <button
               type="button"
+              onClick={() => setInbodyTimingFilter("before_lunch")}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                inbodyTimingFilter === "before_lunch"
+                  ? "bg-emerald-500 text-black font-black shadow-sm"
+                  : "bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 border border-emerald-500/30"
+              }`}
+            >
+              <span>☀️ 午餐前</span>
+              <span>({inbodyChartData.filter(d => d.timing === "before_lunch").length})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setInbodyTimingFilter("after_lunch")}
               className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
                 inbodyTimingFilter === "after_lunch"
@@ -1307,6 +1326,11 @@ export default function AnalyticsPage() {
           {inbodyTimingFilter === "morning_fasting" && (
             <span className="text-[10px] text-purple-300 bg-purple-500/10 px-2 py-0.5 rounded border border-purple-500/20 font-medium">
               ✨ 最純淨空腹基準線，剔除飲食與暫時儲水干擾
+            </span>
+          )}
+          {inbodyTimingFilter === "before_lunch" && (
+            <span className="text-[10px] text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20 font-medium">
+              ☀️ 僅吃早餐之午餐前量測基準
             </span>
           )}
           {inbodyTimingFilter === "after_lunch" && (

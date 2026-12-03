@@ -34,6 +34,11 @@ import {
   Minimize2,
 } from "lucide-react";
 import {
+  RestTimerHud,
+  HeaderRestTimerButton,
+  isRestTimerActiveInStorage,
+} from "@/components/RestTimerHud";
+import {
   fetchCloudSnapshot,
   refreshFromCloud,
   upsertCloudSession,
@@ -64,6 +69,14 @@ import {
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
+
+function generateSetId(suffix: string | number): string {
+  return `set-${Date.now()}-${suffix}`;
+}
+
+function generateRandomSetId(): string {
+  return `set-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
 
 interface ExercisePRTarget {
   bestWeight: number;
@@ -158,6 +171,7 @@ export default function WorkoutDetailPage({
 
   // 場次編輯
   const [showEditSessionModal, setShowEditSessionModal] = useState(false);
+  const showEditSessionModalRef = useRef(false);
   const [editTitle, setEditTitle] = useState("");
   const [editDate, setEditDate] = useState("");
   const [editTargetMuscle, setEditTargetMuscle] = useState("");
@@ -200,14 +214,6 @@ export default function WorkoutDetailPage({
   // 動作列表過濾與搜尋 (支援在訓練中自由跨部位選動作，如練腿加練肩)
   const [dockMuscleFilter, setDockMuscleFilter] = useState<string>("default");
   const [dockExerciseSearch, setDockExerciseSearch] = useState<string>("");
-
-  // 休息計時器狀態 (Web Audio 原生音效與震動提醒)
-  const [targetEndTime, setTargetEndTime] = useState<number | null>(null);
-  const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
-  const [timerActive, setTimerActive] = useState<boolean>(false);
-  const [timerFinished, setTimerFinished] = useState<boolean>(false);
-  const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
 
   // 做組打勾完成後的快速休息氣泡
   const [restPromptSetId, setRestPromptSetId] = useState<string | null>(null);
@@ -254,7 +260,12 @@ export default function WorkoutDetailPage({
 
   // 場次整體備註 (例如當天感受度、狀態、疲勞度等)
   const [sessionNotes, setSessionNotes] = useState<string>("");
+  const sessionNotesDirtyRef = useRef<boolean>(false);
   const [showSessionNotesCard, setShowSessionNotesCard] = useState<boolean>(false);
+
+  useEffect(() => {
+    showEditSessionModalRef.current = showEditSessionModal;
+  }, [showEditSessionModal]);
 
   // 計時器展開/縮小顯示 (預設緊湊頂部靈動膠囊，不遮擋編輯動作與做組，可點擊放大遠距看)
   // 休息計時器：一律直接採用大字放遠看 HUD Bar，不需縮小，放地上極清，不擋編輯操作
@@ -327,224 +338,6 @@ export default function WorkoutDetailPage({
     }, 5500);
   }
 
-  // 取得或初始化原生 AudioContext（包含瀏覽器互動解鎖保護）
-  function getAudioContext(): AudioContext | null {
-    if (typeof window === "undefined") return null;
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx) {
-          audioCtxRef.current = new AudioCtx();
-        }
-      }
-      if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-      return audioCtxRef.current;
-    } catch {
-      return null;
-    }
-  }
-
-  // 播放組間休息結束清脆雙音叮咚提示音 (880Hz -> 1760Hz 漸弱正弦波，預設靜音模式不打擾健身房)
-  function playRestTimerBeep() {
-    try {
-      if (typeof window !== "undefined" && localStorage.getItem("workout_timer_sound") !== "true") {
-        return; // 使用者偏好安靜：預設關閉提示音與震動，純螢幕視覺呈現
-      }
-      const ctx = getAudioContext();
-      if (!ctx) return;
-      if (ctx.state === "suspended") {
-        ctx.resume().catch(() => {});
-      }
-
-      const now = ctx.currentTime;
-
-      // 第一聲：880Hz (A5) 清脆柔和正弦波，柔和淡出
-      const osc1 = ctx.createOscillator();
-      const gain1 = ctx.createGain();
-      osc1.type = "sine";
-      osc1.frequency.setValueAtTime(880, now);
-      gain1.gain.setValueAtTime(0.0001, now);
-      gain1.gain.exponentialRampToValueAtTime(0.2, now + 0.02);
-      gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
-      osc1.connect(gain1);
-      gain1.connect(ctx.destination);
-      osc1.start(now);
-      osc1.stop(now + 0.25);
-
-      // 第二聲：1760Hz (A6) 清脆叮咚高音，柔和漸弱
-      const osc2 = ctx.createOscillator();
-      const gain2 = ctx.createGain();
-      osc2.type = "sine";
-      osc2.frequency.setValueAtTime(1760, now + 0.18);
-      gain2.gain.setValueAtTime(0.0001, now + 0.18);
-      gain2.gain.exponentialRampToValueAtTime(0.2, now + 0.20);
-      gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-      osc2.connect(gain2);
-      gain2.connect(ctx.destination);
-      osc2.start(now + 0.18);
-      osc2.stop(now + 0.55);
-    } catch (err) {
-      console.warn("Rest timer beep failed:", err);
-    }
-  }
-
-  // AudioContext 瀏覽器點擊解鎖保護：若 AudioContext suspended，使用者互動時自動 resume
-  useEffect(() => {
-    const unlockAudio = () => {
-      if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-    };
-    window.addEventListener("pointerdown", unlockAudio, { passive: true });
-    window.addEventListener("keydown", unlockAudio, { passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", unlockAudio);
-      window.removeEventListener("keydown", unlockAudio);
-      try {
-        if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
-          audioCtxRef.current.close().catch(() => {});
-          audioCtxRef.current = null;
-        }
-      } catch {}
-    };
-  }, []);
-
-  // 計時器倒數邏輯 (手動觸發、跨頁面/鎖屏無縫恢復、結束時原生鈴聲與震動提醒)
-  useEffect(() => {
-    function syncTimerState() {
-      const storedEndStr = localStorage.getItem("workout_timer_end");
-      if (!storedEndStr) {
-        setTimerActive(false);
-        setTimerSeconds(null);
-        setTargetEndTime(null);
-        return;
-      }
-
-      const endMs = parseInt(storedEndStr, 10);
-      const now = Date.now();
-      const remain = Math.ceil((endMs - now) / 1000);
-
-      if (remain <= 0) {
-        setTimerSeconds(0);
-        setTimerActive(false);
-        setTargetEndTime(null);
-        localStorage.removeItem("workout_timer_end");
-
-        // 若計時歸零剛發生（非背景停留過久剛打開），若使用者設定開啟鈴聲才發出聲響與震動
-        if (now - endMs < 8000) {
-          const soundEnabled = typeof window !== "undefined" && localStorage.getItem("workout_timer_sound") === "true";
-          if (soundEnabled) {
-            playRestTimerBeep();
-            if ("vibrate" in navigator) {
-              try {
-                navigator.vibrate([200, 100, 200]);
-              } catch {}
-            }
-          }
-        }
-
-        setTimerFinished(true);
-        setTimeout(() => {
-          setTimerFinished(false);
-          setTimerSeconds(null);
-        }, 3500);
-      } else {
-        setTargetEndTime(endMs);
-        setTimerSeconds(remain);
-        setTimerActive(true);
-        setTimerFinished(false);
-      }
-    }
-
-    // 掛載與切換進來時第一時間立即恢復計時狀態
-    syncTimerState();
-
-    const interval = setInterval(syncTimerState, 500);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        syncTimerState();
-      }
-    };
-
-    window.addEventListener("workout_timer_update", syncTimerState);
-    window.addEventListener("storage", syncTimerState);
-    document.addEventListener("visibilitychange", handleVisibility);
-
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("workout_timer_update", syncTimerState);
-      window.removeEventListener("storage", syncTimerState);
-      document.removeEventListener("visibilitychange", handleVisibility);
-    };
-  }, []);
-
-  function startRestTimer(seconds: number) {
-    getAudioContext(); // 確保使用者互動當下立即初始化並解鎖 AudioContext
-    const end = Date.now() + seconds * 1000;
-    setTargetEndTime(end);
-    setTimerSeconds(seconds);
-    setTimerActive(true);
-    setTimerFinished(false);
-    try {
-      localStorage.setItem("workout_timer_end", end.toString());
-      const loc = session?.location ? ` (${session.location})` : "";
-      const title = session ? `${session.target_muscle}${loc}` : "訓練休息";
-      localStorage.setItem(
-        "workout_timer_info",
-        JSON.stringify({
-          sessionId: id,
-          title,
-        })
-      );
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_timer_update"));
-    }
-  }
-
-  function adjustRestSeconds(seconds: number) {
-    const storedEndStr = typeof window !== "undefined" ? localStorage.getItem("workout_timer_end") : null;
-    const currentEnd = storedEndStr ? parseInt(storedEndStr, 10) : (targetEndTime || Date.now());
-    const newEnd = currentEnd + seconds * 1000;
-    const now = Date.now();
-    const remain = Math.ceil((newEnd - now) / 1000);
-
-    if (remain <= 0) {
-      stopRestTimer();
-      return;
-    }
-
-    setTargetEndTime(newEnd);
-    setTimerSeconds(remain);
-    setTimerActive(true);
-    try {
-      localStorage.setItem("workout_timer_end", newEnd.toString());
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_timer_update"));
-    }
-  }
-
-  function stopRestTimer() {
-    setTimerActive(false);
-    setTimerSeconds(null);
-    setTargetEndTime(null);
-    setTimerFinished(false);
-    // setTimerExpanded removed
-    try {
-      localStorage.removeItem("workout_timer_end");
-      localStorage.removeItem("workout_timer_info");
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_timer_update"));
-    }
-  }
-
   function updateActiveSessionStorage(newId?: string, title?: string) {
     try {
       if (newId && title) {
@@ -589,9 +382,11 @@ export default function WorkoutDetailPage({
         setSessionNotFound(false);
         setSession(sess);
         setComputedMonthlyIndex(computeMonthlyIndices(snap.sessions).get(id));
-        setSessionNotes(sess.notes || "");
-        if (sess.notes?.trim()) {
-          setShowSessionNotesCard(true);
+        if (!sessionNotesDirtyRef.current) {
+          setSessionNotes(sess.notes || "");
+          if (sess.notes?.trim()) {
+            setShowSessionNotesCard(true);
+          }
         }
 
         // 記錄正在進行中的訓練 ID，供首頁置頂即時恢復
@@ -604,10 +399,12 @@ export default function WorkoutDetailPage({
           }
         }
 
-        setEditTitle(sess.display_title);
-        setEditDate(sess.date);
-        setEditTargetMuscle(sess.target_muscle);
-        setEditLocation(sess.location || "交大健身房");
+        if (!showEditSessionModalRef.current) {
+          setEditTitle(sess.display_title);
+          setEditDate(sess.date);
+          setEditTargetMuscle(sess.target_muscle);
+          setEditLocation(sess.location || "交大健身房");
+        }
 
         // 讀取所有動作，並排除舊版冗餘動作 ID
         const allEx = snap.exercises.filter(
@@ -695,16 +492,26 @@ export default function WorkoutDetailPage({
     }
     document.addEventListener("visibilitychange", handleVisibility);
 
+    const handleDataChanged = () => {
+      if (!isCancelled) {
+        void load(false);
+      }
+    };
+    window.addEventListener("workout:data_changed", handleDataChanged);
+
     return () => {
       isCancelled = true;
       document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("workout:data_changed", handleDataChanged);
     };
   }, [id, router]);
 
   // 儲存整場訓練備註 (直接寫入雲端)
   async function handleSaveSessionNotes(newNotes: string) {
     setSessionNotes(newNotes);
+    sessionNotesDirtyRef.current = false;
     if (!session) return;
+    if (newNotes === (session.notes || "")) return;
     const updated: WorkoutSession = {
       ...session,
       notes: newNotes,
@@ -829,10 +636,30 @@ export default function WorkoutDetailPage({
     }
   }
 
+  async function ensureExercisePRLoaded(exId: string, customExercisesList?: Exercise[]) {
+    if (!exId || prMap[exId]) return;
+    try {
+      const snap = await fetchCloudSnapshot();
+      const exList = customExercisesList || (exercises.length > 0 ? exercises : snap.exercises);
+      const prTarget = computeExercisePR(
+        snap.sets,
+        snap.sessions,
+        exList,
+        exId,
+        id,
+        session?.location
+      );
+      if (prTarget) {
+        setPrMap((prev) => ({ ...prev, [exId]: prTarget }));
+      }
+    } catch {}
+  }
+
   // 切換動作時智慧預填 (若為全新動作或跨部位動作，自動即時從歷史紀錄抓取上次重量與次數預填)
   async function handleSelectExercise(exId: string) {
     setSelectedExId(exId);
     setInputSubFields([]);
+    void ensureExercisePRLoaded(exId);
     const existingSets = sets.filter((s) => s.exercise_id === exId);
     if (existingSets.length > 0) {
       const last = existingSets[existingSets.length - 1];
@@ -898,9 +725,19 @@ export default function WorkoutDetailPage({
   }
 
   // 開啟替換動作 Modal (現場器材有人用時一鍵替換)
-  function handleOpenSwapModal(ex?: Exercise) {
-    if (!ex) return;
-    setSwapSourceExercise(ex);
+  function handleOpenSwapModal(ex?: Exercise, fallbackExId?: string) {
+    const resolvedId = ex?.id || fallbackExId;
+    if (!resolvedId) return;
+    const targetEx: Exercise = ex || {
+      id: resolvedId,
+      name: getExerciseDisplayName(resolvedId),
+      muscle_group: (session?.target_muscle as MuscleGroup) || "胸",
+      weight_type: "machine_stack",
+      created_at: "",
+      updated_at: "",
+      sync_status: "synced",
+    };
+    setSwapSourceExercise(targetEx);
     setSwapSearchQuery("");
     setSwapMuscleFilter("default");
     setShowSwapModal(true);
@@ -952,6 +789,7 @@ export default function WorkoutDetailPage({
         reps: newReps,
         raw_text: raw,
         sub_fields: undefined, // 清除上一動作的特殊加減組欄位
+        rest_pause_detail: undefined,
         is_completed: false, // 換動作後組數重設為未打勾，等待現場重新輸入打勾
         updated_at: new Date().toISOString(),
         sync_status: "synced" as const,
@@ -1022,12 +860,14 @@ export default function WorkoutDetailPage({
 
     try {
       await upsertCloudExercise(newEx);
-      setExercises((prev) => [...prev, newEx]);
+      const nextExercises = [...exercises, newEx];
+      setExercises(nextExercises);
       setSelectedExId(newEx.id);
       setInputWeight("");
       setInputReps("");
       setShowNewExerciseModal(false);
       setNewExName("");
+      void ensureExercisePRLoaded(newEx.id, nextExercises);
     } catch (err: any) {
       alert(`雲端建立動作失敗：${err?.message || err}`);
     }
@@ -1162,11 +1002,18 @@ export default function WorkoutDetailPage({
     if (repsNum <= 0) return;
 
     isSavingSetRef.current = true;
+    const prevSets = sets;
+    const prevInputSubFields = inputSubFields;
+    const prevInputNotes = inputNotes;
+    let didSetRestPrompt = false;
+    let createdSetId = "";
+
     try {
       const weightNum = parseFloat(inputWeight) || 0;
-      const exSets = sets.filter((s) => s.exercise_id === selectedExId);
+      const exSets = prevSets.filter((s) => s.exercise_id === selectedExId);
 
-      let targetOrder = sets.length + 1;
+      const maxOrder = prevSets.reduce((max, s) => Math.max(max, s.set_order), 0);
+      let targetOrder = maxOrder + 1;
       if (inputType === "warmup") {
         const lastWarmup = exSets.filter((s) => isWarmupOrActivation(s)).pop();
         if (lastWarmup) {
@@ -1180,7 +1027,7 @@ export default function WorkoutDetailPage({
         }
       }
 
-      const setsToShift = sets.filter((s) => s.set_order >= targetOrder);
+      const setsToShift = prevSets.filter((s) => s.set_order >= targetOrder);
       const shiftedUpdated: SetItem[] = setsToShift.map((s) => ({
         ...s,
         set_order: s.set_order + 1,
@@ -1199,7 +1046,7 @@ export default function WorkoutDetailPage({
       );
 
       const newSet: SetItem = {
-        id: `set-${Date.now()}-${targetOrder}`,
+        id: generateSetId(targetOrder),
         session_id: id,
         exercise_id: selectedExId,
         set_order: targetOrder,
@@ -1215,15 +1062,21 @@ export default function WorkoutDetailPage({
         updated_at: new Date().toISOString(),
         sync_status: "synced",
       };
+      createdSetId = newSet.id;
 
-      await upsertCloudSets([...shiftedUpdated, newSet]);
-      setSets((prev) =>
-        [...prev.map((s) => (s.set_order >= targetOrder ? { ...s, set_order: s.set_order + 1 } : s)), newSet].sort(
+      // 樂觀 UI 更新 (0ms 延遲：立即更新組數、PR 慶祝與休息提示氣泡)
+      setSets(
+        [...prevSets.map((s) => (s.set_order >= targetOrder ? { ...s, set_order: s.set_order + 1 } : s)), newSet].sort(
           (a, b) => a.set_order - b.set_order
         )
       );
 
-      // 若新增之組數打破個人紀錄 (PR)，觸發高光慶祝與卡片發光
+      if (session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
+        setRestPromptSetId(newSet.id);
+        didSetRestPrompt = true;
+      }
+
       const prDetails = getSetPRDetails(newSet);
       if (prDetails.isPR) {
         const exObj = exercises.find((e) => e.id === newSet.exercise_id);
@@ -1237,10 +1090,17 @@ export default function WorkoutDetailPage({
         );
       }
 
-      // 重設子欄位
       setInputSubFields([]);
       setInputNotes("");
+
+      await upsertCloudSets([...shiftedUpdated, newSet]);
     } catch (err: any) {
+      setSets(prevSets);
+      setInputSubFields(prevInputSubFields);
+      setInputNotes(prevInputNotes);
+      if (didSetRestPrompt) {
+        setRestPromptSetId((cur) => (cur === createdSetId ? null : cur));
+      }
       alert(`雲端儲存組數失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
@@ -1257,10 +1117,15 @@ export default function WorkoutDetailPage({
     if (exSets.length === 0) return;
 
     isSavingSetRef.current = true;
+    const prevSets = sets;
+    let didSetRestPrompt = false;
+    let createdSetId = "";
+
     try {
       const last = exSets[exSets.length - 1];
 
-      const newOrder = sets.length + 1;
+      const maxOrder = prevSets.reduce((max, s) => Math.max(max, s.set_order), 0);
+      const newOrder = maxOrder + 1;
       const formalIndex = isWarmupOrActivation(last) ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
       const raw = formatSetRawText(
         formalIndex,
@@ -1272,7 +1137,7 @@ export default function WorkoutDetailPage({
       );
 
       const newSet: SetItem = {
-        id: `set-${Date.now()}-${newOrder}`,
+        id: generateSetId(newOrder),
         session_id: id,
         exercise_id: selectedExId,
         set_order: newOrder,
@@ -1288,11 +1153,17 @@ export default function WorkoutDetailPage({
         updated_at: new Date().toISOString(),
         sync_status: "synced",
       };
+      createdSetId = newSet.id;
 
-      await upsertCloudSets([newSet]);
-      setSets((prev) => [...prev, newSet]);
+      // 樂觀 UI 更新 (0ms 延遲)
+      setSets([...prevSets, newSet]);
 
-      // 若重複之組數打破個人紀錄 (PR)，觸發高光慶祝與卡片發光
+      if (session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
+        setRestPromptSetId(newSet.id);
+        didSetRestPrompt = true;
+      }
+
       const prDetails = getSetPRDetails(newSet);
       if (prDetails.isPR) {
         const exObj = exercises.find((e) => e.id === newSet.exercise_id);
@@ -1305,7 +1176,13 @@ export default function WorkoutDetailPage({
           newSet.id
         );
       }
+
+      await upsertCloudSets([newSet]);
     } catch (err: any) {
+      setSets(prevSets);
+      if (didSetRestPrompt) {
+        setRestPromptSetId((cur) => (cur === createdSetId ? null : cur));
+      }
       alert(`雲端儲存組數失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
@@ -1329,10 +1206,15 @@ export default function WorkoutDetailPage({
     if (isTogglingSetRef.current[setId]) return;
     isTogglingSetRef.current[setId] = true;
 
-    try {
-      const target = sets.find((s) => s.id === setId);
-      if (!target) return;
+    const target = sets.find((s) => s.id === setId);
+    if (!target) {
+      delete isTogglingSetRef.current[setId];
+      return;
+    }
 
+    let didSetRestPrompt = false;
+
+    try {
       const currentStatus = isSetCompleted(target, session?.date);
       const newStatus = !currentStatus;
 
@@ -1346,10 +1228,9 @@ export default function WorkoutDetailPage({
         sync_status: "synced",
       };
 
+      // 樂觀 UI 更新 (0ms 延遲：先更新狀態、休息提示與 PR 慶祝，再背景寫入雲端)
       setSets((prev) => prev.map((s) => (s.id === setId ? updated : s)));
-      await upsertCloudSets([updated]);
 
-      // 若剛標記為已完成，檢查是否打破個人紀錄 (PR) 並彈出高光慶祝與卡片光暈微動畫
       if (newStatus) {
         const prDetails = getSetPRDetails(target);
         if (prDetails.isPR) {
@@ -1365,14 +1246,20 @@ export default function WorkoutDetailPage({
         }
       }
 
-      // 若剛標記為已完成，且非游泳訓練，立即顯示休息提示氣泡並持續保留，直到使用者點擊開始休息或手動關閉
-      if (newStatus && session?.target_muscle !== "游泳") {
+      if (newStatus && session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
         if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
         setRestPromptSetId(setId);
-      } else {
-        if (restPromptSetId === setId) setRestPromptSetId(null);
+        didSetRestPrompt = true;
+      } else if (!newStatus && restPromptSetId === setId) {
+        setRestPromptSetId(null);
       }
+
+      await upsertCloudSets([updated]);
     } catch (err: any) {
+      setSets((prev) => prev.map((s) => (s.id === setId ? target : s)));
+      if (didSetRestPrompt) {
+        setRestPromptSetId((cur) => (cur === setId ? null : cur));
+      }
       alert(`雲端更新組數失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
@@ -1387,8 +1274,12 @@ export default function WorkoutDetailPage({
     if (!last) return;
 
     isSavingSetRef.current = true;
+    const prevSets = sets;
+    let didSetRestPrompt = false;
+    let createdSetId = "";
+
     try {
-      const exSets = sets.filter((s) => s.exercise_id === last.exercise_id);
+      const exSets = prevSets.filter((s) => s.exercise_id === last.exercise_id);
       const formalIndex = isWarmupOrActivation(last) ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
       const raw = formatSetRawText(
         formalIndex,
@@ -1400,7 +1291,7 @@ export default function WorkoutDetailPage({
       );
 
       const newSet: SetItem = {
-        id: `set-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: generateRandomSetId(),
         session_id: id,
         exercise_id: last.exercise_id,
         set_order: last.set_order + 1,
@@ -1413,12 +1304,13 @@ export default function WorkoutDetailPage({
         is_completed: false,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-        sync_status: "pending",
+        sync_status: "synced",
       };
+      createdSetId = newSet.id;
 
       // 插入在該動作最後一組之後，並重新計算全體 set_order
-      const lastIdx = sets.findIndex((s) => s.id === last.id);
-      const newSetsList = [...sets];
+      const lastIdx = prevSets.findIndex((s) => s.id === last.id);
+      const newSetsList = [...prevSets];
       if (lastIdx !== -1) {
         newSetsList.splice(lastIdx + 1, 0, newSet);
       } else {
@@ -1431,10 +1323,19 @@ export default function WorkoutDetailPage({
         sync_status: "synced" as const,
       }));
 
-      await upsertCloudSets(reordered);
-
       setSets(reordered);
+      if (session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
+        setRestPromptSetId(newSet.id);
+        didSetRestPrompt = true;
+      }
+
+      await upsertCloudSets(reordered);
     } catch (err: any) {
+      setSets(prevSets);
+      if (didSetRestPrompt) {
+        setRestPromptSetId((cur) => (cur === createdSetId ? null : cur));
+      }
       alert(`雲端加組失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
@@ -1448,7 +1349,9 @@ export default function WorkoutDetailPage({
     const targetIdx = direction === "up" ? exIdx - 1 : exIdx + 1;
     if (targetIdx < 0 || targetIdx >= setsByExercise.length) return;
 
-    const currentOrderIds = setsByExercise.map((item) => item.exercise?.id).filter(Boolean) as string[];
+    const currentOrderIds = setsByExercise
+      .map((item) => item.exercise?.id || item.sets[0]?.exercise_id)
+      .filter(Boolean) as string[];
     const [movedId] = currentOrderIds.splice(exIdx, 1);
     currentOrderIds.splice(targetIdx, 0, movedId);
 
@@ -1860,9 +1763,10 @@ export default function WorkoutDetailPage({
         await upsertCloudExercise(swimEx);
         setExercises((prev) => [...prev, swimEx!]);
       }
-      const newOrder = sets.length + 1;
+      const maxOrder = sets.reduce((max, s) => Math.max(max, s.set_order), 0);
+      const newOrder = maxOrder + 1;
       const newSet: SetItem = {
-        id: `set-${Date.now()}-${newOrder}`,
+        id: generateSetId(newOrder),
         session_id: id,
         exercise_id: swimEx ? swimEx.id : "ex-swim",
         set_order: newOrder,
@@ -1886,10 +1790,27 @@ export default function WorkoutDetailPage({
   // 刪除組數
   async function handleDeleteSet(setId: string) {
     if (!confirm("確定刪除此組？")) return;
+    const prevSets = sets;
+    const remaining = prevSets.filter((s) => s.id !== setId);
+    const now = new Date().toISOString();
+    const reordered: SetItem[] = remaining.map((s, idx) => ({
+      ...s,
+      set_order: idx + 1,
+      updated_at: s.set_order !== idx + 1 ? now : s.updated_at,
+      sync_status: "synced" as const,
+    }));
+    const changedSets = reordered.filter((s, idx) => remaining[idx].set_order !== idx + 1);
+
+    setSets(reordered);
+    if (restPromptSetId === setId) setRestPromptSetId(null);
+
     try {
       await deleteCloudSets([setId]);
-      setSets((prev) => prev.filter((s) => s.id !== setId));
+      if (changedSets.length > 0) {
+        await upsertCloudSets(changedSets);
+      }
     } catch (err: any) {
+      setSets(prevSets);
       alert(`雲端刪除組數失敗：${err?.message || err}`);
     }
   }
@@ -1941,8 +1862,22 @@ export default function WorkoutDetailPage({
     const w = parseFloat(editSetWeight) || 0;
     const r = parseInt(editSetReps, 10) || 0;
 
-    const exSets = sets.filter((s) => s.exercise_id === editingSet.exercise_id);
-    const formalIndex = editSetType === "warmup" ? 0 : exSets.filter((s) => s.id !== editingSet.id && !isWarmupOrActivation(s)).length + 1;
+    const exSets = sets
+      .filter((s) => s.exercise_id === editingSet.exercise_id)
+      .sort((a, b) => a.set_order - b.set_order);
+    const previewUpdated: SetItem = {
+      ...editingSet,
+      set_type: editSetType,
+      notes: editSetNotes || undefined,
+    };
+    const formalIndex =
+      editSetType === "warmup" || isWarmupOrActivation(previewUpdated)
+        ? 0
+        : exSets.filter((s) =>
+            s.id === editingSet.id
+              ? !isWarmupOrActivation(previewUpdated)
+              : !isWarmupOrActivation(s) && s.set_order <= editingSet.set_order
+          ).length;
 
     const raw = formatSetRawText(
       formalIndex,
@@ -1960,9 +1895,10 @@ export default function WorkoutDetailPage({
       set_type: editSetType,
       raw_text: raw,
       sub_fields: editSetSubFields.length > 0 ? editSetSubFields : undefined,
+      rest_pause_detail: editSetSubFields.length > 0 ? JSON.stringify(editSetSubFields) : undefined,
       notes: editSetNotes || undefined,
       updated_at: new Date().toISOString(),
-      sync_status: "pending",
+      sync_status: "synced",
     };
 
     const isFormal = !isWarmupOrActivation(updated);
@@ -2012,6 +1948,7 @@ export default function WorkoutDetailPage({
             weight_kg: w,
             raw_text: newRaw,
             sub_fields: updatedSubFields,
+            rest_pause_detail: updatedSubFields ? JSON.stringify(updatedSubFields) : nextSet.rest_pause_detail,
             updated_at: new Date().toISOString(),
             sync_status: "synced",
           });
@@ -2291,29 +2228,12 @@ export default function WorkoutDetailPage({
 
           {/* 頂部極簡手動啟動/查看休息計時按鈕 */}
           {session.target_muscle !== "游泳" && (
-            <button
-              type="button"
-              onClick={() => {
-                if (timerActive) {
-                  stopRestTimer();
-                } else {
-                  startRestTimer(150);
-                }
-              }}
-              className={`p-2.5 rounded-xl border flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${
-                timerActive
-                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse font-black"
-                  : "bg-[#12141c] hover:bg-[#181b26] border-[#262b3d] text-gray-300 hover:text-white"
-              }`}
-              title={timerActive ? "點擊結束休息計時" : "手動啟動組間休息計時"}
-            >
-              <Timer className={`w-4 h-4 ${timerActive ? "text-amber-400 animate-spin" : "text-gray-400"}`} style={timerActive ? { animationDuration: "3s" } : undefined} />
-              {timerActive && timerSeconds !== null && timerSeconds > 0 ? (
-                <span className="text-xs font-mono font-black text-amber-300 tabular-nums hidden sm:inline">
-                  {Math.floor(timerSeconds / 60)}:{(timerSeconds % 60).toString().padStart(2, "0")}
-                </span>
-              ) : null}
-            </button>
+            <HeaderRestTimerButton
+              sessionId={id}
+              sessionLocation={session.location}
+              sessionTargetMuscle={session.target_muscle}
+              onStartTimer={() => setRestPromptSetId(null)}
+            />
           )}
 
           <button
@@ -2380,7 +2300,10 @@ export default function WorkoutDetailPage({
             <textarea
               rows={2}
               value={sessionNotes}
-              onChange={(e) => setSessionNotes(e.target.value)}
+              onChange={(e) => {
+                sessionNotesDirtyRef.current = true;
+                setSessionNotes(e.target.value);
+              }}
               onBlur={() => handleSaveSessionNotes(sessionNotes)}
               placeholder="記錄今天的精神狀態、睡眠情況、肌肉痠痛或特別感受 (例：睡眠充足精力充沛，今天上斜臥推感受度極佳)..."
               className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-amber-400/80 placeholder-gray-500 resize-none font-medium leading-relaxed"
@@ -2524,7 +2447,7 @@ export default function WorkoutDetailPage({
                       {/* 替換動作按鈕 (現場器材有人用時直接一鍵更換器材/動作，保留組數) */}
                       <button
                         type="button"
-                        onClick={() => handleOpenSwapModal(exercise)}
+                        onClick={() => handleOpenSwapModal(exercise, exSets[0]?.exercise_id)}
                         className="p-1.5 bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
                         title={`替換動作【${exercise?.name || "此動作"}】(保留已排組數)`}
                       >
@@ -2534,7 +2457,13 @@ export default function WorkoutDetailPage({
                       {/* 刪除整個動作組按鈕 (一鍵移除此動作與所有組數) */}
                       <button
                         type="button"
-                        onClick={() => handleDeleteEntireExercise(exercise?.id, exercise?.name, exSets.length)}
+                        onClick={() =>
+                          handleDeleteEntireExercise(
+                            exercise?.id || exSets[0]?.exercise_id,
+                            exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : undefined),
+                            exSets.length
+                          )
+                        }
                         className="p-1.5 bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
                         title={`刪除整個動作【${exercise?.name || "此動作"}】及所有組數`}
                       >
@@ -2964,7 +2893,7 @@ export default function WorkoutDetailPage({
                         fillWeight = lastFormalW;
                       }
                     }
-                    if (fillWeight > 0) setInputWeight(fillWeight.toString());
+                    setInputWeight(fillWeight > 0 ? fillWeight.toString() : "");
                     if (targetGhost.reps > 0) setInputReps(targetGhost.reps.toString());
                     if (targetGhost.set_type) setInputType(targetGhost.set_type);
                   }}
@@ -4102,102 +4031,14 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 做組打勾完成後，極簡單行休息提示氣泡 (僅保留 2:30，持續停留直到點擊開始休息或關閉) */}
-      {restPromptSetId && !timerActive && !editingSet && session?.target_muscle !== "游泳" && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-200">
-          <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/40 rounded-full pl-3.5 pr-1.5 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
-            <button
-              type="button"
-              onClick={() => {
-                startRestTimer(150);
-                setRestPromptSetId(null);
-              }}
-              className="flex items-center gap-1.5 text-xs font-black text-amber-300 hover:text-amber-200 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              <Timer className="w-3.5 h-3.5 text-amber-400 stroke-[2.5]" />
-              <span>開始休息 2:30</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRestPromptSetId(null)}
-              className="p-1 text-gray-400 hover:text-white rounded-full hover:bg-white/10 active:scale-95 transition-colors cursor-pointer shrink-0"
-              title="關閉提示"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
-      {(((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished)) && !editingSet && session?.target_muscle !== "游泳" && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
-          {timerFinished ? (
-            /* 1. 休息結束通知 (翡翠綠大字高亮提醒) */
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 sm:gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
-              <div className="flex items-center gap-2">
-                <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
-                <div className="flex flex-col">
-                  <span className="text-xs sm:text-sm font-black text-emerald-300 shrink-0">休息結束！</span>
-                  <span className="text-[10px] sm:text-[11px] text-gray-300 shrink-0">出擊下一組保持節奏 💪</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={stopRestTimer}
-                className="px-2.5 sm:px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 shadow-lg"
-              >
-                開始下一組
-              </button>
-            </div>
-          ) : (
-            /* 2. 【大字放遠看 HUD Bar】：字體 text-2xl sm:text-4xl 等寬金色發光，適配所有手機寬度不裁切 */
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 sm:gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
-              {/* 巨型金色等寬倒數時鐘 */}
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <Timer className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-                <span className="font-mono font-black text-2xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
-                  {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
-                </span>
-              </div>
-
-              <div className="w-px h-6 bg-white/20 shrink-0" />
-
-              {/* 快捷秒數加減大點擊區 */}
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => adjustRestSeconds(-30)}
-                  className="px-2 py-1.5 rounded-lg text-xs font-black text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="減少 30 秒"
-                >
-                  -30
-                </button>
-                <button
-                  type="button"
-                  onClick={() => adjustRestSeconds(30)}
-                  className="px-2 py-1.5 rounded-lg text-xs font-black text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="增加 30 秒"
-                >
-                  +30
-                </button>
-              </div>
-
-              <div className="w-px h-6 bg-white/20 shrink-0" />
-
-              {/* 結束休息按鈕 */}
-              <button
-                type="button"
-                onClick={stopRestTimer}
-                className="p-1 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                title="結束休息"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+      <RestTimerHud
+        sessionId={id}
+        sessionLocation={session?.location}
+        sessionTargetMuscle={session?.target_muscle}
+        hidden={Boolean(editingSet) || session?.target_muscle === "游泳"}
+        restPromptSetId={restPromptSetId}
+        onDismissRestPrompt={() => setRestPromptSetId(null)}
+      />
 
       {/* ✏️ 修改訓練標題與場次資訊 Modal */}
       {showEditSessionModal && (
@@ -4241,13 +4082,11 @@ export default function WorkoutDetailPage({
                 </div>
                 <div>
                   <label className="text-gray-300 font-bold block mb-1">當月場次 (第幾次)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={editMonthlyIndex}
-                    onChange={(e) => setEditMonthlyIndex(parseInt(e.target.value, 10) || 1)}
-                    className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2 outline-none focus:border-amber-400 font-bold text-center"
-                  />
+                  <div className="w-full bg-[#181b26]/60 border border-[#262b3d] text-gray-300 text-xs rounded-xl p-2 font-bold text-center select-none">
+                    {editTargetMuscle === "游泳"
+                      ? "游泳場次 (不計入重訓)"
+                      : `依日期自動排序：第 ${computedMonthlyIndex ?? editMonthlyIndex} 次`}
+                  </div>
                 </div>
               </div>
 

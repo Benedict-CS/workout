@@ -536,7 +536,7 @@ export interface InBodyTriPoint {
   date: string;
   fullDate: string;
   smm: number;
-  water: number;
+  water?: number;
   pbf: number;
   weight: number;
   extra?: string;
@@ -553,10 +553,8 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
         (d) =>
           d &&
           typeof d.smm === "number" &&
-          typeof d.water === "number" &&
           typeof d.pbf === "number" &&
           isFinite(d.smm) &&
-          isFinite(d.water) &&
           isFinite(d.pbf)
       )
     : [];
@@ -569,12 +567,15 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
     );
   }
 
-  const waterVals = validData.map((d) => d.water);
+  const hasValidWater = (val?: number): val is number =>
+    typeof val === "number" && isFinite(val) && val > 0;
+
+  const waterVals = validData.map((d) => d.water).filter(hasValidWater);
   const smmVals = validData.map((d) => d.smm);
   const pbfVals = validData.map((d) => d.pbf);
 
-  const minWater = Math.floor(Math.min(...waterVals) * 10) / 10 - 0.2;
-  const maxWater = Math.ceil(Math.max(...waterVals) * 10) / 10 + 0.2;
+  const minWater = waterVals.length > 0 ? Math.floor(Math.min(...waterVals) * 10) / 10 - 0.2 : 0;
+  const maxWater = waterVals.length > 0 ? Math.ceil(Math.max(...waterVals) * 10) / 10 + 0.2 : 1;
 
   const minSmm = Math.floor(Math.min(...smmVals) * 10) / 10 - 0.2;
   const maxSmm = Math.ceil(Math.max(...smmVals) * 10) / 10 + 0.2;
@@ -606,7 +607,10 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
     return isFinite(y) ? Math.round(y * 10) / 10 : padTop + plotH / 2;
   };
 
-  const waterPoints = validData.map((d, i) => `${getX(i)},${getNormY(d.water, minWater, maxWater)}`).join(" ");
+  const waterPoints = validData
+    .map((d, i) => (hasValidWater(d.water) ? `${getX(i)},${getNormY(d.water, minWater, maxWater)}` : null))
+    .filter((pt): pt is string => pt !== null)
+    .join(" ");
   const smmPoints = validData.map((d, i) => `${getX(i)},${getNormY(d.smm, minSmm, maxSmm)}`).join(" ");
   const pbfPoints = validData.map((d, i) => `${getX(i)},${getNormY(d.pbf, minPbf, maxPbf)}`).join(" ");
 
@@ -616,7 +620,17 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
   const activeItem = validData[curIndex];
   const prevItem = curIndex > 0 ? validData[curIndex - 1] : null;
 
-  const dWater = prevItem && activeItem ? Math.round((activeItem.water - prevItem.water) * 10) / 10 : null;
+  const prevValidWaterItem = (() => {
+    for (let j = curIndex - 1; j >= 0; j--) {
+      if (hasValidWater(validData[j].water)) return validData[j];
+    }
+    return null;
+  })();
+
+  const dWater =
+    prevValidWaterItem && activeItem && hasValidWater(activeItem.water) && hasValidWater(prevValidWaterItem.water)
+      ? Math.round((activeItem.water - prevValidWaterItem.water) * 10) / 10
+      : null;
   const dSmm = prevItem && activeItem ? Math.round((activeItem.smm - prevItem.smm) * 10) / 10 : null;
   const dPbf = prevItem && activeItem ? Math.round((activeItem.pbf - prevItem.pbf) * 10) / 10 : null;
   const dWeight = prevItem && activeItem ? Math.round((activeItem.weight - prevItem.weight) * 10) / 10 : null;
@@ -765,7 +779,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
           )}
 
           {/* 折線 2: 總水重 (天藍色) */}
-          {showWater && (
+          {showWater && waterPoints && (
             <polyline
               fill="none"
               stroke="#38bdf8"
@@ -791,7 +805,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
           {/* 互動觸控區域與節點圓點 */}
           {validData.map((d, i) => (
             <g key={i}>
-              {showWater && (
+              {showWater && hasValidWater(d.water) && (
                 <circle
                   cx={getX(i)}
                   cy={getNormY(d.water, minWater, maxWater)}
@@ -858,7 +872,9 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5 text-center">
             <div className="bg-[#12141c] p-1.5 rounded-lg border border-sky-500/30">
               <span className="text-[10px] text-sky-400 block font-bold">💧 總水重</span>
-              <strong className="text-sky-300 text-sm font-black">{activeItem.water} L</strong>
+              <strong className="text-sky-300 text-sm font-black">
+                {hasValidWater(activeItem.water) ? `${activeItem.water} L` : "—"}
+              </strong>
               {dWater !== null && (
                 <span className={`text-[10px] block font-mono font-bold ${dWater > 0 ? "text-sky-400" : dWater < 0 ? "text-amber-400" : "text-gray-400"}`}>
                   {dWater > 0 ? `+${dWater}` : dWater} L

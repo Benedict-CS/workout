@@ -97,21 +97,29 @@ function NewWorkoutForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingActiveSession, setExistingActiveSession] = useState<WorkoutSession | null>(null);
 
-  // 檢查是否有正在進行中的未完成訓練 (直接從雲端讀取)
+  // 檢查是否有正在進行中的未完成訓練 (直接從雲端讀取，並監聽背景跨裝置異動)
   useEffect(() => {
-    fetchCloudSnapshot()
-      .then((snap) => {
-        const list = snap.sessions.filter((s) => !s.deleted_at && s.status === "in_progress");
-        if (list.length > 0) {
-          setExistingActiveSession(list[list.length - 1]);
-        } else {
-          setExistingActiveSession(null);
-        }
-        const map: Record<string, Exercise> = {};
-        for (const ex of snap.exercises) map[ex.id] = ex;
-        setExercisesMap(map);
-      })
-      .catch(() => {});
+    function loadSnapshot() {
+      fetchCloudSnapshot()
+        .then((snap) => {
+          const list = snap.sessions.filter((s) => !s.deleted_at && s.status === "in_progress");
+          if (list.length > 0) {
+            setExistingActiveSession(list[list.length - 1]);
+          } else {
+            setExistingActiveSession(null);
+          }
+          const map: Record<string, Exercise> = {};
+          for (const ex of snap.exercises) map[ex.id] = ex;
+          setExercisesMap(map);
+        })
+        .catch(() => {});
+    }
+
+    loadSnapshot();
+    window.addEventListener("workout:data_changed", loadSnapshot);
+    return () => {
+      window.removeEventListener("workout:data_changed", loadSnapshot);
+    };
   }, []);
 
   // 讀取 URL 參數
@@ -137,21 +145,31 @@ function NewWorkoutForm() {
 
   // 當部位或地點切換時，自動尋找該健身房上次同部位菜單 (如交大健身房 vs 三健客)
   useEffect(() => {
-    async function checkPrev() {
+    async function checkPrev(isRefresh = false) {
       if (targetMuscle === "游泳") {
         setPrevTemplate(null);
-        setClonePrevMenu(false);
+        if (!isRefresh) setClonePrevMenu(false);
         return;
       }
       const match = await getPreviousSessionTemplate(targetMuscle, location);
       setPrevTemplate(match);
-      if (match && match.sets.length > 0) {
-        setClonePrevMenu(true);
-      } else {
-        setClonePrevMenu(false);
+      if (!isRefresh) {
+        if (match && match.sets.length > 0) {
+          setClonePrevMenu(true);
+        } else {
+          setClonePrevMenu(false);
+        }
       }
     }
-    checkPrev();
+    checkPrev(false);
+
+    const handleDataChanged = () => {
+      void checkPrev(true);
+    };
+    window.addEventListener("workout:data_changed", handleDataChanged);
+    return () => {
+      window.removeEventListener("workout:data_changed", handleDataChanged);
+    };
   }, [targetMuscle, location]);
 
   // 地點膠囊點擊切換邏輯
@@ -325,7 +343,7 @@ function NewWorkoutForm() {
         allWeightInMonth.forEach((s, idx) => {
           const correctIdx = idx + 1;
           const oldTitle = s.display_title;
-          const newTitle = oldTitle.includes("第")
+          const newTitle = /第\s*\d+\s*次/.test(oldTitle)
             ? oldTitle.replace(/第\s*\d+\s*次/, `第 ${correctIdx} 次`)
             : `${oldTitle} - 第 ${correctIdx} 次`;
 

@@ -329,15 +329,30 @@ export async function POST(req: Request) {
 
       case "upsert_sets": {
         const rows = dedupeById((body.rows || []) as any[]);
-        await ensureExercisesExist(
-          supabase,
-          rows.map((r) => r.exercise_id)
-        );
+        let ensuredExercises = false;
         for (let i = 0; i < rows.length; i += 150) {
+          const chunk = rows.slice(i, i + 150);
           const { error } = await supabase
             .from("workout_sets")
-            .upsert(rows.slice(i, i + 150), { onConflict: "id" });
-          if (error) throw new Error(error.message);
+            .upsert(chunk, { onConflict: "id" });
+          if (error) {
+            const isFkError =
+              error.code === "23503" ||
+              (typeof error.message === "string" && error.message.includes("23503"));
+            if (isFkError && !ensuredExercises) {
+              ensuredExercises = true;
+              await ensureExercisesExist(
+                supabase,
+                rows.map((r) => r.exercise_id)
+              );
+              const { error: retryError } = await supabase
+                .from("workout_sets")
+                .upsert(chunk, { onConflict: "id" });
+              if (retryError) throw new Error(retryError.message);
+            } else {
+              throw new Error(error.message);
+            }
+          }
         }
         return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
       }
