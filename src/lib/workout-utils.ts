@@ -86,9 +86,11 @@ export function cleanSessionTitle(title: string, targetMuscle?: string, monthlyI
 }
 
 /**
- * 確保在所有背部訓練中，坐姿划船機動作嚴格拆分為：
- * 前 3 個正式組為「坐姿划船機 (寬握)」(ex-seated-row-wide)
- * 後續所有組數為「坐姿划船機 (窄握)」(ex-seated-row-close)
+ * 標準化坐姿划船機組數：
+ * - 若組數已經明確標記為「寬握」(ex-seated-row-wide) 或「窄握」(ex-seated-row-close)，
+ *   100% 尊重使用者實際記錄的組數（支援寬握 4 組＋窄握 4 組等任意組數，不再強制切在第 3 組）。
+ * - 僅針對尚未拆分的舊版通用 ID (ex-seated-row / ex-seated-row-machine)，在無任何窄握組數的背部訓練中，
+ *   沿用「前 3 正式組為寬握、其餘為窄握」的相容轉換。
  */
 export function normalizeSessionSets(
   sets: SetItem[],
@@ -106,17 +108,18 @@ export function normalizeSessionSets(
     return r.includes("熱身") || r.includes("激發") || r.includes("試重") || n.includes("熱身");
   };
 
-  const isSeatedRow = (id: string) =>
-    id === "ex-seated-row" ||
-    id === "ex-seated-row-machine" ||
-    id === "ex-seated-row-wide" ||
-    id === "ex-seated-row-close";
+  const isLegacySeatedRow = (id: string) =>
+    id === "ex-seated-row" || id === "ex-seated-row-machine";
 
   const sorted = [...sets].sort((a, b) => a.set_order - b.set_order);
 
-  if (!isBack) {
+  const hasExplicitGrip = sorted.some(
+    (st) => st.exercise_id === "ex-seated-row-wide" || st.exercise_id === "ex-seated-row-close"
+  );
+
+  if (!isBack || hasExplicitGrip) {
     return sorted.map((st) =>
-      st.exercise_id === "ex-seated-row" || st.exercise_id === "ex-seated-row-machine"
+      isLegacySeatedRow(st.exercise_id)
         ? { ...st, exercise_id: "ex-seated-row-wide" }
         : st
     );
@@ -125,7 +128,7 @@ export function normalizeSessionSets(
   let formalRowCount = 0;
   let closeIndex = 0;
   return sorted.map((st) => {
-    if (!isSeatedRow(st.exercise_id)) return st;
+    if (!isLegacySeatedRow(st.exercise_id)) return st;
 
     const isW = isWarmupCheck(st);
     if (!isW) {
