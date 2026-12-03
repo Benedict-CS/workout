@@ -74,14 +74,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           credentials: "include",
           cache: "no-store",
         });
-        if (!res.ok) throw new Error("Auth check failed");
+        if (res.status === 401) {
+          if (!cancelled) {
+            setAuthHint(false);
+            setUser(null);
+            setIsAuthenticated(false);
+          }
+          return;
+        }
+        if (!res.ok) throw new Error(`Auth check failed (HTTP ${res.status})`);
         const data = await res.json();
         if (!cancelled) {
           if (data?.authenticated && data?.user) {
             setAuthHint(true, data.user);
             setUser(data.user);
             setIsAuthenticated(true);
-          } else {
+          } else if (data?.authenticated === false) {
             setAuthHint(false);
             setUser(null);
             setIsAuthenticated(false);
@@ -89,9 +97,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       } catch {
         if (!cancelled) {
-          setAuthHint(false);
-          setUser(null);
-          setIsAuthenticated(false);
+          let hasHint = false;
+          try {
+            hasHint = localStorage.getItem(AUTH_HINT_KEY) === "1";
+          } catch {}
+          if (!hasHint) {
+            setUser(null);
+            setIsAuthenticated(false);
+          }
         }
       } finally {
         if (!cancelled) {

@@ -337,7 +337,13 @@ export function parseWorkoutMarkdown(
     }
 
     // 5. 抓取組數 (Sets)
+    const isSwimSetLine =
+      currentSession?.target_muscle === "游泳" &&
+      line.startsWith("- ") &&
+      (line.includes("游泳") || line.includes("泳"));
+
     const isSetLine =
+      isSwimSetLine ||
       line.startsWith("- set") ||
       line.startsWith("set ") ||
       line.includes("Kg x") ||
@@ -348,6 +354,30 @@ export function parseWorkoutMarkdown(
       line.includes("自身體重");
 
     if (currentSession && isSetLine) {
+      if (isSwimSetLine) {
+        const swimEx = exerciseMap.get("游泳");
+        if (swimEx) {
+          currentSessionSetOrder++;
+          const cleanSwimLine = line.replace(/^-\s*/, "").trim();
+          sets.push({
+            id: `set-${currentSession.id}-${currentSessionSetOrder}`,
+            session_id: currentSession.id,
+            exercise_id: swimEx.id,
+            set_order: currentSessionSetOrder,
+            set_type: "normal",
+            weight_kg: 0,
+            reps: 1,
+            is_completed: true,
+            notes: cleanSwimLine,
+            raw_text: cleanSwimLine,
+            created_at: currentSession.created_at,
+            updated_at: currentSession.updated_at,
+            sync_status: "synced",
+          });
+        }
+        continue;
+      }
+
       // 處理超級組中同一行包含自重引體與槓鈴划船
       if (line.includes("引體") && line.includes("槓鈴划船")) {
         currentSessionSetOrder++;
@@ -433,8 +463,10 @@ export function parseWorkoutMarkdown(
         if (parts.length > 1) restPause = parts.slice(1).join("+").trim();
       }
 
-      const fbMatch = cleanLine.match(/[\(（](.*?)[\)）]/);
-      const feedback = fbMatch ? fbMatch[1] : undefined;
+      const fbMatches = Array.from(cleanLine.matchAll(/[\(（](.*?)[\)）]/g))
+        .map((m) => m[1].trim())
+        .filter((txt) => txt && txt !== "遞減組");
+      const feedback = fbMatches.length > 0 ? fbMatches[0] : undefined;
 
       sets.push({
         id: `set-${currentSession.id}-${currentSessionSetOrder}`,

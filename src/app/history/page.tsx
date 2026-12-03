@@ -226,7 +226,7 @@ export default function HistoryPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.setAttribute("download", `workout_journal_${new Date().toISOString().split("T")[0]}.md`);
+    link.setAttribute("download", `workout_journal_${getLocalDateString()}.md`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

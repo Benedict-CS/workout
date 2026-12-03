@@ -208,12 +208,12 @@ export function normalizeSessionSets(
 }
 
 export function getExerciseDisplayName(exerciseId: string, exercisesMap?: Map<string, Exercise>): string {
+  const ex = exercisesMap?.get(exerciseId);
+  if (ex?.name) return ex.name;
   if (exerciseId === "ex-seated-row-wide") return "坐姿划船機 (寬握)";
   if (exerciseId === "ex-seated-row-close") return "坐姿划船機 (窄握)";
   if (exerciseId === "ex-seated-row" || exerciseId === "ex-seated-row-machine") return "坐姿划船機 (寬握)";
   if (exerciseId === "ex-db-lateral-raise") return "啞鈴側平舉";
-  const ex = exercisesMap?.get(exerciseId);
-  if (ex) return ex.name;
   return "動作";
 }
 

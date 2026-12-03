@@ -61,6 +61,7 @@ export interface CloudSnapshot {
 let cachedSnapshot: CloudSnapshot | null = null;
 let inFlightFetch: Promise<CloudSnapshot> | null = null;
 let inFlightRefresh: Promise<{ snapshot: CloudSnapshot; changed: boolean }> | null = null;
+let inFlightRefreshShouldNotify = false;
 let migrationCheckedInSession = false;
 let diskCacheHydratedInSession = false;
 let lastServerSyncAt: {
@@ -208,7 +209,7 @@ function parseSessionRow(rs: any): WorkoutSession {
     status,
     created_at: rs.created_at,
     updated_at: rs.updated_at,
-    deleted_at: isSwim ? null : rs.deleted_at,
+    deleted_at: rs.deleted_at || null,
     sync_status: "synced",
   };
 }
@@ -296,15 +297,24 @@ function serializeSetRow(s: SetItem) {
 }
 
 function normalizeInbodyRecord(ib: InBodyRecord): InBodyRecord {
-  const [hPart, mPart] = (typeof ib.time === "string" ? ib.time : "12:00").split(":");
-  const h = Number.parseInt(hPart, 10) || 12;
-  const m = Number.parseInt(mPart, 10) || 0;
-  const total = h * 60 + m;
-  const timing = total < 600 ? "morning_fasting" : total < 780 ? "before_lunch" : "after_lunch";
+  let timing: "morning_fasting" | "before_lunch" | "after_lunch";
+  if (
+    ib.timing === "morning_fasting" ||
+    ib.timing === "before_lunch" ||
+    ib.timing === "after_lunch"
+  ) {
+    timing = ib.timing;
+  } else {
+    const [hPart, mPart] = (typeof ib.time === "string" ? ib.time : "12:00").split(":");
+    const h = Number.parseInt(hPart, 10) || 12;
+    const m = Number.parseInt(mPart, 10) || 0;
+    const total = h * 60 + m;
+    timing = total < 600 ? "morning_fasting" : total < 780 ? "before_lunch" : "after_lunch";
+  }
   const label =
-    total < 600
+    timing === "morning_fasting"
       ? "早晨空腹 (未吃早餐)"
-      : total < 780
+      : timing === "before_lunch"
       ? "午餐前 (僅吃早餐)"
       : "午餐後 (已吃午餐)";
   return {
@@ -313,6 +323,31 @@ function normalizeInbodyRecord(ib: InBodyRecord): InBodyRecord {
     condition_label: label,
     sync_status: "synced",
   };
+}
+
+function dedupeBodyWeightsByDate(list: BodyWeightRecord[]): BodyWeightRecord[] {
+  const bwByDate = new Map<string, BodyWeightRecord>();
+  for (const b of list) {
+    const existing = bwByDate.get(b.date);
+    if (!existing) {
+      bwByDate.set(b.date, b);
+    } else {
+      const bUpdated = b.updated_at || "";
+      const exUpdated = existing.updated_at || "";
+      if (bUpdated !== exUpdated) {
+        if (bUpdated > exUpdated) {
+          bwByDate.set(b.date, b);
+        }
+      } else {
+        const curScore = (b.source === "okok" ? 10 : 0) + (b.body_fat_pct ? 5 : 0);
+        const exScore = (existing.source === "okok" ? 10 : 0) + (existing.body_fat_pct ? 5 : 0);
+        if (curScore > exScore) {
+          bwByDate.set(b.date, b);
+        }
+      }
+    }
+  }
+  return Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function computeSnapshotFingerprint(
@@ -692,21 +727,8 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       }
     }
 
-    // Deduplicate bodyWeights by date (prefer okok/body_fat_pct records)
-    const bwByDate = new Map<string, BodyWeightRecord>();
-    for (const b of bodyWeights) {
-      const existing = bwByDate.get(b.date);
-      if (!existing) {
-        bwByDate.set(b.date, b);
-      } else {
-        const curScore = (b.source === "okok" ? 10 : 0) + (b.body_fat_pct ? 5 : 0);
-        const exScore = (existing.source === "okok" ? 10 : 0) + (existing.body_fat_pct ? 5 : 0);
-        if (curScore > exScore || (curScore === exScore && (b.updated_at || "") > (existing.updated_at || ""))) {
-          bwByDate.set(b.date, b);
-        }
-      }
-    }
-    const dedupedBodyWeights = Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    // Deduplicate bodyWeights by date (prefer newer updated_at, breaking ties by okok/body_fat_pct)
+    const dedupedBodyWeights = dedupeBodyWeightsByDate(bodyWeights);
     inbodyRecords.sort((a, b) => a.date.localeCompare(b.date));
 
     const sessions = rawSessions
@@ -804,8 +826,12 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     return { snapshot, changed };
   }
 
-  if (inFlightRefresh) return inFlightRefresh;
+  if (inFlightRefresh) {
+    if (notifyIfChanged) inFlightRefreshShouldNotify = true;
+    return inFlightRefresh;
+  }
 
+  inFlightRefreshShouldNotify = notifyIfChanged;
   inFlightRefresh = (async () => {
     const snap = cachedSnapshot!;
     const prevFp = snap.fingerprint;
@@ -928,20 +954,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     const sessions = Array.from(sessMap.values()).sort(compareSessionsChronological);
     const exercises = Array.from(exMap.values());
     const sets = Array.from(setMap.values()).sort((a, b) => a.set_order - b.set_order);
-    const bwByDate = new Map<string, BodyWeightRecord>();
-    for (const b of bwMap.values()) {
-      const existing = bwByDate.get(b.date);
-      if (!existing) {
-        bwByDate.set(b.date, b);
-      } else {
-        const curScore = (b.source === "okok" ? 10 : 0) + (b.body_fat_pct ? 5 : 0);
-        const exScore = (existing.source === "okok" ? 10 : 0) + (existing.body_fat_pct ? 5 : 0);
-        if (curScore > exScore || (curScore === exScore && (b.updated_at || "") > (existing.updated_at || ""))) {
-          bwByDate.set(b.date, b);
-        }
-      }
-    }
-    const bodyWeights = Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const bodyWeights = dedupeBodyWeightsByDate(Array.from(bwMap.values()));
     const inbodyRecords = Array.from(ibMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
     const fingerprint = computeSnapshotFingerprint(
@@ -966,12 +979,13 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     writeWorkoutDiskCache();
 
     const changed = prevFp !== fingerprint;
-    if (notifyIfChanged && changed) {
+    if (inFlightRefreshShouldNotify && changed) {
       dispatchDataChanged(true);
     }
     return { snapshot: cachedSnapshot, changed };
   })().finally(() => {
     inFlightRefresh = null;
+    inFlightRefreshShouldNotify = false;
   });
 
   return inFlightRefresh;
@@ -1161,10 +1175,10 @@ export async function upsertCloudBodyWeight(record: BodyWeightRecord): Promise<B
   const synced: BodyWeightRecord = JSON.parse(row.default_notes);
   updateCachedSnapshot((snap) => {
     const exists = snap.bodyWeights.some((b) => b.id === synced.id);
-    const bodyWeights = exists
+    const merged = exists
       ? snap.bodyWeights.map((b) => (b.id === synced.id ? synced : b))
       : [...snap.bodyWeights, synced];
-    bodyWeights.sort((a, b) => a.date.localeCompare(b.date));
+    const bodyWeights = dedupeBodyWeightsByDate(merged);
     return { ...snap, bodyWeights };
   });
   return synced;
