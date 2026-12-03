@@ -28,6 +28,30 @@ export function getMuscleBadgeColor(muscle: string): string {
   }
 }
 
+export function compareSessionsChronological(a: WorkoutSession, b: WorkoutSession): number {
+  const cmpDate = (a.date || "").localeCompare(b.date || "");
+  if (cmpDate !== 0) return cmpDate;
+  return (a.created_at || "").localeCompare(b.created_at || "");
+}
+
+export function isWarmupOrActivationSet(st: SetItem): boolean {
+  if (st.set_type === "warmup") return true;
+  const r = st.raw_text || "";
+  const n = st.notes || "";
+  return (
+    r.includes("熱身") ||
+    r.includes("激發") ||
+    r.includes("試重") ||
+    n.includes("熱身") ||
+    n.includes("激發") ||
+    n.includes("試重")
+  );
+}
+
+export function isAssistedExercise(ex?: Pick<Exercise, "weight_type" | "name"> | null): boolean {
+  return ex?.weight_type === "assisted_inverse" || Boolean(ex?.name?.includes("輔助"));
+}
+
 /**
  * 依日期與建立順序動態精準計算當月所有重訓場次的「第 X 次」序號
  * 解決使用者非依序記錄、補登歷史紀錄、刪除場次後序號重複或錯亂的問題
@@ -51,11 +75,7 @@ export function computeMonthlyIndices(sessions: WorkoutSession[]): Map<string, n
     );
 
     // 嚴格依日期正序、建立時間正序排序
-    weightSessions.sort((a, b) => {
-      const cmpDate = a.date.localeCompare(b.date);
-      if (cmpDate !== 0) return cmpDate;
-      return (a.created_at || "").localeCompare(b.created_at || "");
-    });
+    weightSessions.sort(compareSessionsChronological);
 
     weightSessions.forEach((s, idx) => {
       map.set(s.id, idx + 1);
@@ -63,6 +83,50 @@ export function computeMonthlyIndices(sessions: WorkoutSession[]): Map<string, n
   }
 
   return map;
+}
+
+/**
+ * 針對受影響的月份，回傳 monthly_index 或 display_title 需同步更新的場次清單
+ */
+export function collectReconciledMonthSessions(
+  sessions: WorkoutSession[],
+  affectedMonthKeys: string[]
+): WorkoutSession[] {
+  const targetMonths = new Set(affectedMonthKeys.filter(Boolean));
+  if (targetMonths.size === 0) return [];
+
+  const indicesMap = computeMonthlyIndices(sessions);
+  const now = new Date().toISOString();
+  const updates: WorkoutSession[] = [];
+
+  for (const s of sessions) {
+    if (s.deleted_at) continue;
+    const mk = s.month_key || s.date.slice(0, 7);
+    if (!targetMonths.has(mk)) continue;
+    if (s.target_muscle === "游泳" || s.target_muscle.includes("泳") || s.display_title.includes("泳")) {
+      continue;
+    }
+
+    const correctIdx = indicesMap.get(s.id);
+    if (!correctIdx) continue;
+
+    const oldTitle = s.display_title;
+    const newTitle = /第\s*\d+\s*次/.test(oldTitle)
+      ? oldTitle.replace(/第\s*\d+\s*次/, `第 ${correctIdx} 次`)
+      : `${oldTitle} - 第 ${correctIdx} 次`;
+
+    if (s.monthly_index !== correctIdx || oldTitle !== newTitle) {
+      updates.push({
+        ...s,
+        monthly_index: correctIdx,
+        display_title: newTitle,
+        updated_at: now,
+        sync_status: "synced",
+      });
+    }
+  }
+
+  return updates;
 }
 
 export function cleanSessionTitle(title: string, targetMuscle?: string, monthlyIndex?: number): string {
@@ -101,13 +165,6 @@ export function normalizeSessionSets(
     (targetMuscle && targetMuscle.includes("背")) ||
     (displayTitle && displayTitle.includes("背"));
 
-  const isWarmupCheck = (st: SetItem) => {
-    if (st.set_type === "warmup") return true;
-    const r = st.raw_text || "";
-    const n = st.notes || "";
-    return r.includes("熱身") || r.includes("激發") || r.includes("試重") || n.includes("熱身");
-  };
-
   const isLegacySeatedRow = (id: string) =>
     id === "ex-seated-row" || id === "ex-seated-row-machine";
 
@@ -130,7 +187,7 @@ export function normalizeSessionSets(
   return sorted.map((st) => {
     if (!isLegacySeatedRow(st.exercise_id)) return st;
 
-    const isW = isWarmupCheck(st);
+    const isW = isWarmupOrActivationSet(st);
     if (!isW) {
       formalRowCount++;
       if (formalRowCount <= 3) {

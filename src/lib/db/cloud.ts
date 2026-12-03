@@ -1,6 +1,7 @@
 import Dexie from "dexie";
 import bwSeedData from "./bodyweight-data.json";
 import inbodySeedData from "./inbody-data.json";
+import { compareSessionsChronological } from "@/lib/workout-utils";
 import type {
   BigThreeRecord,
   BodyWeightRecord,
@@ -102,6 +103,11 @@ function writeWorkoutDiskCache() {
     );
   } catch {}
 }
+
+export const HIDDEN_LEGACY_EXERCISE_IDS = new Set([
+  "ex-cable-crossover",
+  "ex-cable-fly",
+]);
 
 export const LEGACY_ID_MAP: Record<string, string> = {
   "ex-bench-press": "ex-bench",
@@ -226,13 +232,19 @@ function serializeSessionRow(s: WorkoutSession) {
   };
 }
 
-function parseSetRow(rst: any): SetItem {
+function parseSetRow(rst: any, parentSession?: WorkoutSession): SetItem {
   let subFields = undefined;
   if (typeof rst.rest_pause_detail === "string" && rst.rest_pause_detail.startsWith("[")) {
     try {
       subFields = JSON.parse(rst.rest_pause_detail);
     } catch {}
   }
+  const hasCompletedFeedback = Boolean(rst.feedback?.includes("completed"));
+  const isCompleted = hasCompletedFeedback
+    ? true
+    : parentSession?.status === "in_progress"
+    ? false
+    : undefined;
   return {
     id: rst.id,
     session_id: rst.session_id,
@@ -246,7 +258,7 @@ function parseSetRow(rst: any): SetItem {
     rest_pause_detail: rst.rest_pause_detail,
     forced_reps: rst.forced_reps,
     is_failure: rst.is_failure,
-    is_completed: rst.feedback?.includes("completed") || false,
+    is_completed: isCompleted,
     feedback: rst.feedback,
     notes: rst.notes,
     created_at: rst.created_at,
@@ -430,7 +442,7 @@ async function migrateLocalDexieToCloudOnce(): Promise<boolean> {
     const exercisesToPush: any[] = [];
     for (const ex of localExercises) {
       if (!ex?.id || ex.deleted_at || LEGACY_ID_MAP[ex.id] || ex.id === "ex-seated-row") continue;
-      if (ex.name?.includes("繩索夾胸")) continue;
+      if (HIDDEN_LEGACY_EXERCISE_IDS.has(ex.id)) continue;
       const cloudEx = cloudExerciseMap.get(ex.id);
       const shouldPush =
         !cloudEx ||
@@ -612,11 +624,13 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     await migrateLocalDexieToCloudOnce();
 
     // 2. Fetch all active cloud tables via authenticated server API
-    const { rawSessions, rawExercises, rawSets, rawBigThree } = await cloudGet<{
+    const { rawSessions, rawExercises, rawSets, rawBigThree, hasBwMeta, hasInbodyMeta } = await cloudGet<{
       rawSessions: any[];
       rawExercises: any[];
       rawSets: any[];
       rawBigThree: any[];
+      hasBwMeta?: boolean;
+      hasInbodyMeta?: boolean;
     }>({ mode: "full" });
 
     // Separate exercises vs cloud-stored body_weight & inbody metadata rows
@@ -645,7 +659,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
         continue;
       }
       if (LEGACY_ID_MAP[re.id] || re.id === "ex-seated-row") continue;
-      if (re.name?.includes("繩索夾胸")) continue;
+      if (HIDDEN_LEGACY_EXERCISE_IDS.has(re.id)) continue;
 
       exercises.push({
         id: re.id,
@@ -661,8 +675,8 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       });
     }
 
-    // Seed baseline body_weight / inbody into Supabase once if cloud has none yet
-    if (bodyWeights.length === 0 && (bwSeedData as any[]).length > 0) {
+    // Seed baseline body_weight / inbody into Supabase once if cloud has never seeded any yet
+    if (bodyWeights.length === 0 && !hasBwMeta && (bwSeedData as any[]).length > 0) {
       const seedRows = dedupeById((bwSeedData as any[]).map((b) => serializeBodyWeightMetaRow(b)));
       await cloudPost({ action: "upsert_exercises", rows: seedRows });
       for (const row of seedRows) {
@@ -670,7 +684,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       }
     }
 
-    if (inbodyRecords.length === 0 && (inbodySeedData as any[]).length > 0) {
+    if (inbodyRecords.length === 0 && !hasInbodyMeta && (inbodySeedData as any[]).length > 0) {
       const seedRows = dedupeById((inbodySeedData as any[]).map((ib) => serializeInbodyMetaRow(ib)));
       await cloudPost({ action: "upsert_exercises", rows: seedRows });
       for (const row of seedRows) {
@@ -698,11 +712,12 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     const sessions = rawSessions
       .filter((rs) => rs?.id && !rs.id.startsWith("session-swim-"))
       .map(parseSessionRow)
-      .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+      .sort(compareSessionsChronological);
 
+    const sessionById = new Map(sessions.map((s) => [s.id, s]));
     const sets = rawSets
       .filter((rst) => rst?.id && !rst.id.startsWith("set-179464"))
-      .map(parseSetRow)
+      .map((rst) => parseSetRow(rst, sessionById.get(rst.session_id)))
       .sort((a, b) => a.set_order - b.set_order);
 
     const b3Row =
@@ -853,7 +868,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
             ibMap.set(parsed.id || ibId, normalizeInbodyRecord(parsed));
           } catch {}
         }
-      } else if (!LEGACY_ID_MAP[re.id] && re.id !== "ex-seated-row" && !re.name?.includes("繩索夾胸")) {
+      } else if (!LEGACY_ID_MAP[re.id] && re.id !== "ex-seated-row" && !HIDDEN_LEGACY_EXERCISE_IDS.has(re.id)) {
         if (re.deleted_at) {
           exMap.delete(re.id);
         } else {
@@ -881,7 +896,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       if (rst.deleted_at) {
         setMap.delete(rst.id);
       } else {
-        setMap.set(rst.id, parseSetRow(rst));
+        setMap.set(rst.id, parseSetRow(rst, sessMap.get(rst.session_id)));
       }
       if (rst.updated_at && rst.updated_at > marks.workout_sets) {
         marks.workout_sets = rst.updated_at;
@@ -910,9 +925,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       }
     }
 
-    const sessions = Array.from(sessMap.values()).sort((a, b) =>
-      (a.date || "").localeCompare(b.date || "")
-    );
+    const sessions = Array.from(sessMap.values()).sort(compareSessionsChronological);
     const exercises = Array.from(exMap.values());
     const sets = Array.from(setMap.values()).sort((a, b) => a.set_order - b.set_order);
     const bwByDate = new Map<string, BodyWeightRecord>();

@@ -1,5 +1,11 @@
 import type { WorkoutSession, SetItem, Exercise, BigThreeRecord } from "./types";
-import { cleanSessionTitle, normalizeSessionSets, getExerciseDisplayName } from "./workout-utils";
+import {
+  cleanSessionTitle,
+  computeMonthlyIndices,
+  getExerciseDisplayName,
+  isWarmupOrActivationSet,
+  normalizeSessionSets,
+} from "./workout-utils";
 
 /**
  * 將單次訓練 Session 格式化為使用者的標準 Markdown 結構
@@ -17,7 +23,8 @@ import { cleanSessionTitle, normalizeSessionSets, getExerciseDisplayName } from 
 export function formatSessionToMarkdown(
   session: WorkoutSession,
   sets: SetItem[],
-  exercises: Exercise[]
+  exercises: Exercise[],
+  monthlyIndex?: number
 ): string {
   const exMap = new Map<string, Exercise>();
   for (const ex of exercises) {
@@ -25,7 +32,11 @@ export function formatSessionToMarkdown(
   }
 
   // 整理標題 (含場地與次數)
-  let summaryTitle = cleanSessionTitle(session.display_title, session.target_muscle);
+  let summaryTitle = cleanSessionTitle(
+    session.display_title,
+    session.target_muscle,
+    monthlyIndex ?? session.monthly_index
+  );
   // 如果 display_title 沒帶場地但 session.location 有值，補上場地
   if (session.location && !summaryTitle.includes(session.location)) {
     const parts = summaryTitle.split(" - ");
@@ -69,20 +80,6 @@ export function formatSessionToMarkdown(
     }
   }
 
-  function isWarmupCheck(st: SetItem): boolean {
-    if (st.set_type === "warmup") return true;
-    const r = st.raw_text || "";
-    const n = st.notes || "";
-    return (
-      r.includes("熱身") ||
-      r.includes("激發") ||
-      r.includes("試重") ||
-      n.includes("熱身") ||
-      n.includes("激發") ||
-      n.includes("試重")
-    );
-  }
-
   for (const exId of exerciseIdOrder) {
     const ex = exMap.get(exId) || {
       id: exId,
@@ -96,8 +93,8 @@ export function formatSessionToMarkdown(
     const exSets = sortedInputSets.filter((s) => s.exercise_id === exId);
     // 嚴格排序：熱身/激發組永遠在最前面，正式組依序排在後方！
     const sortedSets = [...exSets].sort((a, b) => {
-      const aW = isWarmupCheck(a);
-      const bW = isWarmupCheck(b);
+      const aW = isWarmupOrActivationSet(a);
+      const bW = isWarmupOrActivationSet(b);
       if (aW && !bW) return -1;
       if (!aW && bW) return 1;
       return a.set_order - b.set_order;
@@ -133,16 +130,9 @@ export function formatSessionToMarkdown(
 
       const raw = s.raw_text || "";
       const notes = s.notes || "";
-      const isWarmupOrActivation =
-        s.set_type === "warmup" ||
-        raw.includes("熱身") ||
-        raw.includes("激發") ||
-        raw.includes("試重") ||
-        notes.includes("熱身") ||
-        notes.includes("激發") ||
-        notes.includes("試重");
+      const isWarmup = isWarmupOrActivationSet(s);
 
-      if (isWarmupOrActivation) {
+      if (isWarmup) {
         setLabel = "";
         if (!raw.includes("熱身") && !raw.includes("激發") && !raw.includes("試重") && !notes.includes("熱身")) {
           note = " 熱身";
@@ -217,14 +207,19 @@ export function formatSessionToMarkdown(
 export function formatSessionToPlainText(
   session: WorkoutSession,
   sets: SetItem[],
-  exercises: Exercise[]
+  exercises: Exercise[],
+  monthlyIndex?: number
 ): string {
   const exMap = new Map<string, Exercise>();
   for (const ex of exercises) {
     exMap.set(ex.id, ex);
   }
 
-  const title = cleanSessionTitle(session.display_title, session.target_muscle);
+  const title = cleanSessionTitle(
+    session.display_title,
+    session.target_muscle,
+    monthlyIndex ?? session.monthly_index
+  );
   const lines: string[] = [];
   lines.push(`💪 ${title}`);
   if (session.location) lines.push(`📍 地點：${session.location}`);
@@ -296,6 +291,7 @@ export function exportAllSessionsToMarkdown(
   lines.push("");
 
   // 按月份群組排序 (最新月或遞增)
+  const monthlyIndicesMap = computeMonthlyIndices(sessions);
   const monthMap = new Map<string, WorkoutSession[]>();
   // 按照日期正序排列（與歷史筆記月份流向一致）
   const sortedSessions = [...sessions].sort((a, b) => a.date.localeCompare(b.date));
@@ -345,7 +341,12 @@ export function exportAllSessionsToMarkdown(
         .filter((setItem) => setItem.session_id === s.id && !setItem.deleted_at)
         .sort((a, b) => a.set_order - b.set_order);
 
-      const snippet = formatSessionToMarkdown(s, sessSets, exercises);
+      const snippet = formatSessionToMarkdown(
+        s,
+        sessSets,
+        exercises,
+        monthlyIndicesMap.get(s.id) ?? s.monthly_index
+      );
       lines.push(snippet);
     }
 

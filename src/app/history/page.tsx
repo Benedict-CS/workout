@@ -39,6 +39,8 @@ import {
   getMuscleBadgeColor,
   cleanSessionTitle,
   computeMonthlyIndices,
+  compareSessionsChronological,
+  isWarmupOrActivationSet,
   normalizeSessionSets,
   getExerciseDisplayName,
   getLocalDateString,
@@ -96,7 +98,7 @@ export default function HistoryPage() {
 
       const allSessions = [...snap.sessions]
         .filter((s) => !s.deleted_at)
-        .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+        .sort(compareSessionsChronological)
         .reverse();
       setSessions(allSessions);
 
@@ -723,22 +725,15 @@ export default function HistoryPage() {
                 {selectedDaySessions.map((s) => {
                   const sessSets = sets.filter((st) => st.session_id === s.id && !st.deleted_at);
 
-                  // 熱身不計入組數，只統計正式組
-                  const isWarmup = (st: SetItem) => {
-                    if (st.set_type === "warmup") return true;
-                    const r = st.raw_text || "";
-                    const n = st.notes || "";
-                    return r.includes("熱身") || r.includes("激發") || r.includes("試重") || n.includes("熱身");
-                  };
                   const normalizedSessSets = normalizeSessionSets(sessSets, s.target_muscle, s.display_title);
-                  const formalSets = normalizedSessSets.filter((st) => !isWarmup(st));
+                  const formalSets = normalizedSessSets.filter((st) => !isWarmupOrActivationSet(st));
 
                   // 提取這場訓練所做的所有動作與最高重量 (僅統計正式組)
                   const seenEx = new Map<string, { maxWeight: number; setCount: number }>();
                   for (const st of normalizedSessSets) {
                     const name = getExerciseDisplayName(st.exercise_id, exMap);
                     const cur = seenEx.get(name) || { maxWeight: 0, setCount: 0 };
-                    if (!isWarmup(st)) {
+                    if (!isWarmupOrActivationSet(st)) {
                       cur.setCount++;
                     }
                     if (st.weight_kg > cur.maxWeight) cur.maxWeight = st.weight_kg;
@@ -968,12 +963,7 @@ export default function HistoryPage() {
                             <span>•</span>
                             <span>
                               {(() => {
-                                const fSets = sessSets.filter((st) => {
-                                  if (st.set_type === "warmup") return false;
-                                  const r = st.raw_text || "";
-                                  const n = st.notes || "";
-                                  return !(r.includes("熱身") || r.includes("激發") || r.includes("試重") || n.includes("熱身"));
-                                });
+                                const fSets = sessSets.filter((st) => !isWarmupOrActivationSet(st));
                                 const wCount = sessSets.length - fSets.length;
                                 return (
                                   <>

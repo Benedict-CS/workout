@@ -28,39 +28,12 @@ import {
   fetchCloudSnapshot,
   upsertCloudExercise,
   deleteCloudExercise,
+  LEGACY_ID_MAP,
+  HIDDEN_LEGACY_EXERCISE_IDS,
 } from "@/lib/db/cloud";
 import { calculate1RM, calculateBarbellPlates, generateWarmupPlan } from "@/lib/calc";
+import { isAssistedExercise, isWarmupOrActivationSet } from "@/lib/workout-utils";
 import type { Exercise, MuscleGroup, WeightType, WorkoutSession, SetItem } from "@/lib/types";
-
-// 舊版重複動作 ID 映射至 Canonical 標準 ID
-const LEGACY_ID_MAP: Record<string, string> = {
-  "ex-bench-press": "ex-bench",
-  "ex-flat-dumbbell": "ex-db-bench",
-  "ex-db-flat-press": "ex-db-bench",
-  "ex-flat-dumbbell-press": "ex-db-bench",
-  "ex-incline-dumbbell": "ex-db-incline-bench",
-  "ex-incline-db-press": "ex-db-incline-bench",
-  "ex-incline-barbell-press": "ex-incline-bench",
-  "ex-db-row": "ex-db-single-row",
-  "ex-one-arm-dumbbell-row": "ex-db-single-row",
-  "ex-pec-deck": "ex-pec-fly",
-  "ex-machine-incline-press": "ex-incline-machine-bench",
-  "ex-chest-press": "ex-chest-press-seated",
-  "ex-seated-row-machine": "ex-seated-row-wide",
-  "ex-seated-row": "ex-seated-row-wide",
-  "ex-tricep-press-chest": "ex-dip-pushdown-machine",
-  "ex-hex-deadlift": "ex-trap-bar-deadlift",
-  "ex-lat-row-machine": "ex-high-row",
-  "ex-seated-back-row-machine": "ex-seated-cable-row",
-  "ex-lying-leg-curl": "ex-leg-curl",
-  "ex-bulgarian-split-squat": "ex-bulgarian-squat",
-  "ex-dumbbell-shoulder-press": "ex-db-shoulder-press",
-  "ex-face-pull": "ex-cable-face-pull",
-  "ex-reverse-pec-deck": "ex-reverse-pec-fly",
-  "ex-rope-tricep-pushdown": "ex-rope-tricep",
-  "ex-dumbbell-hammer-curl": "ex-db-hammer-curl",
-  "ex-incline-dumbbell-curl": "ex-incline-db-curl",
-};
 
 interface ExerciseStat {
   exercise: Exercise;
@@ -325,7 +298,7 @@ export default function ExercisesPage() {
     try {
       const snap = await fetchCloudSnapshot();
       const rawExList = snap.exercises.filter(
-        (e) => !e.deleted_at && !e.name.includes("繩索夾胸")
+        (e) => !e.deleted_at && !HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)
       );
       const allSets = snap.sets.filter((s) => !s.deleted_at);
       const allSessions = snap.sessions;
@@ -387,22 +360,33 @@ export default function ExercisesPage() {
       }
       const exSets = Array.from(combinedMap.values());
       const isSwimming = ex.id === "ex-swim" || ex.name.includes("游泳");
-      const isAssisted = ex.weight_type === "assisted_inverse" || ex.name.includes("輔助");
+      const isAssisted = isAssistedExercise(ex);
 
+      let hasBest = false;
       let maxWeight = 0;
       let maxWeightReps = 0;
       let bestSet = "";
       let bestSetDetail = "";
 
       for (const s of exSets) {
+        if (s.is_completed === false || isWarmupOrActivationSet(s)) continue;
+        if (s.weight_kg < 0 || !s.reps || s.reps <= 0) continue;
+
         let isBetter = false;
-        if (s.weight_kg > maxWeight || (s.weight_kg === maxWeight && s.reps > maxWeightReps)) {
+        if (!hasBest) {
           isBetter = true;
-        } else if (maxWeight === 0 && s.reps > maxWeightReps) {
-          isBetter = true;
+        } else if (isAssisted) {
+          isBetter =
+            s.weight_kg < maxWeight ||
+            (s.weight_kg === maxWeight && s.reps > maxWeightReps);
+        } else {
+          isBetter =
+            s.weight_kg > maxWeight ||
+            (s.weight_kg === maxWeight && s.reps > maxWeightReps);
         }
 
         if (isBetter) {
+          hasBest = true;
           maxWeight = s.weight_kg;
           maxWeightReps = s.reps;
           bestSet = s.raw_text || `${s.weight_kg}Kg x ${s.reps}`;
@@ -946,23 +930,24 @@ export default function ExercisesPage() {
                       <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                       <span>專項有氧心肺訓練</span>
                     </div>
-                  ) : item.isAssisted ? (
+                  ) : item.isAssisted && item.maxWeightReps > 0 ? (
                     <div
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-purple-500/10 border border-purple-500/30 text-xs text-purple-300 flex-wrap"
-                      title="反向配重：配重為輔助減重磅數"
+                      title="反向配重：配重為輔助減重磅數（越輕代表本體強度越高）"
                     >
                       <Trophy className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                       <span>
                         輔助配重:{" "}
                         <strong className="text-white font-bold">{item.maxWeight} kg</strong>
-                        {item.maxWeightReps > 0 && (
-                          <span className="text-purple-200/90 ml-1">× {item.maxWeightReps} 下</span>
-                        )}
+                        <span className="text-purple-200/90 ml-1">× {item.maxWeightReps} 下</span>
                         {item.bestSetDetail && (
                           <span className="text-gray-400 font-normal ml-1.5 text-[11px]">
                             ({item.bestSetDetail})
                           </span>
                         )}
+                      </span>
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40">
+                        輔助減重
                       </span>
                     </div>
                   ) : item.maxWeight > 0 ? (
@@ -1710,7 +1695,7 @@ export default function ExercisesPage() {
                     {/* 當日做組一覽 */}
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {item.sets.map((s, idx) => {
-                        const isWarmup = (s.raw_text || "").includes("熱身") || s.set_type === "warmup";
+                        const isWarmup = isWarmupOrActivationSet(s);
                         return (
                           <div
                             key={s.id || idx}

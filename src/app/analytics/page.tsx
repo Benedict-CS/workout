@@ -28,7 +28,7 @@ import {
   deleteCloudInBody,
 } from "@/lib/db/cloud";
 import { getStrengthStandard } from "@/lib/calc";
-import { getLocalDateString } from "@/lib/workout-utils";
+import { getLocalDateString, isWarmupOrActivationSet } from "@/lib/workout-utils";
 import type {
   WorkoutSession,
   SetItem,
@@ -171,7 +171,12 @@ export default function AnalyticsPage() {
         setAllTimeStats(totalCounts);
 
         const allSets = snap.sets.filter(
-          (s) => !s.deleted_at && typeof s.weight_kg === "number" && s.weight_kg > 0
+          (s) =>
+            !s.deleted_at &&
+            s.is_completed !== false &&
+            !isWarmupOrActivationSet(s) &&
+            typeof s.weight_kg === "number" &&
+            s.weight_kg > 0
         );
 
         const allExercises = snap.exercises;
@@ -256,22 +261,33 @@ export default function AnalyticsPage() {
         };
         setBigThree(effectiveB3);
 
-        // 計算 PR 實測次數 (非 1RM 極限單下，標記為實際完成之組數次數)
-        let bReps = 5;
-        let sReps = 8;
-        let dReps = 2;
-        for (const st of allSets) {
-          if (!st || typeof st.weight_kg !== "number" || typeof st.reps !== "number") continue;
-          if (benchExIds.includes(st.exercise_id) && st.weight_kg === effectiveBench && st.reps > 0) {
-            if (st.reps > bReps) bReps = st.reps;
+        // 計算 PR 實測次數 (非 1RM 極限單下，標記為實際完成之組數次數；若打破基準重量則取該重量的最高實測次數)
+        const computeMaxRepsAtWeight = (
+          exIds: string[],
+          targetWeight: number,
+          allTimeMax: number,
+          fallbackReps: number
+        ): number => {
+          if (allTimeMax >= targetWeight) {
+            let maxR = 0;
+            for (const st of allSets) {
+              if (
+                st &&
+                exIds.includes(st.exercise_id) &&
+                st.weight_kg === targetWeight &&
+                typeof st.reps === "number" &&
+                st.reps > maxR
+              ) {
+                maxR = st.reps;
+              }
+            }
+            if (maxR > 0) return maxR;
           }
-          if (squatExIds.includes(st.exercise_id) && st.weight_kg === effectiveSquat && st.reps > 0) {
-            if (st.reps > sReps) sReps = st.reps;
-          }
-          if (deadliftExIds.includes(st.exercise_id) && st.weight_kg === effectiveDead && st.reps > 0) {
-            if (st.reps > dReps) dReps = st.reps;
-          }
-        }
+          return fallbackReps;
+        };
+        const bReps = computeMaxRepsAtWeight(benchExIds, effectiveBench, allTimeBench, 5);
+        const sReps = computeMaxRepsAtWeight(squatExIds, effectiveSquat, allTimeSquat, 8);
+        const dReps = computeMaxRepsAtWeight(deadliftExIds, effectiveDead, allTimeDead, 2);
         setPrReps({ bench: bReps, squat: sReps, deadlift: dReps });
 
         const monthKeys = Array.from(

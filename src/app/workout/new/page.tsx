@@ -24,7 +24,7 @@ import {
   upsertCloudSets,
 } from "@/lib/db/cloud";
 import { getPreviousSessionTemplate } from "@/lib/db/crud";
-import { cleanSessionTitle, getLocalDateString } from "@/lib/workout-utils";
+import { cleanSessionTitle, getLocalDateString, isWarmupOrActivationSet } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
 
 // 地點膠囊預設
@@ -244,7 +244,7 @@ function NewWorkoutForm() {
       if (finalMuscle === "游泳") {
         const swimCount = snap.sessions.filter(
           (s) =>
-            s.month_key === monthKey &&
+            (s.month_key || s.date.slice(0, 7)) === monthKey &&
             !s.deleted_at &&
             (s.target_muscle === "游泳" || s.display_title.includes("泳"))
         ).length;
@@ -252,7 +252,7 @@ function NewWorkoutForm() {
       } else {
         const weightSessionsInMonth = snap.sessions.filter(
           (s) =>
-            s.month_key === monthKey &&
+            (s.month_key || s.date.slice(0, 7)) === monthKey &&
             !s.deleted_at &&
             s.target_muscle !== "游泳" &&
             !s.target_muscle.includes("泳") &&
@@ -262,7 +262,7 @@ function NewWorkoutForm() {
         // 依日期正序計算本場次在當月重訓中的精準時間序號
         const sorted = [
           ...weightSessionsInMonth,
-          { id: "__new__", date, created_at: new Date().toISOString() } as WorkoutSession,
+          { id: "__new__", date: safeDate, created_at: new Date().toISOString() } as WorkoutSession,
         ].sort((a, b) => {
           const cmp = a.date.localeCompare(b.date);
           if (cmp !== 0) return cmp;
@@ -286,7 +286,7 @@ function NewWorkoutForm() {
 
       const newSession: WorkoutSession = {
         id: sessionId,
-        date: date,
+        date: safeDate,
         month_key: monthKey,
         display_title: title,
         target_muscle: finalMuscle,
@@ -306,7 +306,7 @@ function NewWorkoutForm() {
         const allWeightInMonth = [
           ...snap.sessions.filter(
             (s) =>
-              s.month_key === monthKey &&
+              (s.month_key || s.date.slice(0, 7)) === monthKey &&
               !s.deleted_at &&
               s.target_muscle !== "游泳" &&
               !s.target_muscle.includes("泳") &&
@@ -383,26 +383,41 @@ function NewWorkoutForm() {
         return;
       }
 
-      // 若使用者勾選「沿用上一次菜單結構」，自動帶入組數
+      // 若使用者勾選「沿用上一次菜單結構」，自動帶入組數（清除舊組數的休/補/遞減/力竭修飾詞）
       if (clonePrevMenu && prevTemplate && prevTemplate.sets.length > 0) {
-        const newSets: SetItem[] = prevTemplate.sets.map((s, idx) => ({
-          id: `set-${Date.now()}-${idx}`,
-          session_id: sessionId,
-          exercise_id: s.exercise_id,
-          set_order: idx + 1,
-          set_type: s.set_type,
-          weight_kg: s.weight_kg,
-          reps: s.reps,
-          raw_text: s.raw_text,
-          sub_fields: s.sub_fields,
-          is_failure: false,
-          is_completed: false,
-          feedback: undefined,
-          notes: undefined,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          sync_status: "synced",
-        }));
+        const formalCountByEx = new Map<string, number>();
+        const newSets: SetItem[] = prevTemplate.sets.map((s, idx) => {
+          const isWarmup = isWarmupOrActivationSet(s);
+          let cleanRawText: string;
+          if (isWarmup) {
+            cleanRawText = `${s.weight_kg}Kg x${s.reps} 熱身`;
+          } else {
+            const formalIdx = (formalCountByEx.get(s.exercise_id) || 0) + 1;
+            formalCountByEx.set(s.exercise_id, formalIdx);
+            cleanRawText = `set ${formalIdx}: ${s.weight_kg}Kg x${s.reps}`;
+          }
+
+          return {
+            id: `set-${Date.now()}-${idx}`,
+            session_id: sessionId,
+            exercise_id: s.exercise_id,
+            set_order: idx + 1,
+            set_type: isWarmup ? "warmup" : "normal",
+            weight_kg: s.weight_kg,
+            reps: s.reps,
+            raw_text: cleanRawText,
+            sub_fields: undefined,
+            rest_pause_detail: undefined,
+            forced_reps: undefined,
+            is_failure: false,
+            is_completed: false,
+            feedback: undefined,
+            notes: undefined,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            sync_status: "synced",
+          };
+        });
 
         await upsertCloudSets(newSets);
       }
