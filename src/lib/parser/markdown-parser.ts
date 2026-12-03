@@ -154,7 +154,10 @@ function mapExerciseName(rawName: string): string {
   return clean;
 }
 
-export function parseWorkoutMarkdown(markdown: string, defaultYear = 2026): ParsedWorkoutData {
+export function parseWorkoutMarkdown(
+  markdown: string,
+  defaultYear = new Date().getFullYear()
+): ParsedWorkoutData {
   const lines = markdown.split(/\r?\n/);
 
   let bigThree: BigThreeRecord | null = null;
@@ -250,7 +253,7 @@ export function parseWorkoutMarkdown(markdown: string, defaultYear = 2026): Pars
       else if (rawTarget.includes("肩")) targetMuscle = "肩" as any;
       else if (rawTarget.includes("泳")) targetMuscle = "游泳";
 
-      let location = m >= 9 ? "三健客" : "交大健身房";
+      let location = currentYear === 2026 ? (m >= 9 ? "三健客" : "交大健身房") : "三健客";
       if (restPart.includes("交大游泳池") || targetMuscle === "游泳") location = "交大游泳池";
       if (restPart.includes("zyx家游泳池")) location = "zyx家游泳池";
       if (restPart.includes("清大游泳池")) location = "清大游泳池";

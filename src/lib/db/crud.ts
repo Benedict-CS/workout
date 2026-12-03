@@ -1,3 +1,4 @@
+import { compareSessionsChronological } from "@/lib/workout-utils";
 import { fetchCloudSnapshot, resolveCanonicalExerciseId } from "./cloud";
 import type {
   Exercise,
@@ -10,7 +11,7 @@ export async function getRecentSessions(limit = 30): Promise<WorkoutSession[]> {
   const snap = await fetchCloudSnapshot();
   const all = [...snap.sessions]
     .filter((s) => !s.deleted_at)
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    .sort(compareSessionsChronological);
   return all.reverse().slice(0, limit);
 }
 
@@ -62,7 +63,7 @@ export async function getLastExerciseSets(
   const sessionIds = new Set(sets.map((s) => s.session_id));
   const sessions = snap.sessions
     .filter((s) => !s.deleted_at && sessionIds.has(s.id))
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    .sort(compareSessionsChronological);
 
   if (sessions.length === 0) return null;
 
@@ -117,7 +118,7 @@ export async function getExerciseHistorySessions(
   const sessionIds = new Set(sets.map((s) => s.session_id));
   const sessions = snap.sessions
     .filter((s) => !s.deleted_at && sessionIds.has(s.id))
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+    .sort(compareSessionsChronological)
     .reverse();
 
   return sessions.slice(0, limit).map((sess) => ({
@@ -139,7 +140,7 @@ export async function getPreviousSessionTemplate(
   const snap = await fetchCloudSnapshot();
   const sessions = snap.sessions
     .filter((s) => !s.deleted_at && s.target_muscle.includes(targetMuscle))
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+    .sort(compareSessionsChronological)
     .reverse();
 
   if (sessions.length === 0) return null;

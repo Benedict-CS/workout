@@ -194,7 +194,14 @@ export async function GET(req: Request) {
       );
     }
 
-    const [rawSessions, rawExercises, rawSets, rawBigThree] = await Promise.all([
+    const [
+      rawSessions,
+      rawExercises,
+      rawSets,
+      rawBigThree,
+      { count: bwMetaCount },
+      { count: inbodyMetaCount },
+    ] = await Promise.all([
       fetchAllPages(
         supabase,
         "workout_sessions",
@@ -219,6 +226,14 @@ export async function GET(req: Request) {
         "id,bench_press_kg,squat_kg,deadlift_kg,total_kg,body_weight_kg,bench_ratio,squat_ratio,deadlift_ratio,updated_at",
         false
       ),
+      supabase
+        .from("exercises")
+        .select("id", { count: "exact", head: true })
+        .or("id.like.__bw__:%,muscle_group.eq.__meta_bw__"),
+      supabase
+        .from("exercises")
+        .select("id", { count: "exact", head: true })
+        .or("id.like.__inbody__:%,muscle_group.eq.__meta_inbody__"),
     ]);
 
     const existingExIds = new Set(rawExercises.map((e) => e.id));
@@ -229,7 +244,14 @@ export async function GET(req: Request) {
     }
 
     return NextResponse.json(
-      { rawSessions, rawExercises, rawSets, rawBigThree },
+      {
+        rawSessions,
+        rawExercises,
+        rawSets,
+        rawBigThree,
+        hasBwMeta: (bwMetaCount ?? 0) > 0,
+        hasInbodyMeta: (inbodyMetaCount ?? 0) > 0,
+      },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err: any) {

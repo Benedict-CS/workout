@@ -37,10 +37,13 @@ import {
   fetchCloudSnapshot,
   refreshFromCloud,
   upsertCloudSession,
+  bulkUpsertCloudSessions,
   deleteCloudSession,
   upsertCloudExercise,
   upsertCloudSets,
   deleteCloudSets,
+  resolveCanonicalExerciseId,
+  HIDDEN_LEGACY_EXERCISE_IDS,
 } from "@/lib/db/cloud";
 import {
   getLastExerciseSets,
@@ -48,8 +51,89 @@ import {
   getExerciseHistorySessions,
 } from "@/lib/db/crud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
-import { cleanSessionTitle, getPrimaryMuscle, getExerciseDisplayName, getLocalDateString } from "@/lib/workout-utils";
+import {
+  cleanSessionTitle,
+  collectReconciledMonthSessions,
+  computeMonthlyIndices,
+  getPrimaryMuscle,
+  getExerciseDisplayName,
+  getLocalDateString,
+  isAssistedExercise,
+  isWarmupOrActivationSet,
+} from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
+
+const isWarmupOrActivation = isWarmupOrActivationSet;
+
+interface ExercisePRTarget {
+  bestWeight: number;
+  bestReps: number;
+  isAssisted: boolean;
+}
+
+function computeExercisePR(
+  allSets: SetItem[],
+  allSessions: WorkoutSession[],
+  allExercises: Exercise[],
+  exId: string,
+  excludeSessionId: string,
+  sessLoc?: string
+): ExercisePRTarget | null {
+  const canonicalExId = resolveCanonicalExerciseId(exId);
+  const exObj =
+    allExercises.find((e) => e.id === exId) ||
+    allExercises.find((e) => resolveCanonicalExerciseId(e.id) === canonicalExId);
+  const isAssisted = isAssistedExercise(exObj);
+  const isMachine = exObj?.weight_type?.includes("machine") || isAssisted;
+
+  const historySets = allSets.filter(
+    (s) =>
+      !s.deleted_at &&
+      resolveCanonicalExerciseId(s.exercise_id) === canonicalExId &&
+      s.session_id !== excludeSessionId &&
+      !isWarmupOrActivationSet(s) &&
+      s.is_completed !== false &&
+      s.reps > 0 &&
+      (isAssisted ? s.weight_kg >= 0 : s.weight_kg > 0)
+  );
+
+  let targetHistorySets = historySets;
+  if (sessLoc && isMachine && historySets.length > 0) {
+    const sameLocSessions = allSessions.filter(
+      (s) =>
+        !s.deleted_at &&
+        ((s.location && s.location.includes(sessLoc)) || s.display_title.includes(sessLoc))
+    );
+    const sameLocSessionIds = new Set(sameLocSessions.map((s) => s.id));
+    const filtered = historySets.filter((s) => sameLocSessionIds.has(s.session_id));
+    if (filtered.length > 0) {
+      targetHistorySets = filtered;
+    }
+  }
+
+  let hasBest = false;
+  let bestW = 0;
+  let bestR = 0;
+  for (const s of targetHistorySets) {
+    if (!hasBest) {
+      hasBest = true;
+      bestW = s.weight_kg;
+      bestR = s.reps;
+    } else if (isAssisted) {
+      if (s.weight_kg < bestW || (s.weight_kg === bestW && s.reps > bestR)) {
+        bestW = s.weight_kg;
+        bestR = s.reps;
+      }
+    } else {
+      if (s.weight_kg > bestW || (s.weight_kg === bestW && s.reps > bestR)) {
+        bestW = s.weight_kg;
+        bestR = s.reps;
+      }
+    }
+  }
+
+  return hasBest ? { bestWeight: bestW, bestReps: bestR, isAssisted } : null;
+}
 
 const LOCATION_OPTIONS = [
   "三健客",
@@ -152,8 +236,9 @@ export default function WorkoutDetailPage({
   const [newExMuscle, setNewExMuscle] = useState<MuscleGroup>("胸");
   const [newExType, setNewExType] = useState<WeightType>("dumbbell_single");
 
-  // 歷史各動作 PR (最高重量與次數) 對照表
-  const [prMap, setPrMap] = useState<Record<string, { maxWeight: number; maxReps: number }>>({});
+  // 歷史各動作 PR (最高重量與次數；反向輔助機為最低輔助重量與次數) 對照表
+  const [prMap, setPrMap] = useState<Record<string, ExercisePRTarget>>({});
+  const [computedMonthlyIndex, setComputedMonthlyIndex] = useState<number | undefined>(undefined);
 
   // 🏆 PR 突破個人紀錄即時高光慶祝與卡片發光 ID
   const [prCelebration, setPrCelebration] = useState<{
@@ -503,6 +588,7 @@ export default function WorkoutDetailPage({
         if (isCancelled) return;
         setSessionNotFound(false);
         setSession(sess);
+        setComputedMonthlyIndex(computeMonthlyIndices(snap.sessions).get(id));
         setSessionNotes(sess.notes || "");
         if (sess.notes?.trim()) {
           setShowSessionNotesCard(true);
@@ -523,9 +609,9 @@ export default function WorkoutDetailPage({
         setEditTargetMuscle(sess.target_muscle);
         setEditLocation(sess.location || "交大健身房");
 
-        // 讀取所有動作，並排除「繩索夾胸」
+        // 讀取所有動作，並排除舊版冗餘動作 ID
         const allEx = snap.exercises.filter(
-          (e) => !e.deleted_at && !e.name.includes("繩索夾胸")
+          (e) => !e.deleted_at && !HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)
         );
         setExercises(allEx);
 
@@ -539,7 +625,7 @@ export default function WorkoutDetailPage({
         const distinctExIds = Array.from(new Set(currentSets.map((s) => s.exercise_id)));
         const ghostRecord: Record<string, SetItem[]> = {};
         const ghostSessionRecord: Record<string, WorkoutSession> = {};
-        const prRecord: Record<string, { maxWeight: number; maxReps: number }> = {};
+        const prRecord: Record<string, ExercisePRTarget> = {};
 
         for (const exId of distinctExIds) {
           const res = await getLastExerciseSets(exId, id, sessLoc);
@@ -548,41 +634,9 @@ export default function WorkoutDetailPage({
             ghostSessionRecord[exId] = res.session;
           }
 
-          const historySets = snap.sets.filter(
-            (s) =>
-              !s.deleted_at &&
-              s.exercise_id === exId &&
-              s.session_id !== id &&
-              s.weight_kg > 0 &&
-              !isWarmupOrActivation(s) &&
-              s.is_completed !== false
-          );
-
-          const exObj = allEx.find((e) => e.id === exId);
-          const isMachine = exObj?.weight_type?.includes("machine") || exObj?.weight_type === "assisted_inverse";
-
-          let targetHistorySets = historySets;
-          if (sessLoc && isMachine && historySets.length > 0) {
-            const sameLocSessions = snap.sessions.filter(
-              (s) => !s.deleted_at && ((s.location && s.location.includes(sessLoc)) || s.display_title.includes(sessLoc))
-            );
-            const sameLocSessionIds = new Set(sameLocSessions.map((s) => s.id));
-            const filtered = historySets.filter((s) => sameLocSessionIds.has(s.session_id));
-            if (filtered.length > 0) {
-              targetHistorySets = filtered;
-            }
-          }
-
-          let maxW = 0;
-          let maxR = 0;
-          for (const s of targetHistorySets) {
-            if (s.weight_kg > maxW || (s.weight_kg === maxW && s.reps > maxR)) {
-              maxW = s.weight_kg;
-              maxR = s.reps;
-            }
-          }
-          if (maxW > 0) {
-            prRecord[exId] = { maxWeight: maxW, maxReps: maxR };
+          const prTarget = computeExercisePR(snap.sets, snap.sessions, allEx, exId, id, sessLoc);
+          if (prTarget) {
+            prRecord[exId] = prTarget;
           }
         }
         setGhostMap(ghostRecord);
@@ -682,24 +736,31 @@ export default function WorkoutDetailPage({
     const finalDate = editDate.trim() || session.date;
     const finalMuscle = editTargetMuscle.trim() || session.target_muscle;
     const finalLoc = editLocation.trim() || session.location || "三健客";
-    const finalIdx = editMonthlyIndex > 0 ? editMonthlyIndex : (session.monthly_index || 1);
+    const newMonthKey = finalDate.slice(0, 7);
+    const oldMonthKey = session.month_key || session.date.slice(0, 7);
+    const isAutoTitle = !editTitle.trim() || editTitle.trim() === session.display_title;
 
+    let finalIdx = editMonthlyIndex > 0 ? editMonthlyIndex : (session.monthly_index || 1);
     let finalTitle = editTitle.trim();
-    if (!finalTitle || finalTitle === session.display_title) {
+
+    const makeTitle = (idx: number) => {
       const parts = finalDate.split("-");
       const m = parseInt(parts[1], 10);
       const d = parseInt(parts[2], 10);
       if (finalMuscle === "游泳") {
-        finalTitle = `${m}/${d} (游泳) - ${finalLoc}`;
-      } else {
-        finalTitle = `${m}/${d} (${finalMuscle}) - ${finalLoc} - 第 ${finalIdx} 次`;
+        return `${m}/${d} (游泳) - ${finalLoc}`;
       }
+      return `${m}/${d} (${finalMuscle}) - ${finalLoc} - 第 ${idx} 次`;
+    };
+
+    if (isAutoTitle) {
+      finalTitle = makeTitle(finalIdx);
     }
 
-    const updated: WorkoutSession = {
+    let updated: WorkoutSession = {
       ...session,
       date: finalDate,
-      month_key: finalDate.slice(0, 7),
+      month_key: newMonthKey,
       target_muscle: finalMuscle,
       location: finalLoc,
       monthly_index: finalIdx,
@@ -709,7 +770,37 @@ export default function WorkoutDetailPage({
     };
 
     try {
+      const snap = await fetchCloudSnapshot();
+      const nextSessions = snap.sessions.some((s) => s.id === updated.id)
+        ? snap.sessions.map((s) => (s.id === updated.id ? updated : s))
+        : [...snap.sessions, updated];
+      const indicesMap = computeMonthlyIndices(nextSessions);
+      const dynamicIdx = indicesMap.get(updated.id);
+
+      if (finalMuscle !== "游泳" && dynamicIdx) {
+        finalIdx = dynamicIdx;
+        if (isAutoTitle) {
+          finalTitle = makeTitle(finalIdx);
+        }
+        updated = {
+          ...updated,
+          monthly_index: finalIdx,
+          display_title: finalTitle,
+        };
+      }
+
       await upsertCloudSession(updated);
+
+      const finalSessions = nextSessions.map((s) => (s.id === updated.id ? updated : s));
+      const monthReconcileUpdates = collectReconciledMonthSessions(finalSessions, [
+        oldMonthKey,
+        newMonthKey,
+      ]).filter((s) => s.id !== updated.id);
+      if (monthReconcileUpdates.length > 0) {
+        await bulkUpsertCloudSessions(monthReconcileUpdates);
+      }
+
+      setComputedMonthlyIndex(dynamicIdx);
       setSession(updated);
       setShowEditSessionModal(false);
     } catch (err: any) {
@@ -774,16 +865,6 @@ export default function WorkoutDetailPage({
 
     setInputWeight("");
     setInputReps("");
-  }
-
-  // 判定是否為熱身或激發/試重組 (不佔用正式組序號)
-  function isWarmupOrActivation(s: SetItem): boolean {
-    if (s.set_type === "warmup") return true;
-    const raw = s.raw_text || "";
-    const notes = s.notes || "";
-    if (raw.includes("熱身") || raw.includes("激發") || raw.includes("試重")) return true;
-    if (notes.includes("熱身") || notes.includes("激發") || notes.includes("試重")) return true;
-    return false;
   }
 
   // 取得熱身組徽章標籤 (如：熱身、激發、試重)
@@ -890,29 +971,21 @@ export default function WorkoutDetailPage({
       })
     );
 
-    // 載入新動作歷史 PR
-    const exObj = exercises.find((e) => e.id === newEx.id);
+    // 載入新動作歷史 PR (統一 Canonical ID 並正確支援反向輔助機與同場地匹配)
+    const exercisesWithNew = exercises.some((e) => e.id === newEx.id)
+      ? exercises
+      : [...exercises, newEx];
     const snap = await fetchCloudSnapshot();
-    const historySets = snap.sets.filter(
-      (s) =>
-        !s.deleted_at &&
-        s.session_id !== id &&
-        s.weight_kg > 0 &&
-        !isWarmupOrActivation(s) &&
-        s.is_completed !== false &&
-        Boolean(s.exercise_id === newEx.id || (exObj && exercises.find((e) => e.id === s.exercise_id)?.name === exObj.name))
+    const prTarget = computeExercisePR(
+      snap.sets,
+      snap.sessions,
+      exercisesWithNew,
+      newEx.id,
+      id,
+      session?.location
     );
-
-    let maxW = 0;
-    let maxR = 0;
-    for (const s of historySets) {
-      if (s.weight_kg > maxW || (s.weight_kg === maxW && s.reps > maxR)) {
-        maxW = s.weight_kg;
-        maxR = s.reps;
-      }
-    }
-    if (maxW > 0) {
-      setPrMap((prev) => ({ ...prev, [newEx.id]: { maxWeight: maxW, maxReps: maxR } }));
+    if (prTarget) {
+      setPrMap((prev) => ({ ...prev, [newEx.id]: prTarget }));
     }
 
     if (!exercises.some((e) => e.id === newEx.id)) {
@@ -960,39 +1033,70 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 取得某組 PR 突破詳情 (重量新高、次數新高)
+  // 取得某組 PR 突破詳情 (重量新高、次數新高；反向輔助機則以降低輔助重量為突破)
   function getSetPRDetails(s: SetItem): { isPR: boolean; type: "weight" | "reps" | null; diffText: string; prevText: string } {
-    if (s.weight_kg <= 0 || !s.reps || s.reps <= 0) {
+    const canonicalExId = resolveCanonicalExerciseId(s.exercise_id);
+    const exObj =
+      exercises.find((e) => e.id === s.exercise_id) ||
+      exercises.find((e) => resolveCanonicalExerciseId(e.id) === canonicalExId);
+    const historyPR = prMap[s.exercise_id] || prMap[canonicalExId];
+    const isAssisted = Boolean(historyPR?.isAssisted ?? isAssistedExercise(exObj));
+
+    if (!s.reps || s.reps <= 0) {
+      return { isPR: false, type: null, diffText: "", prevText: "" };
+    }
+    if (isAssisted ? s.weight_kg < 0 : s.weight_kg <= 0) {
       return { isPR: false, type: null, diffText: "", prevText: "" };
     }
     if (isWarmupOrActivation(s)) {
       return { isPR: false, type: null, diffText: "", prevText: "" }; // 熱身組不計入 PR
     }
 
-    const historyPR = prMap[s.exercise_id];
-    if (!historyPR || historyPR.maxWeight <= 0) {
+    if (!historyPR || (!isAssisted && historyPR.bestWeight <= 0)) {
+      return { isPR: false, type: null, diffText: "", prevText: "" };
+    }
+
+    if (isAssisted) {
+      if (s.weight_kg < historyPR.bestWeight) {
+        const diff = Math.round((historyPR.bestWeight - s.weight_kg) * 10) / 10;
+        return {
+          isPR: true,
+          type: "weight",
+          diffText: `-${diff}Kg (減輕輔助)`,
+          prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
+        };
+      }
+      if (s.weight_kg === historyPR.bestWeight && s.reps > historyPR.bestReps) {
+        const diff = s.reps - historyPR.bestReps;
+        return {
+          isPR: true,
+          type: "reps",
+          diffText: `+${diff}下`,
+          prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
+        };
+      }
       return { isPR: false, type: null, diffText: "", prevText: "" };
     }
 
     // 1. 重量直接突破歷史最高
-    if (s.weight_kg > historyPR.maxWeight) {
-      const diff = Math.round((s.weight_kg - historyPR.maxWeight) * 10) / 10;
+    if (s.weight_kg > historyPR.bestWeight) {
+      const diff = Math.round((s.weight_kg - historyPR.bestWeight) * 10) / 10;
       return {
         isPR: true,
         type: "weight",
         diffText: `+${diff}Kg`,
-        prevText: `${historyPR.maxWeight}Kg × ${historyPR.maxReps}下`,
+        prevText: `${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
       };
     }
 
     // 2. 重量同歷史最高，但次數超越歷史最高次數
-    if (s.weight_kg === historyPR.maxWeight && s.reps > historyPR.maxReps) {
-      const diff = s.reps - historyPR.maxReps;
+    if (s.weight_kg === historyPR.bestWeight && s.reps > historyPR.bestReps) {
+      const diff = s.reps - historyPR.bestReps;
       return {
         isPR: true,
         type: "reps",
         diffText: `+${diff}下`,
-        prevText: `${historyPR.maxWeight}Kg × ${historyPR.maxReps}下`,
+        prevText: `${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
       };
     }
 
@@ -1994,7 +2098,12 @@ export default function WorkoutDetailPage({
   // 一鍵複製 Markdown
   function handleCopyMarkdown() {
     if (!session) return;
-    const md = formatSessionToMarkdown(session, sets, exercises);
+    const md = formatSessionToMarkdown(
+      session,
+      sets,
+      exercises,
+      computedMonthlyIndex ?? session.monthly_index
+    );
     navigator.clipboard.writeText(md);
     setCopyToast(true);
     setTimeout(() => setCopyToast(false), 2000);
@@ -2080,10 +2189,10 @@ export default function WorkoutDetailPage({
   const completedSetsCount = formalSets.filter((s) => isSetCompleted(s, session.date)).length;
   const nextUpSet = sets.find((s) => !isSetCompleted(s, session.date));
 
-  // 動作過濾（排除繩索夾胸，支援推薦部位/全部/指定部位篩選，並依動作名稱去重）
+  // 動作過濾（排除舊版冗餘動作，支援推薦部位/全部/指定部位篩選，並依動作名稱去重）
   const seenExNames = new Set<string>();
   const displayExercises = exercises.filter((e) => {
-    if (e.name.includes("繩索夾胸")) return false;
+    if (HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)) return false;
     if (dockExerciseSearch.trim()) {
       if (!e.name.toLowerCase().includes(dockExerciseSearch.trim().toLowerCase())) return false;
     } else if (dockMuscleFilter === "default") {
@@ -2116,7 +2225,11 @@ export default function WorkoutDetailPage({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h1 className="text-lg font-black text-white leading-tight break-words">
-                {cleanSessionTitle(session.display_title, session.target_muscle)}
+                {cleanSessionTitle(
+                  session.display_title,
+                  session.target_muscle,
+                  computedMonthlyIndex ?? session.monthly_index
+                )}
               </h1>
               <button
                 type="button"
@@ -3436,7 +3549,12 @@ export default function WorkoutDetailPage({
             <textarea
               readOnly
               rows={12}
-              value={formatSessionToMarkdown(session, sets, exercises)}
+              value={formatSessionToMarkdown(
+                session,
+                sets,
+                exercises,
+                computedMonthlyIndex ?? session.monthly_index
+              )}
               className="w-full bg-[#090a0f] border border-[#262b3d] text-emerald-400 text-xs font-mono p-3 rounded-xl outline-none select-all"
             />
 
@@ -3547,7 +3665,7 @@ export default function WorkoutDetailPage({
                 const available = exercises.filter((e) => {
                   if (e.id === swapSourceExercise.id) return false;
                   if (currentSessionExIds.has(e.id)) return false; // 嚴格排除本次訓練已包含的動作，防組數混雜
-                  if (e.name.includes("繩索夾胸")) return false;
+                  if (HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)) return false;
                   if (query) {
                     return e.name.toLowerCase().includes(query) || e.muscle_group.toLowerCase().includes(query);
                   }
@@ -3818,7 +3936,13 @@ export default function WorkoutDetailPage({
               <span className="text-4xl block animate-bounce">🏆</span>
               <h3 className="text-xl font-black text-white tracking-wide">今日訓練圓滿完成！</h3>
               <p className="text-xs text-emerald-400 font-bold">
-                {session?.display_title || "今日力量訓練"}
+                {session
+                  ? cleanSessionTitle(
+                      session.display_title,
+                      session.target_muscle,
+                      computedMonthlyIndex ?? session.monthly_index
+                    )
+                  : "今日力量訓練"}
               </p>
             </div>
 
@@ -3887,7 +4011,12 @@ export default function WorkoutDetailPage({
                 <button
                   type="button"
                   onClick={() => {
-                    const txt = formatSessionToPlainText(session!, sets, exercises);
+                    const txt = formatSessionToPlainText(
+                      session!,
+                      sets,
+                      exercises,
+                      computedMonthlyIndex ?? session?.monthly_index
+                    );
                     navigator.clipboard.writeText(txt);
                     setSummaryCopyToast("✅ 已複製純文字戰報！可直接貼上至 LINE 或社群");
                     setTimeout(() => setSummaryCopyToast(null), 2500);
@@ -3901,7 +4030,12 @@ export default function WorkoutDetailPage({
                 <button
                   type="button"
                   onClick={() => {
-                    const md = formatSessionToMarkdown(session!, sets, exercises);
+                    const md = formatSessionToMarkdown(
+                      session!,
+                      sets,
+                      exercises,
+                      computedMonthlyIndex ?? session?.monthly_index
+                    );
                     navigator.clipboard.writeText(md);
                     setSummaryCopyToast("✅ 已複製 Markdown 日誌！");
                     setTimeout(() => setSummaryCopyToast(null), 2500);

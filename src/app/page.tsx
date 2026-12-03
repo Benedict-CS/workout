@@ -24,6 +24,8 @@ import {
   getMuscleBadgeColor,
   cleanSessionTitle,
   computeMonthlyIndices,
+  compareSessionsChronological,
+  isWarmupOrActivationSet,
   normalizeSessionSets,
   getExerciseDisplayName,
   getLocalDateString,
@@ -109,8 +111,10 @@ export default function HomePage() {
     ? monthGroups[selectedMonthIndex]
     : monthGroups[monthGroups.length - 1];
 
-  // 動態依日期精確計算當前月份所有重訓場次的「第 X 次」序號，防止補登、跳天記錄導致重複或錯誤
-  const monthlyIndicesMap = computeMonthlyIndices(currentGroup?.sessions || []);
+  // 動態依日期精確計算所有重訓場次的「第 X 次」序號
+  const monthlyIndicesMap = computeMonthlyIndices(
+    monthGroups.flatMap((g) => g.sessions)
+  );
 
   // 鍵盤 ← / → 鍵左右切換月份 (防在輸入框中誤觸)
   useEffect(() => {
@@ -178,7 +182,7 @@ export default function HomePage() {
 
       const allSessions = [...snap.sessions]
         .filter((s) => !s.deleted_at)
-        .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+        .sort(compareSessionsChronological);
 
       // 檢查是否有進行中的訓練場次
       const inProgress = allSessions.slice().reverse().find((s) => s.status === "in_progress");
@@ -230,7 +234,7 @@ export default function HomePage() {
       for (const mk of sortedMonthKeys) {
         const rawSessList = monthMap.get(mk) || [];
         // 該月內訓練按日期由先至後順序排列
-        const sessList = [...rawSessList].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+        const sessList = [...rawSessList].sort(compareSessionsChronological);
         const mStats = { 胸: 0, 背: 0, 腿: 0, 肩: 0, 游泳: 0, total: sessList.length };
 
         // 計算該月部位頻率 (胸, 背, 腿, 肩, 游泳)
@@ -447,17 +451,15 @@ export default function HomePage() {
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h3 className="font-black text-white text-base truncate">
-                {cleanSessionTitle(activeSession.display_title, activeSession.target_muscle)}
+                {cleanSessionTitle(
+                  activeSession.display_title,
+                  activeSession.target_muscle,
+                  monthlyIndicesMap.get(activeSession.id) || activeSession.monthly_index
+                )}
               </h3>
               {(() => {
                 const sessSets = sessionSetsMap[activeSession.id] || [];
-                const isWarmup = (st: SetItem) => {
-                  if (st.set_type === "warmup") return true;
-                  const r = st.raw_text || "";
-                  const n = st.notes || "";
-                  return r.includes("熱身") || r.includes("激發") || r.includes("試重") || n.includes("熱身");
-                };
-                const formalSets = sessSets.filter((st) => !isWarmup(st));
+                const formalSets = sessSets.filter((st) => !isWarmupOrActivationSet(st));
                 const completedFormal = formalSets.filter((s) => s.is_completed !== false).length;
                 const warmupCount = sessSets.length - formalSets.length;
                 return (
@@ -708,17 +710,9 @@ export default function HomePage() {
                 const sessSets = sessionSetsMap[sess.id] || [];
                 const isExpanded = expandedSessionIds.has(sess.id);
 
-                // 熱身組不計入組數，只統計正式組
-                const isWarmup = (st: SetItem) => {
-                  if (st.set_type === "warmup") return true;
-                  const r = st.raw_text || "";
-                  const n = st.notes || "";
-                  return r.includes("熱身") || r.includes("激發") || r.includes("試重") || n.includes("熱身");
-                };
-
                 // ⭐ 智慧拆分：在所有背部訓練中，坐姿划船機嚴格區分 寬握 (前 3 組) 與 窄握 (後續組數)
                 const normalizedSessSets = normalizeSessionSets(sessSets, sess.target_muscle, sess.display_title);
-                const formalSets = normalizedSessSets.filter((st) => !isWarmup(st));
+                const formalSets = normalizedSessSets.filter((st) => !isWarmupOrActivationSet(st));
 
                 // 依動作群組分類組數（嚴格依 set_order 順序，確保與現場訓練先後次序 100% 一致）
                 const exMap = new Map<string, SetItem[]>();
@@ -808,7 +802,7 @@ export default function HomePage() {
                             <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                               {exOrder.slice(0, 4).map((exId) => {
                                 const exName = getExerciseDisplayName(exId, exercisesMap);
-                                const count = exMap.get(exId)?.filter((s) => !isWarmup(s)).length || 0;
+                                const count = exMap.get(exId)?.filter((s) => !isWarmupOrActivationSet(s)).length || 0;
                                 return (
                                   <span
                                     key={exId}
