@@ -25,9 +25,9 @@ import {
 } from "lucide-react";
 import {
   fetchCloudSnapshot,
-  deleteCloudSession,
   importBackupToCloud,
 } from "@/lib/db/cloud";
+import { deleteSessionAndReconcile } from "@/lib/db/crud";
 import {
   formatSessionToMarkdown,
   formatSessionToPlainText,
@@ -40,6 +40,7 @@ import {
   cleanSessionTitle,
   computeMonthlyIndices,
   compareSessionsChronological,
+  countSessionsByMuscle,
   isWarmupOrActivationSet,
   normalizeSessionSets,
   getExerciseDisplayName,
@@ -111,7 +112,7 @@ export default function HistoryPage() {
       setExercises(snap.exercises);
       if (snap.bigThree) setBigThree(snap.bigThree);
 
-      const monthsSet = new Set(allSessions.map((s) => s.month_key));
+      const monthsSet = new Set(allSessions.map((s) => s.month_key || s.date.slice(0, 7)));
       monthsSet.add(todayStr.slice(0, 7));
       const distinctMonths = Array.from(monthsSet).sort().reverse();
       setMonthKeys(distinctMonths);
@@ -154,9 +155,8 @@ export default function HistoryPage() {
       return;
 
     try {
-      await deleteCloudSession(sessionId);
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-      setSets((prev) => prev.filter((s) => s.session_id !== sessionId));
+      await deleteSessionAndReconcile(sessionId);
+      await loadData();
     } catch (err: any) {
       alert(`刪除失敗：${err?.message || err}`);
     }
@@ -353,17 +353,8 @@ export default function HistoryPage() {
   }
 
   // 本月份訓練概況統計
-  const curMonthSessions = sessions.filter((s) => s.month_key === calendarMonth);
-  const curMonthMuscleCounts: Record<string, number> = { 胸: 0, 背: 0, 腿: 0, 肩: 0, 手臂: 0, 核心: 0, 游泳: 0 };
-  for (const s of curMonthSessions) {
-    if (s.target_muscle.includes("胸")) curMonthMuscleCounts["胸"]++;
-    else if (s.target_muscle.includes("背")) curMonthMuscleCounts["背"]++;
-    else if (s.target_muscle.includes("腿")) curMonthMuscleCounts["腿"]++;
-    else if (s.target_muscle.includes("肩")) curMonthMuscleCounts["肩"]++;
-    else if (s.target_muscle.includes("臂") || s.target_muscle.includes("二頭") || s.target_muscle.includes("三頭")) curMonthMuscleCounts["手臂"]++;
-    else if (s.target_muscle.includes("核") || s.target_muscle.includes("腹")) curMonthMuscleCounts["核心"]++;
-    else if (s.target_muscle.includes("泳")) curMonthMuscleCounts["游泳"]++;
-  }
+  const curMonthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === calendarMonth);
+  const curMonthMuscleCounts = countSessionsByMuscle(curMonthSessions);
 
   // 動作對應字典
   const exMap = new Map<string, Exercise>();
@@ -374,7 +365,8 @@ export default function HistoryPage() {
 
   // 清單篩選
   const filteredList = sessions.filter((s) => {
-    if (selectedMonth !== "all" && s.month_key !== selectedMonth) return false;
+    const mk = s.month_key || s.date.slice(0, 7);
+    if (selectedMonth !== "all" && mk !== selectedMonth) return false;
     if (selectedLocation !== "all" && (!s.location || !s.location.includes(selectedLocation))) return false;
     if (
       searchQuery &&
@@ -947,7 +939,8 @@ export default function HistoryPage() {
             <div className="space-y-2.5">
               {filteredList.map((s) => {
                 const sessSets = sets.filter((setItem) => setItem.session_id === s.id);
-                const distinctEx = new Set(sessSets.map((setItem) => setItem.exercise_id)).size;
+                const normalized = normalizeSessionSets(sessSets, s.target_muscle, s.display_title);
+                const blockCount = groupSetsIntoExerciseBlocks(normalized).length;
 
                 return (
                   <div
@@ -967,7 +960,7 @@ export default function HistoryPage() {
                         {s.target_muscle !== "游泳" && (
                           <>
                             <span>•</span>
-                            <span>{distinctEx} 個動作</span>
+                            <span>{blockCount} 個動作</span>
                             <span>•</span>
                             <span>
                               {(() => {

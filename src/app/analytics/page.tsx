@@ -28,7 +28,13 @@ import {
   deleteCloudInBody,
 } from "@/lib/db/cloud";
 import { getStrengthStandard } from "@/lib/calc";
-import { getLocalDateString, isWarmupOrActivationSet } from "@/lib/workout-utils";
+import {
+  computeBigThreeMaxFromSets,
+  countSessionsByMuscle,
+  getBigThreeExerciseIdSets,
+  getLocalDateString,
+  isWarmupOrActivationSet,
+} from "@/lib/workout-utils";
 import type {
   WorkoutSession,
   SetItem,
@@ -165,16 +171,15 @@ export default function AnalyticsPage() {
           .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 
         // 全歷史累計訓練總量
-        const totalCounts = { 胸: 0, 背: 0, 腿: 0, 肩: 0, 游泳: 0, total: sessions.length };
-        for (const sess of sessions) {
-          const muscle = sess?.target_muscle || "";
-          if (muscle.includes("胸")) totalCounts["胸"]++;
-          else if (muscle.includes("背")) totalCounts["背"]++;
-          else if (muscle.includes("腿")) totalCounts["腿"]++;
-          else if (muscle.includes("肩")) totalCounts["肩"]++;
-          else if (muscle.includes("泳")) totalCounts["游泳"]++;
-        }
-        setAllTimeStats(totalCounts);
+        const fullCounts = countSessionsByMuscle(sessions);
+        setAllTimeStats({
+          胸: fullCounts["胸"],
+          背: fullCounts["背"],
+          腿: fullCounts["腿"],
+          肩: fullCounts["肩"],
+          游泳: fullCounts["游泳"],
+          total: fullCounts.total,
+        });
 
         const allSets = snap.sets.filter(
           (s) =>
@@ -187,53 +192,17 @@ export default function AnalyticsPage() {
 
         const allExercises = snap.exercises;
 
-        // 1. 每月份基本三項最高實測重量分析 (嚴格僅採計標準傳統健力三項，排除哈克/六角槓/上斜史密斯)
-        const benchExIds = allExercises
-          .filter((e) => {
-            const name = e?.name || "";
-            return (
-              e?.id === "ex-bench" ||
-              e?.id === "ex-bench-press" ||
-              (name.includes("臥推") &&
-                !name.includes("啞鈴") &&
-                !name.includes("機器") &&
-                !name.includes("上斜") &&
-                !name.includes("下斜") &&
-                !name.includes("史密斯"))
-            );
-          })
-          .map((e) => e.id);
+        // 1. 每月份基本三項最高實測重量分析 (與首頁共用標準健力三項定義與正式組過濾)
+        const { benchExIds: benchIdSet, squatExIds: squatIdSet, deadliftExIds: deadliftIdSet } =
+          getBigThreeExerciseIdSets(allExercises);
+        const benchExIds = Array.from(benchIdSet);
+        const squatExIds = Array.from(squatIdSet);
+        const deadliftExIds = Array.from(deadliftIdSet);
 
-        const squatExIds = allExercises
-          .filter((e) => {
-            const name = e?.name || "";
-            return (
-              e?.id === "ex-squat" ||
-              (name.includes("深蹲") && !name.includes("分腿") && !name.includes("哈克"))
-            );
-          })
-          .map((e) => e.id);
-
-        const deadliftExIds = allExercises
-          .filter((e) => {
-            const name = e?.name || "";
-            return (
-              e?.id === "ex-deadlift" ||
-              (name.includes("硬舉") && !name.includes("六角"))
-            );
-          })
-          .map((e) => e.id);
-
-        // 🌟 自動從真實訓練歷史中動態計算全歷史三項最高重量 (含深蹲 90Kg) 與最新體重
-        let allTimeBench = 0;
-        let allTimeSquat = 0;
-        let allTimeDead = 0;
-        for (const st of allSets) {
-          if (!st || typeof st.weight_kg !== "number" || !isFinite(st.weight_kg)) continue;
-          if (benchExIds.includes(st.exercise_id) && st.weight_kg > allTimeBench) allTimeBench = st.weight_kg;
-          if (squatExIds.includes(st.exercise_id) && st.weight_kg > allTimeSquat) allTimeSquat = st.weight_kg;
-          if (deadliftExIds.includes(st.exercise_id) && st.weight_kg > allTimeDead) allTimeDead = st.weight_kg;
-        }
+        const allTimeMax = computeBigThreeMaxFromSets(allSets, allExercises);
+        const allTimeBench = allTimeMax.bench;
+        const allTimeSquat = allTimeMax.squat;
+        const allTimeDead = allTimeMax.deadlift;
 
         const validBwList = bwList.filter(
           (b) => b && typeof b.weight_kg === "number" && isFinite(b.weight_kg) && b.weight_kg > 0
@@ -312,27 +281,17 @@ export default function AnalyticsPage() {
               .map((s) => s.id)
           );
           const mSets = allSets.filter((st) => mSessIds.has(st.session_id));
-
-          let maxBench = 0;
-          let maxSquat = 0;
-          let maxDeadlift = 0;
-
-          for (const st of mSets) {
-            if (!st || typeof st.weight_kg !== "number") continue;
-            if (benchExIds.includes(st.exercise_id) && st.weight_kg > maxBench) maxBench = st.weight_kg;
-            if (squatExIds.includes(st.exercise_id) && st.weight_kg > maxSquat) maxSquat = st.weight_kg;
-            if (deadliftExIds.includes(st.exercise_id) && st.weight_kg > maxDeadlift) maxDeadlift = st.weight_kg;
-          }
+          const monthMax = computeBigThreeMaxFromSets(mSets, allExercises);
 
           const parts = (mk || "").split("-");
           const label = parts.length > 1 ? `${parseInt(parts[1] || "1", 10)}月` : mk;
           trendList.push({
             monthKey: mk,
             monthLabel: label,
-            bench: maxBench,
-            squat: maxSquat,
-            deadlift: maxDeadlift,
-            total: maxBench + maxSquat + maxDeadlift,
+            bench: monthMax.bench,
+            squat: monthMax.squat,
+            deadlift: monthMax.deadlift,
+            total: monthMax.total,
           });
         }
         setMonthlyTrend(trendList);

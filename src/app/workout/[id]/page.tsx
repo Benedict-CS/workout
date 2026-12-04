@@ -43,7 +43,6 @@ import {
   refreshFromCloud,
   upsertCloudSession,
   bulkUpsertCloudSessions,
-  deleteCloudSession,
   upsertCloudExercise,
   upsertCloudSets,
   deleteCloudSets,
@@ -51,6 +50,7 @@ import {
   HIDDEN_LEGACY_EXERCISE_IDS,
 } from "@/lib/db/cloud";
 import {
+  deleteSessionAndReconcile,
   getLastExerciseSets,
   getPreviousSessionTemplate,
 } from "@/lib/db/crud";
@@ -1541,19 +1541,18 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 微調單一組數順序 (組數上移 / 下移，僅在所屬動作段落內移動)
+  // 微調單一組數順序 (組數上移 / 下移，僅在所屬動作段落與同一區段內移動，熱身與正式組互不跨區)
   async function handleMoveSet(setId: string, direction: "up" | "down") {
     const block = setsByExercise.find((b) => b.sets.some((s) => s.id === setId));
     if (!block) return;
     const exSets = block.sets;
     const currIdx = exSets.findIndex((s) => s.id === setId);
     if (currIdx < 0) return;
-    if (direction === "up" && currIdx === 0) return;
-    if (direction === "down" && currIdx === exSets.length - 1) return;
     const targetSet = exSets[currIdx];
-
     const swapIdx = direction === "up" ? currIdx - 1 : currIdx + 1;
+    if (swapIdx < 0 || swapIdx >= exSets.length) return;
     const otherSet = exSets[swapIdx];
+    if (isWarmupOrActivation(targetSet) !== isWarmupOrActivation(otherSet)) return;
 
     const targetOrder = targetSet.set_order;
     const otherOrder = otherSet.set_order;
@@ -1767,7 +1766,7 @@ export default function WorkoutDetailPage({
     }
 
     try {
-      await deleteCloudSession(id);
+      await deleteSessionAndReconcile(id);
       updateActiveSessionStorage();
       router.push("/");
     } catch (err: any) {
@@ -1940,7 +1939,9 @@ export default function WorkoutDetailPage({
   async function handleDeleteSet(setId: string) {
     if (!confirm("確定刪除此組？")) return;
     const prevSets = sets;
-    const remaining = prevSets.filter((s) => s.id !== setId);
+    const remaining = [...prevSets]
+      .filter((s) => s.id !== setId)
+      .sort((a, b) => a.set_order - b.set_order);
     const now = new Date().toISOString();
     const reordered: SetItem[] = remaining.map((s, idx) => ({
       ...s,
@@ -2256,7 +2257,7 @@ export default function WorkoutDetailPage({
   async function handleDeleteEntireSession() {
     if (!confirm(`確定要刪除這場訓練【${session?.display_title}】嗎？`)) return;
     try {
-      await deleteCloudSession(id);
+      await deleteSessionAndReconcile(id);
       updateActiveSessionStorage();
       router.push("/");
     } catch (err: any) {
@@ -2680,6 +2681,9 @@ export default function WorkoutDetailPage({
                     const matchingGhost = getMatchingGhostSet(s, exSets, ghostSets);
                     const isPR = isSetNewPR(s, exIdx);
                     const isRecentPR = recentPRSetId === s.id;
+                    const displayStr = cleanSetDisplay(s, exercise);
+                    const canMoveUp = sIdx > 0 && isWarmup === isWarmupOrActivation(exSets[sIdx - 1]);
+                    const canMoveDown = sIdx < exSets.length - 1 && isWarmup === isWarmupOrActivation(exSets[sIdx + 1]);
 
                     return (
                       <div
@@ -2738,9 +2742,9 @@ export default function WorkoutDetailPage({
                           {/* 重量文字：稍微放大至 text-sm，允許換行不截斷 */}
                           <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 flex-wrap">
                             <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
-                              {cleanSetDisplay(s, exercise)}
+                              {displayStr}
                             </span>
-                            {s.notes && (
+                            {s.notes && !displayStr.includes(s.notes) && (
                               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
                                 💬 {s.notes}
                               </span>
@@ -2761,7 +2765,7 @@ export default function WorkoutDetailPage({
                             )}
                             <button
                               type="button"
-                              disabled={sIdx === 0}
+                              disabled={!canMoveUp}
                               onClick={() => handleMoveSet(s.id, "up")}
                               className="text-gray-500 hover:text-white disabled:opacity-20 p-0.5 sm:p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
                               title="此組上移"
@@ -2770,7 +2774,7 @@ export default function WorkoutDetailPage({
                             </button>
                             <button
                               type="button"
-                              disabled={sIdx === exSets.length - 1}
+                              disabled={!canMoveDown}
                               onClick={() => handleMoveSet(s.id, "down")}
                               className="text-gray-500 hover:text-white disabled:opacity-20 p-0.5 sm:p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
                               title="此組下移"

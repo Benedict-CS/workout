@@ -266,7 +266,7 @@ export default function ExercisesPage() {
         if (canonicalId === ex.id && !allExIds.includes(legacyId)) allExIds.push(legacyId);
       }
       const matchingSets = snap.sets.filter(
-        (s) => !s.deleted_at && allExIds.includes(s.exercise_id)
+        (s) => !s.deleted_at && s.is_completed !== false && allExIds.includes(s.exercise_id)
       );
 
       const sessionIds = new Set(matchingSets.map((s) => s.session_id));
