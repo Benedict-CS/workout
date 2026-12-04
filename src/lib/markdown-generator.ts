@@ -3,6 +3,7 @@ import {
   cleanSessionTitle,
   computeMonthlyIndices,
   getExerciseDisplayName,
+  groupSetsIntoExerciseBlocks,
   isWarmupOrActivationSet,
   normalizeSessionSets,
 } from "./workout-utils";
@@ -69,38 +70,21 @@ export function formatSessionToMarkdown(
     return lines.join("\n");
   }
 
-  // 依動作群組化（先依 set_order 嚴格正序排列，並標準化背部坐姿划船機為寬握與窄握）
+  // 依 set_order 順序將連續同動作群組為段落（支援同一動作於訓練不同時段多次出現，並維持背部寬/窄握相容正規化）
   const sortedInputSets = normalizeSessionSets(sets, session.target_muscle, session.display_title);
-  const groupedSets: { exercise: Exercise | undefined; sets: SetItem[] }[] = [];
-  const exerciseIdOrder: string[] = [];
-
-  for (const s of sortedInputSets) {
-    if (!exerciseIdOrder.includes(s.exercise_id)) {
-      exerciseIdOrder.push(s.exercise_id);
-    }
-  }
-
-  for (const exId of exerciseIdOrder) {
-    const ex = exMap.get(exId) || {
-      id: exId,
-      name: getExerciseDisplayName(exId, exMap),
-      muscle_group: "背",
-      weight_type: "machine_single",
-      created_at: "",
-      updated_at: "",
-      sync_status: "synced",
-    };
-    const exSets = sortedInputSets.filter((s) => s.exercise_id === exId);
-    // 嚴格排序：熱身/激發組永遠在最前面，正式組依序排在後方！
-    const sortedSets = [...exSets].sort((a, b) => {
-      const aW = isWarmupOrActivationSet(a);
-      const bW = isWarmupOrActivationSet(b);
-      if (aW && !bW) return -1;
-      if (!aW && bW) return 1;
-      return a.set_order - b.set_order;
+  const groupedSets: { exercise: Exercise | undefined; sets: SetItem[] }[] =
+    groupSetsIntoExerciseBlocks(sortedInputSets).map((block) => {
+      const ex = exMap.get(block.exercise_id) || {
+        id: block.exercise_id,
+        name: getExerciseDisplayName(block.exercise_id, exMap),
+        muscle_group: "背",
+        weight_type: "machine_single",
+        created_at: "",
+        updated_at: "",
+        sync_status: "synced",
+      };
+      return { exercise: ex, sets: block.sets };
     });
-    groupedSets.push({ exercise: ex, sets: sortedSets });
-  }
 
   const lines: string[] = [];
   lines.push("<details>");
@@ -239,16 +223,11 @@ export function formatSessionToPlainText(
   }
 
   const sortedSets = normalizeSessionSets(sets, session.target_muscle, session.display_title);
-  const exerciseIdOrder: string[] = [];
-  for (const s of sortedSets) {
-    if (!exerciseIdOrder.includes(s.exercise_id)) {
-      exerciseIdOrder.push(s.exercise_id);
-    }
-  }
+  const blocks = groupSetsIntoExerciseBlocks(sortedSets);
 
-  for (const exId of exerciseIdOrder) {
-    const exName = getExerciseDisplayName(exId, exMap);
-    const exSets = sortedSets.filter((s) => s.exercise_id === exId);
+  for (const block of blocks) {
+    const exName = getExerciseDisplayName(block.exercise_id, exMap);
+    const exSets = block.sets;
 
     const setSummaries: string[] = [];
     for (const s of exSets) {

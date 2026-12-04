@@ -24,7 +24,7 @@ import {
   upsertCloudSets,
 } from "@/lib/db/cloud";
 import { getPreviousSessionTemplate } from "@/lib/db/crud";
-import { cleanSessionTitle, getLocalDateString, isWarmupOrActivationSet } from "@/lib/workout-utils";
+import { cleanSessionTitle, getLocalDateString, groupSetsIntoExerciseBlocks, isWarmupOrActivationSet } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
 
 // 地點膠囊預設
@@ -221,20 +221,14 @@ function NewWorkoutForm() {
     }
   }
 
-  // 整理複製上次菜單的動作與組數結構
+  // 整理複製上次菜單的動作與組數結構 (按連續段落切分，保留同動作在不同時段重複出現的順序)
   const groupedTemplateExercises = useMemo(() => {
     if (!prevTemplate) return [];
-    const setsByExercise = new Map<string, SetItem[]>();
-    for (const set of prevTemplate.sets) {
-      const list = setsByExercise.get(set.exercise_id) || [];
-      list.push(set);
-      setsByExercise.set(set.exercise_id, list);
-    }
-
-    return prevTemplate.exerciseIds.map((exId) => ({
-      exerciseId: exId,
-      exercise: exercisesMap[exId],
-      sets: setsByExercise.get(exId) || [],
+    return groupSetsIntoExerciseBlocks(prevTemplate.sets).map((block, idx) => ({
+      blockKey: block.sets[0]?.id || `${block.exercise_id}-${idx}`,
+      exerciseId: block.exercise_id,
+      exercise: exercisesMap[block.exercise_id],
+      sets: block.sets,
     }));
   }, [prevTemplate, exercisesMap]);
 
@@ -403,16 +397,21 @@ function NewWorkoutForm() {
 
       // 若使用者勾選「沿用上一次菜單結構」，自動帶入組數（清除舊組數的休/補/遞減/力竭修飾詞）
       if (clonePrevMenu && prevTemplate && prevTemplate.sets.length > 0) {
-        const formalCountByEx = new Map<string, number>();
-        const newSets: SetItem[] = prevTemplate.sets.map((s, idx) => {
+        const sortedTemplateSets = [...prevTemplate.sets].sort((a, b) => a.set_order - b.set_order);
+        let prevExId = "";
+        let blockFormalIdx = 0;
+        const newSets: SetItem[] = sortedTemplateSets.map((s, idx) => {
+          if (s.exercise_id !== prevExId) {
+            prevExId = s.exercise_id;
+            blockFormalIdx = 0;
+          }
           const isWarmup = isWarmupOrActivationSet(s);
           let cleanRawText: string;
           if (isWarmup) {
             cleanRawText = `${s.weight_kg}Kg x${s.reps} 熱身`;
           } else {
-            const formalIdx = (formalCountByEx.get(s.exercise_id) || 0) + 1;
-            formalCountByEx.set(s.exercise_id, formalIdx);
-            cleanRawText = `set ${formalIdx}: ${s.weight_kg}Kg x${s.reps}`;
+            blockFormalIdx += 1;
+            cleanRawText = `set ${blockFormalIdx}: ${s.weight_kg}Kg x${s.reps}`;
           }
 
           return {
@@ -740,9 +739,9 @@ function NewWorkoutForm() {
                 </div>
 
                 <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                  {groupedTemplateExercises.map(({ exerciseId, exercise, sets }) => (
+                  {groupedTemplateExercises.map(({ blockKey, exercise, sets }) => (
                     <div
-                      key={exerciseId}
+                      key={blockKey}
                       className="bg-[#121520] border border-[#262b3d] rounded-xl p-2.5 space-y-1.5 hover:border-gray-600 transition-colors"
                     >
                       <div className="flex items-center justify-between">

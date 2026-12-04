@@ -60,9 +60,11 @@ import {
   cleanSessionTitle,
   collectReconciledMonthSessions,
   computeMonthlyIndices,
+  findContiguousBlockSets,
   getPrimaryMuscle,
   getExerciseDisplayName,
   getLocalDateString,
+  groupSetsIntoExerciseBlocks,
   isAssistedExercise,
   isWarmupOrActivationSet,
 } from "@/lib/workout-utils";
@@ -214,6 +216,8 @@ export default function WorkoutDetailPage({
   // 動作列表過濾與搜尋 (支援在訓練中自由跨部位選動作，如練腿加練肩)
   const [dockMuscleFilter, setDockMuscleFilter] = useState<string>("default");
   const [dockExerciseSearch, setDockExerciseSearch] = useState<string>("");
+  // 當選取的動作在前面段落已做過，預設為「在本次訓練最後追加為新段落」（如收尾挑戰組），亦可切換補入前段
+  const [dockAppendMode, setDockAppendMode] = useState<"append_end" | "backfill_block">("append_end");
 
   // 做組打勾完成後的快速休息氣泡
   const [restPromptSetId, setRestPromptSetId] = useState<string | null>(null);
@@ -228,6 +232,7 @@ export default function WorkoutDetailPage({
   // 替換動作 Modal
   const [showSwapModal, setShowSwapModal] = useState(false);
   const [swapSourceExercise, setSwapSourceExercise] = useState<Exercise | null>(null);
+  const [swapTargetSetIds, setSwapTargetSetIds] = useState<string[]>([]);
   const [swapSearchQuery, setSwapSearchQuery] = useState("");
   const [swapMuscleFilter, setSwapMuscleFilter] = useState<string>("default");
   const [sessionNotFound, setSessionNotFound] = useState(false);
@@ -658,6 +663,7 @@ export default function WorkoutDetailPage({
   // 切換動作時智慧預填 (若為全新動作或跨部位動作，自動即時從歷史紀錄抓取上次重量與次數預填)
   async function handleSelectExercise(exId: string) {
     setSelectedExId(exId);
+    setDockAppendMode("append_end");
     setInputSubFields([]);
     void ensureExercisePRLoaded(exId);
     const existingSets = sets.filter((s) => s.exercise_id === exId);
@@ -724,8 +730,8 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 開啟替換動作 Modal (現場器材有人用時一鍵替換)
-  function handleOpenSwapModal(ex?: Exercise, fallbackExId?: string) {
+  // 開啟替換動作 Modal (現場器材有人用時一鍵替換該動作段落)
+  function handleOpenSwapModal(ex?: Exercise, blockSetIds?: string[], fallbackExId?: string) {
     const resolvedId = ex?.id || fallbackExId;
     if (!resolvedId) return;
     const targetEx: Exercise = ex || {
@@ -738,29 +744,28 @@ export default function WorkoutDetailPage({
       sync_status: "synced",
     };
     setSwapSourceExercise(targetEx);
+    setSwapTargetSetIds(blockSetIds || []);
     setSwapSearchQuery("");
     setSwapMuscleFilter("default");
     setShowSwapModal(true);
   }
 
-  // 確認替換動作：將原動作替換為新動作，智慧重設組數重量為新動作的歷史水準，防止把推蹬機 90Kg 誤套到腿彎舉
+  // 確認替換動作：僅替換指定動作段落的組數，智慧重設重量為新動作歷史水準
   async function handleConfirmSwapExercise(newEx: Exercise) {
     if (!swapSourceExercise || swapSourceExercise.id === newEx.id) {
       setShowSwapModal(false);
+      setSwapTargetSetIds([]);
       return;
     }
 
     const oldExId = swapSourceExercise.id;
-    const targetSets = sets.filter((s) => s.exercise_id === oldExId);
+    const targetSets =
+      swapTargetSetIds.length > 0
+        ? sets.filter((s) => swapTargetSetIds.includes(s.id))
+        : sets.filter((s) => s.exercise_id === oldExId);
     if (targetSets.length === 0) {
       setShowSwapModal(false);
-      return;
-    }
-
-    // 防呆：禁止替換為當前訓練已存在的動作（防止把兩個動作的組數攪拌在一起）
-    const alreadyExists = sets.some((s) => s.exercise_id === newEx.id && s.exercise_id !== oldExId);
-    if (alreadyExists) {
-      alert(`【${newEx.name}】已存在於本次訓練中！\n請選擇其他尚未加入菜單的器材或動作進行替換。`);
+      setSwapTargetSetIds([]);
       return;
     }
 
@@ -841,6 +846,7 @@ export default function WorkoutDetailPage({
 
     setShowSwapModal(false);
     setSwapSourceExercise(null);
+    setSwapTargetSetIds([]);
   }
 
   // 現場自訂建立新動作 (如啞鈴側平舉) 並直接選取
@@ -1010,24 +1016,43 @@ export default function WorkoutDetailPage({
 
     try {
       const weightNum = parseFloat(inputWeight) || 0;
-      const exSets = prevSets.filter((s) => s.exercise_id === selectedExId);
+      const sortedPrev = [...prevSets].sort((a, b) => a.set_order - b.set_order);
+      const blocks = groupSetsIntoExerciseBlocks(sortedPrev);
+      const lastBlock = blocks[blocks.length - 1];
+      const isContinuingLastBlock = lastBlock?.exercise_id === selectedExId;
+      const earlierMatchingBlocks = blocks
+        .slice(0, -1)
+        .filter((b) => b.exercise_id === selectedExId);
 
-      const maxOrder = prevSets.reduce((max, s) => Math.max(max, s.set_order), 0);
+      // 決定要追加至哪一個段落：
+      // 1) 若當前最後一個段落就是同一動作 -> 繼續加入該段落（熱身組插入該段熱身區，正式組加到最後）
+      // 2) 若前面做過此動作且中間隔了其他動作 -> 預設在本次訓練最後開立一個獨立新段落（如收尾挑戰組），
+      //    僅當使用者主動選擇「補入前段」時才插入前面的段落。
+      const targetBackfillBlock =
+        !isContinuingLastBlock &&
+        dockAppendMode === "backfill_block" &&
+        earlierMatchingBlocks.length > 0
+          ? earlierMatchingBlocks[earlierMatchingBlocks.length - 1]
+          : null;
+      const activeBlock = isContinuingLastBlock ? lastBlock : targetBackfillBlock;
+      const exSets = activeBlock ? activeBlock.sets : [];
+
+      const maxOrder = sortedPrev.reduce((max, s) => Math.max(max, s.set_order), 0);
       let targetOrder = maxOrder + 1;
-      if (inputType === "warmup") {
-        const lastWarmup = exSets.filter((s) => isWarmupOrActivation(s)).pop();
-        if (lastWarmup) {
-          targetOrder = lastWarmup.set_order + 1;
-        } else if (exSets.length > 0) {
-          targetOrder = exSets[0].set_order;
-        }
-      } else {
-        if (exSets.length > 0) {
-          targetOrder = exSets[exSets.length - 1].set_order + 1;
+      if (activeBlock && exSets.length > 0) {
+        if (inputType === "warmup") {
+          const warmupSets = exSets.filter((s) => isWarmupOrActivation(s));
+          if (warmupSets.length > 0) {
+            targetOrder = Math.max(...warmupSets.map((s) => s.set_order)) + 1;
+          } else {
+            targetOrder = Math.min(...exSets.map((s) => s.set_order));
+          }
+        } else if (!isContinuingLastBlock) {
+          targetOrder = Math.max(...exSets.map((s) => s.set_order)) + 1;
         }
       }
 
-      const setsToShift = prevSets.filter((s) => s.set_order >= targetOrder);
+      const setsToShift = sortedPrev.filter((s) => s.set_order >= targetOrder);
       const shiftedUpdated: SetItem[] = setsToShift.map((s) => ({
         ...s,
         set_order: s.set_order + 1,
@@ -1092,6 +1117,7 @@ export default function WorkoutDetailPage({
 
       setInputSubFields([]);
       setInputNotes("");
+      setDockAppendMode("append_end");
 
       await upsertCloudSets([...shiftedUpdated, newSet]);
     } catch (err: any) {
@@ -1123,10 +1149,17 @@ export default function WorkoutDetailPage({
 
     try {
       const last = exSets[exSets.length - 1];
+      const blocks = groupSetsIntoExerciseBlocks(prevSets);
+      const lastBlock = blocks[blocks.length - 1];
+      const isContinuingLast = lastBlock?.exercise_id === selectedExId;
 
       const maxOrder = prevSets.reduce((max, s) => Math.max(max, s.set_order), 0);
       const newOrder = maxOrder + 1;
-      const formalIndex = isWarmupOrActivation(last) ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
+      const formalIndex = isWarmupOrActivation(last)
+        ? 0
+        : isContinuingLast
+        ? lastBlock.sets.filter((s) => !isWarmupOrActivation(s)).length + 1
+        : 1;
       const raw = formatSetRawText(
         formalIndex,
         last.set_type,
@@ -1268,8 +1301,8 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 快速複製該動作上一組多做一組 (0.5秒極速加組，防重複快點)
-  async function handleAddOneMoreSet(last: SetItem) {
+  // 快速複製該動作段落上一組多做一組 (0.5秒極速加組，防重複快點)
+  async function handleAddOneMoreSet(last: SetItem, blockSets?: SetItem[]) {
     if (isSavingSetRef.current) return;
     if (!last) return;
 
@@ -1279,7 +1312,13 @@ export default function WorkoutDetailPage({
     let createdSetId = "";
 
     try {
-      const exSets = prevSets.filter((s) => s.exercise_id === last.exercise_id);
+      const targetBlockSets =
+        blockSets && blockSets.length > 0
+          ? blockSets
+          : findContiguousBlockSets(prevSets, last.id);
+      const exSets = targetBlockSets.length > 0
+        ? targetBlockSets
+        : prevSets.filter((s) => s.exercise_id === last.exercise_id);
       const formalIndex = isWarmupOrActivation(last) ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
       const raw = formatSetRawText(
         formalIndex,
@@ -1308,9 +1347,11 @@ export default function WorkoutDetailPage({
       };
       createdSetId = newSet.id;
 
-      // 插入在該動作最後一組之後，並重新計算全體 set_order
-      const lastIdx = prevSets.findIndex((s) => s.id === last.id);
-      const newSetsList = [...prevSets];
+      // 插入在該動作段落最後一組之後，並重新計算全體 set_order
+      const sortedPrev = [...prevSets].sort((a, b) => a.set_order - b.set_order);
+      const blockLastByOrder = [...exSets].sort((a, b) => a.set_order - b.set_order).pop() || last;
+      const lastIdx = sortedPrev.findIndex((s) => s.id === blockLastByOrder.id);
+      const newSetsList = [...sortedPrev];
       if (lastIdx !== -1) {
         newSetsList.splice(lastIdx + 1, 0, newSet);
       } else {
@@ -1344,40 +1385,40 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 更換動作順序 (上移 / 下移) - 當健身房器材有人使用時可彈性調換
+  // 更換動作段落順序 (上移 / 下移) - 支援同一動作多個段落各自獨立移動
   async function handleMoveExercise(exIdx: number, direction: "up" | "down") {
     const targetIdx = direction === "up" ? exIdx - 1 : exIdx + 1;
     if (targetIdx < 0 || targetIdx >= setsByExercise.length) return;
 
-    const currentOrderIds = setsByExercise
-      .map((item) => item.exercise?.id || item.sets[0]?.exercise_id)
-      .filter(Boolean) as string[];
-    const [movedId] = currentOrderIds.splice(exIdx, 1);
-    currentOrderIds.splice(targetIdx, 0, movedId);
+    const reorderedBlocks = [...setsByExercise];
+    const [movedBlock] = reorderedBlocks.splice(exIdx, 1);
+    reorderedBlocks.splice(targetIdx, 0, movedBlock);
 
-    // 依據調換後的新動作順序，重新編排所有 sets 的 set_order
+    // 依據調換後的新段落順序，重新編排所有 sets 的 set_order
     let currentOrder = 1;
+    const now = new Date().toISOString();
     const newSetsList: SetItem[] = [];
+    const includedIds = new Set<string>();
 
-    for (const exId of currentOrderIds) {
-      const exSets = sets.filter((s) => s.exercise_id === exId);
-      for (const st of exSets) {
+    for (const block of reorderedBlocks) {
+      for (const st of block.sets) {
+        includedIds.add(st.id);
         newSetsList.push({
           ...st,
           set_order: currentOrder++,
-          updated_at: new Date().toISOString(),
-          sync_status: "pending",
+          updated_at: now,
+          sync_status: "synced",
         });
       }
     }
 
     // 補齊未匹配到的組數 (邊緣情況保護)
-    const remainingSets = sets.filter((s) => !currentOrderIds.includes(s.exercise_id));
+    const remainingSets = sets.filter((s) => !includedIds.has(s.id));
     for (const st of remainingSets) {
       newSetsList.push({
         ...st,
         set_order: currentOrder++,
-        updated_at: new Date().toISOString(),
+        updated_at: now,
         sync_status: "synced",
       });
     }
@@ -1390,14 +1431,16 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 微調單一組數順序 (組數上移 / 下移)
+  // 微調單一組數順序 (組數上移 / 下移，僅在所屬動作段落內移動)
   async function handleMoveSet(setId: string, direction: "up" | "down") {
-    const targetSet = sets.find((s) => s.id === setId);
-    if (!targetSet) return;
-    const exSets = sets.filter((s) => s.exercise_id === targetSet.exercise_id);
+    const block = setsByExercise.find((b) => b.sets.some((s) => s.id === setId));
+    if (!block) return;
+    const exSets = block.sets;
     const currIdx = exSets.findIndex((s) => s.id === setId);
     if (currIdx < 0) return;
     if (direction === "up" && currIdx === 0) return;
+    if (direction === "down" && currIdx === exSets.length - 1) return;
+    const targetSet = exSets[currIdx];
     if (direction === "down" && currIdx === exSets.length - 1) return;
 
     const swapIdx = direction === "up" ? currIdx - 1 : currIdx + 1;
@@ -1815,28 +1858,29 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 刪除整個動作組 (包含該動作的所有組數)
-  async function handleDeleteEntireExercise(exId?: string, exName?: string, count?: number) {
-    if (!exId) return;
+  // 刪除指定動作段落 (僅刪除該卡片的組數，不影響同日其他時段的同名動作)
+  async function handleDeleteEntireExercise(blockSets: SetItem[], exName?: string) {
+    if (!blockSets || blockSets.length === 0) return;
     const targetName = exName || "此動作";
-    const toDelete = sets.filter((s) => s.exercise_id === exId);
-    if (toDelete.length === 0) return;
+    const deleteIds = new Set(blockSets.map((s) => s.id));
 
-    if (!confirm(`確定要刪除整個動作【${targetName}】及其所有 ${toDelete.length} 組紀錄嗎？`)) {
+    if (!confirm(`確定要刪除動作段落【${targetName}】及其 ${blockSets.length} 組紀錄嗎？`)) {
       return;
     }
 
-    const remaining = sets.filter((s) => s.exercise_id !== exId);
-    let currentOrder = 1;
-    const reordered: SetItem[] = remaining.map((s) => ({
+    const remaining = [...sets]
+      .filter((s) => !deleteIds.has(s.id))
+      .sort((a, b) => a.set_order - b.set_order);
+    const now = new Date().toISOString();
+    const reordered: SetItem[] = remaining.map((s, idx) => ({
       ...s,
-      set_order: currentOrder++,
-      updated_at: new Date().toISOString(),
+      set_order: idx + 1,
+      updated_at: s.set_order !== idx + 1 ? now : s.updated_at,
       sync_status: "synced" as const,
     }));
 
     try {
-      await deleteCloudSets(toDelete.map((s) => s.id));
+      await deleteCloudSets(blockSets.map((s) => s.id));
       if (reordered.length > 0) {
         await upsertCloudSets(reordered);
       }
@@ -1862,9 +1906,14 @@ export default function WorkoutDetailPage({
     const w = parseFloat(editSetWeight) || 0;
     const r = parseInt(editSetReps, 10) || 0;
 
-    const exSets = sets
-      .filter((s) => s.exercise_id === editingSet.exercise_id)
-      .sort((a, b) => a.set_order - b.set_order);
+    const blockSets = findContiguousBlockSets(sets, editingSet.id);
+    const exSets =
+      blockSets.length > 0
+        ? blockSets
+        : sets
+            .filter((s) => s.exercise_id === editingSet.exercise_id)
+            .sort((a, b) => a.set_order - b.set_order);
+    const blockSetIds = new Set(exSets.map((s) => s.id));
     const previewUpdated: SetItem = {
       ...editingSet,
       set_type: editSetType,
@@ -1905,13 +1954,12 @@ export default function WorkoutDetailPage({
     const toUpdate: SetItem[] = [updated];
 
     // ⭐ 若修改之組數為正式組且重量 > 0：
-    // 使用者若狀態不佳在訓練中調降重量，後續尚未完成的正式組重量上限自動不能超過前一組（自動連動降重）
+    // 使用者若狀態不佳在訓練中調降重量，僅連動同一動作段落內後續尚未完成的正式組，避免誤改收尾挑戰組
     if (isFormal && w > 0) {
-      // 找出同動作在該組之後、且尚未完成的正式組
       const subsequentSets = sets
         .filter(
           (s) =>
-            s.exercise_id === updated.exercise_id &&
+            blockSetIds.has(s.id) &&
             s.set_order > updated.set_order &&
             !isWarmupOrActivation(s) &&
             !isSetCompleted(s, session?.date) &&
@@ -1921,8 +1969,7 @@ export default function WorkoutDetailPage({
 
       for (const nextSet of subsequentSets) {
         if (nextSet.weight_kg > w) {
-          const exSetsAll = sets.filter((item) => item.exercise_id === nextSet.exercise_id);
-          const fIdx = exSetsAll.filter(
+          const fIdx = exSets.filter(
             (item) => !isWarmupOrActivation(item) && item.set_order <= nextSet.set_order
           ).length;
 
@@ -1978,6 +2025,74 @@ export default function WorkoutDetailPage({
         prDetails.prevText,
         updated.id
       );
+    }
+  }
+
+  // 將先前被併入前段的某組紀錄移至本次訓練最後（拆成獨立新動作段落，如收尾挑戰組）
+  async function handleMoveSetToEndAsNewBlock(targetSet: SetItem) {
+    const prevSets = [...sets].sort((a, b) => a.set_order - b.set_order);
+    const others = prevSets.filter((s) => s.id !== targetSet.id);
+    if (others.length === prevSets.length) return;
+
+    const now = new Date().toISOString();
+    const w = parseFloat(editSetWeight) || targetSet.weight_kg;
+    const r = parseInt(editSetReps, 10) || targetSet.reps;
+    const updatedTargetBase: SetItem = {
+      ...targetSet,
+      weight_kg: w,
+      reps: r,
+      set_type: editSetType,
+      sub_fields: editSetSubFields.length > 0 ? editSetSubFields : undefined,
+      rest_pause_detail: editSetSubFields.length > 0 ? JSON.stringify(editSetSubFields) : undefined,
+      notes: editSetNotes || undefined,
+    };
+
+    const reorderedBase = [...others, updatedTargetBase];
+    const blocks = groupSetsIntoExerciseBlocks(
+      reorderedBase.map((s, idx) => ({ ...s, set_order: idx + 1 }))
+    );
+    const lastBlock = blocks[blocks.length - 1];
+    const newFormalIdx = isWarmupOrActivation(updatedTargetBase)
+      ? 0
+      : lastBlock
+      ? lastBlock.sets.filter((s) => !isWarmupOrActivation(s)).length
+      : 1;
+
+    const newRaw = formatSetRawText(
+      newFormalIdx,
+      editSetType,
+      w,
+      r,
+      editSetSubFields,
+      editSetNotes
+    );
+
+    const movedSet: SetItem = {
+      ...updatedTargetBase,
+      raw_text: newRaw,
+      updated_at: now,
+      sync_status: "synced",
+    };
+
+    const finalOrdered: SetItem[] = [...others, movedSet].map((s, idx) => ({
+      ...s,
+      set_order: idx + 1,
+      updated_at: s.id === movedSet.id || s.set_order !== idx + 1 ? now : s.updated_at,
+      sync_status: "synced" as const,
+    }));
+
+    const changedSets = finalOrdered.filter((s) => {
+      if (s.id === movedSet.id) return true;
+      const old = prevSets.find((o) => o.id === s.id);
+      return !old || old.set_order !== s.set_order;
+    });
+
+    try {
+      await upsertCloudSets(changedSets);
+      setSets(finalOrdered);
+      setEditingSet(null);
+    } catch (err: any) {
+      alert(`移動組數至最後失敗：${err?.message || err}`);
     }
   }
 
@@ -2098,27 +2213,12 @@ export default function WorkoutDetailPage({
     );
   }
 
-  // 依動作群組化顯示
-  const setsByExercise: { exercise: Exercise | undefined; sets: SetItem[] }[] = [];
-  const exerciseIdOrder: string[] = [];
-  for (const s of sets) {
-    if (!exerciseIdOrder.includes(s.exercise_id)) {
-      exerciseIdOrder.push(s.exercise_id);
-    }
-  }
-  for (const exId of exerciseIdOrder) {
-    const ex = exercises.find((e) => e.id === exId);
-    const exSets = sets.filter((s) => s.exercise_id === exId);
-    // 動作內組數嚴格排序：熱身組在最前面，正式組依序遞增
-    const sortedSets = [...exSets].sort((a, b) => {
-      const aW = isWarmupOrActivation(a);
-      const bW = isWarmupOrActivation(b);
-      if (aW && !bW) return -1;
-      if (!aW && bW) return 1;
-      return a.set_order - b.set_order;
-    });
-    setsByExercise.push({ exercise: ex, sets: sortedSets });
-  }
+  // 依 set_order 順序群組為連續的動作段落（允許同一動作在不同時段分開出現，不再強迫合併）
+  const setsByExercise: { exercise: Exercise | undefined; sets: SetItem[] }[] =
+    groupSetsIntoExerciseBlocks(sets).map((block) => ({
+      exercise: exercises.find((e) => e.id === block.exercise_id),
+      sets: block.sets,
+    }));
 
   // 訓練整體進度與當前進行中組數（熱身組不計入組數，只統計正式組）
   const formalSets = sets.filter((s) => !isWarmupOrActivation(s));
@@ -2369,7 +2469,7 @@ export default function WorkoutDetailPage({
 
             return (
               <div
-                key={exercise?.id || "unknown"}
+                key={exSets[0]?.id || `${exercise?.id || "unknown"}-${exIdx}`}
                 className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-2.5 shadow-sm"
               >
                 <div className="border-b border-[#262b3d]/60 pb-2 space-y-2">
@@ -2447,25 +2547,24 @@ export default function WorkoutDetailPage({
                       {/* 替換動作按鈕 (現場器材有人用時直接一鍵更換器材/動作，保留組數) */}
                       <button
                         type="button"
-                        onClick={() => handleOpenSwapModal(exercise, exSets[0]?.exercise_id)}
+                        onClick={() => handleOpenSwapModal(exercise, exSets.map((s) => s.id), exSets[0]?.exercise_id)}
                         className="p-1.5 bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
                         title={`替換動作【${exercise?.name || "此動作"}】(保留已排組數)`}
                       >
                         <Repeat className="w-3.5 h-3.5" />
                       </button>
 
-                      {/* 刪除整個動作組按鈕 (一鍵移除此動作與所有組數) */}
+                      {/* 刪除整個動作段落按鈕 (僅移除此卡片段落與組數) */}
                       <button
                         type="button"
                         onClick={() =>
                           handleDeleteEntireExercise(
-                            exercise?.id || exSets[0]?.exercise_id,
-                            exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : undefined),
-                            exSets.length
+                            exSets,
+                            exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : undefined)
                           )
                         }
                         className="p-1.5 bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
-                        title={`刪除整個動作【${exercise?.name || "此動作"}】及所有組數`}
+                        title={`刪除整個動作段落【${exercise?.name || "此動作"}】及所有組數`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -2653,7 +2752,7 @@ export default function WorkoutDetailPage({
                     <div className="pt-1.5 flex justify-end">
                       <button
                         type="button"
-                        onClick={() => handleAddOneMoreSet(exSets[exSets.length - 1])}
+                        onClick={() => handleAddOneMoreSet(exSets[exSets.length - 1], exSets)}
                         className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-sm"
                         title="快速複製上一組的重量與次數加做一組"
                       >
@@ -3212,6 +3311,42 @@ export default function WorkoutDetailPage({
             ))}
           </div>
 
+          {/* 若所選動作在前面段落已做過（中間隔了其他動作），清楚提示將新增在最後並提供一鍵切換 */}
+          {(() => {
+            if (!selectedExId || setsByExercise.length === 0) return null;
+            const lastBlock = setsByExercise[setsByExercise.length - 1];
+            const lastBlockExId = lastBlock?.exercise?.id || lastBlock?.sets[0]?.exercise_id;
+            if (lastBlockExId === selectedExId) return null;
+            let earlierIdx = -1;
+            setsByExercise.forEach((b, idx) => {
+              const bExId = b.exercise?.id || b.sets[0]?.exercise_id;
+              if (bExId === selectedExId && idx < setsByExercise.length - 1) {
+                earlierIdx = idx;
+              }
+            });
+            if (earlierIdx === -1) return null;
+            return (
+              <div className="flex items-center justify-between gap-2 bg-[#181b26] border border-amber-500/35 rounded-xl px-3 py-2 text-[11px]">
+                <span className="text-amber-200/90 font-medium">
+                  {dockAppendMode === "append_end"
+                    ? `前面第 #${earlierIdx + 1} 段已做過此動作，本次將作為最後新段落 (#${setsByExercise.length + 1}) 新增`
+                    : `將補回前面第 #${earlierIdx + 1} 段的最後`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDockAppendMode((m) => (m === "append_end" ? "backfill_block" : "append_end"))
+                  }
+                  className="shrink-0 px-2 py-1 rounded-lg bg-[#12141c] border border-[#262b3d] hover:border-amber-400 text-amber-300 font-bold cursor-pointer"
+                >
+                  {dockAppendMode === "append_end"
+                    ? `改補入 #${earlierIdx + 1} 段`
+                    : `改為最後新增 (#${setsByExercise.length + 1})`}
+                </button>
+              </div>
+            );
+          })()}
+
           {/* 雙核心做組動作按鈕：新增此組 ＋ 快速複製上一組 */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
             <button
@@ -3446,6 +3581,16 @@ export default function WorkoutDetailPage({
               ))}
             </div>
 
+            {sets.length > 1 && editingSet.id !== [...sets].sort((a, b) => a.set_order - b.set_order).pop()?.id && (
+              <button
+                type="button"
+                onClick={() => handleMoveSetToEndAsNewBlock(editingSet)}
+                className="w-full bg-[#181b26] hover:bg-[#202533] border border-emerald-500/40 text-emerald-300 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <span>移到本次訓練最後（拆成獨立新動作段落）</span>
+              </button>
+            )}
+
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => setEditingSet(null)}
@@ -3525,6 +3670,7 @@ export default function WorkoutDetailPage({
                 onClick={() => {
                   setShowSwapModal(false);
                   setSwapSourceExercise(null);
+                  setSwapTargetSetIds([]);
                 }}
                 className="text-gray-400 hover:text-white p-1"
               >
@@ -3590,10 +3736,8 @@ export default function WorkoutDetailPage({
             <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
               {(() => {
                 const query = swapSearchQuery.trim().toLowerCase();
-                const currentSessionExIds = new Set(sets.map((s) => s.exercise_id));
                 const available = exercises.filter((e) => {
                   if (e.id === swapSourceExercise.id) return false;
-                  if (currentSessionExIds.has(e.id)) return false; // 嚴格排除本次訓練已包含的動作，防組數混雜
                   if (HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)) return false;
                   if (query) {
                     return e.name.toLowerCase().includes(query) || e.muscle_group.toLowerCase().includes(query);
@@ -3653,6 +3797,7 @@ export default function WorkoutDetailPage({
                 onClick={() => {
                   setShowSwapModal(false);
                   setSwapSourceExercise(null);
+                  setSwapTargetSetIds([]);
                 }}
                 className="w-full bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
               >

@@ -217,6 +217,51 @@ export function getExerciseDisplayName(exerciseId: string, exercisesMap?: Map<st
   return "動作";
 }
 
+export interface ExerciseSetBlock {
+  exercise_id: string;
+  sets: SetItem[];
+}
+
+/**
+ * 依 set_order 順序將組數分組為「連續的動作段落 (blocks)」：
+ * 同一個動作在同一場訓練的不同時段做多次（例如開頭做槓鈴臥推，最後再補挑戰組）時，
+ * 會各自保留為獨立段落，不會強制併回同一塊；段落內部仍維持熱身組在前、正式組依序在後。
+ */
+export function groupSetsIntoExerciseBlocks(sets: SetItem[]): ExerciseSetBlock[] {
+  const sorted = [...sets].sort((a, b) => a.set_order - b.set_order);
+  const blocks: ExerciseSetBlock[] = [];
+
+  for (const s of sorted) {
+    const lastBlock = blocks[blocks.length - 1];
+    if (lastBlock && lastBlock.exercise_id === s.exercise_id) {
+      lastBlock.sets.push(s);
+    } else {
+      blocks.push({ exercise_id: s.exercise_id, sets: [s] });
+    }
+  }
+
+  for (const block of blocks) {
+    block.sets.sort((a, b) => {
+      const aW = isWarmupOrActivationSet(a);
+      const bW = isWarmupOrActivationSet(b);
+      if (aW && !bW) return -1;
+      if (!aW && bW) return 1;
+      return a.set_order - b.set_order;
+    });
+  }
+
+  return blocks;
+}
+
+/**
+ * 找出包含指定 setId 的連續動作段落組數。
+ */
+export function findContiguousBlockSets(sets: SetItem[], setId: string): SetItem[] {
+  const blocks = groupSetsIntoExerciseBlocks(sets);
+  const found = blocks.find((b) => b.sets.some((s) => s.id === setId));
+  return found ? found.sets : [];
+}
+
 /**
  * 取得本機當前日期的 YYYY-MM-DD 字串 (解決 UTC 與本機時區 00:00~07:59 產生的日期偏差)
  */
