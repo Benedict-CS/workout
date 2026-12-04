@@ -360,4 +360,15 @@ const julyCutoffPR = computeOrderMatchedExercisePR(
 );
 assert.equal(julyCutoffPR, null);
 
+// 9. Drop set export with sub_fields must not duplicate (遞減組) or print JSON notes
+const dropWithSub = mkSet("dr1", "ex-db-incline-bench", 1, 20, 7, {
+  set_type: "drop",
+  sub_fields: [{ mode: "遞減", weight_kg: 17.5, reps: 3 }],
+  notes: '[{"mode":"遞減","weight_kg":17.5,"reps":3}]',
+});
+const dropMd = formatSessionToMarkdown(session, [dropWithSub], exercises, 1);
+assert.ok(dropMd.includes("20Kg x7 + 17.5Kg x3 (遞減組)"));
+assert.ok(!dropMd.includes("(遞減組) (遞減組)"));
+assert.ok(!dropMd.includes('"mode"'));
+
 console.log("workout-blocks tests passed");

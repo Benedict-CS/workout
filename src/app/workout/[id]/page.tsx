@@ -837,7 +837,7 @@ export default function WorkoutDetailPage({
       const ghostForThis = newExGhostSets[idx] || newExGhostSets[newExGhostSets.length - 1];
       const newWeight = ghostForThis ? ghostForThis.weight_kg : 0;
       const newReps = ghostForThis ? ghostForThis.reps : s.reps;
-      const raw = formatSetRawText(idx + 1, s.set_type, newWeight, newReps, [], s.notes || "");
+      const raw = formatSetRawText(idx + 1, s.set_type, newWeight, newReps, [], sanitizeSetNotes(s.notes) || "");
 
       return {
         ...s,
