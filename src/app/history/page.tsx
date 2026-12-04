@@ -43,6 +43,7 @@ import {
   isWarmupOrActivationSet,
   normalizeSessionSets,
   getExerciseDisplayName,
+  groupSetsIntoExerciseBlocks,
   getLocalDateString,
 } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise, BigThreeRecord } from "@/lib/types";
@@ -728,17 +729,24 @@ export default function HistoryPage() {
                   const normalizedSessSets = normalizeSessionSets(sessSets, s.target_muscle, s.display_title);
                   const formalSets = normalizedSessSets.filter((st) => !isWarmupOrActivationSet(st));
 
-                  // 提取這場訓練所做的所有動作與最高重量 (僅統計正式組)
-                  const seenEx = new Map<string, { maxWeight: number; setCount: number }>();
-                  for (const st of normalizedSessSets) {
-                    const name = getExerciseDisplayName(st.exercise_id, exMap);
-                    const cur = seenEx.get(name) || { maxWeight: 0, setCount: 0 };
-                    if (!isWarmupOrActivationSet(st)) {
-                      cur.setCount++;
+                  // 依實際訓練順序提取每個動作段落與最高重量 (支援同一動作在開頭與結尾分開出現)
+                  const blockSummaries = groupSetsIntoExerciseBlocks(normalizedSessSets).map((block, bIdx) => {
+                    const name = getExerciseDisplayName(block.exercise_id, exMap);
+                    let maxWeight = 0;
+                    let setCount = 0;
+                    for (const st of block.sets) {
+                      if (!isWarmupOrActivationSet(st)) {
+                        setCount++;
+                      }
+                      if (st.weight_kg > maxWeight) maxWeight = st.weight_kg;
                     }
-                    if (st.weight_kg > cur.maxWeight) cur.maxWeight = st.weight_kg;
-                    seenEx.set(name, cur);
-                  }
+                    return {
+                      key: block.sets[0]?.id || `${block.exercise_id}-${bIdx}`,
+                      name,
+                      maxWeight,
+                      setCount,
+                    };
+                  });
 
                   return (
                     <div
@@ -819,14 +827,14 @@ export default function HistoryPage() {
                       </div>
 
                       {/* 動作精華列表 */}
-                      {seenEx.size > 0 && (
+                      {blockSummaries.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#262b3d]/60">
-                          {Array.from(seenEx.entries()).map(([name, data]) => (
+                          {blockSummaries.map((data) => (
                             <span
-                              key={name}
+                              key={data.key}
                               className="text-[11px] bg-[#12141c] border border-[#262b3d] px-2 py-0.5 rounded-lg text-gray-300"
                             >
-                              <strong className="text-white">{name}</strong>
+                              <strong className="text-white">{data.name}</strong>
                               {data.maxWeight > 0 ? ` ${data.maxWeight}Kg` : ""}
                               {s.target_muscle !== "游泳" && (
                                 <span className="text-gray-500 ml-1">({data.setCount > 0 ? `${data.setCount}組` : "熱身"})</span>
