@@ -1466,7 +1466,8 @@ export default function WorkoutDetailPage({
     reorderedBlocks.splice(targetIdx, 0, movedBlock);
 
     const firstIndexChanged = exIdx === 0 || targetIdx === 0;
-    const oldFirstTargetIdx = exIdx === 0 ? targetIdx : 0;
+    // 無論是「第1個下移 (0->1)」或「第2個上移 (1->0)」，原本的第1個動作在調換後必定落在 index 1
+    const oldFirstTargetIdx = 1;
     let updatedBlocks = reorderedBlocks;
     let deletedSetIds: string[] = [];
 

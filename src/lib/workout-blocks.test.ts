@@ -231,6 +231,31 @@ assert.equal(transferPlan.blocks[0].sets[0].set_type, "warmup");
 assert.equal(transferPlan.blocks[0].sets[0].weight_kg, 15);
 assert.equal(transferPlan.blocks[0].sets[1].id, "i1");
 
+// Verify symmetry: moving #2 UP (exIdx=1, targetIdx=0) puts old #1 at index 1 and clears its warmups too
+const moveUpOldFirstIdx = 1;
+const moveUpPlan = planFirstExerciseWarmupTransfer({
+  reorderedBlocks: [
+    { exercise_id: "ex-bench", sets: [mkSet("bf1", "ex-bench", 5, 57, 7, { is_completed: false })] },
+    {
+      exercise_id: "ex-db-incline-bench",
+      sets: [
+        mkSet("iw1", "ex-db-incline-bench", 1, 10, 12, { set_type: "warmup", is_completed: false }),
+        mkSet("if1", "ex-db-incline-bench", 2, 25, 10, { is_completed: false }),
+      ],
+    },
+  ],
+  firstIndexChanged: true,
+  oldFirstTargetIdx: moveUpOldFirstIdx,
+  isSetCompletedFn: (s) => s.is_completed === true,
+  newFirstExercise: exercises[0],
+  historicalFirstBlockSets: histSets.filter((s) => s.session_id === "sess-a" && s.exercise_id === "ex-bench"),
+  sessionId: "sess-today",
+});
+assert.deepEqual(moveUpPlan.deletedSetIds, ["iw1"]);
+assert.equal(moveUpPlan.blocks[1].sets.length, 1);
+assert.equal(moveUpPlan.blocks[1].sets[0].id, "if1");
+assert.ok(moveUpPlan.blocks[0].sets.some((s) => s.set_type === "warmup"));
+
 // Fallback progressive warmup when moving an exercise with no historical #1 warmups
 const fallbackPlan = planFirstExerciseWarmupTransfer({
   reorderedBlocks: [
