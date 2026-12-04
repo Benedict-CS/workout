@@ -28,6 +28,7 @@ import {
   isWarmupOrActivationSet,
   normalizeSessionSets,
   getExerciseDisplayName,
+  groupSetsIntoExerciseBlocks,
   getLocalDateString,
 } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
@@ -714,16 +715,8 @@ export default function HomePage() {
                 const normalizedSessSets = normalizeSessionSets(sessSets, sess.target_muscle, sess.display_title);
                 const formalSets = normalizedSessSets.filter((st) => !isWarmupOrActivationSet(st));
 
-                // 依動作群組分類組數（嚴格依 set_order 順序，確保與現場訓練先後次序 100% 一致）
-                const exMap = new Map<string, SetItem[]>();
-                const exOrder: string[] = [];
-                for (const st of normalizedSessSets) {
-                  if (!exMap.has(st.exercise_id)) {
-                    exMap.set(st.exercise_id, []);
-                    exOrder.push(st.exercise_id);
-                  }
-                  exMap.get(st.exercise_id)!.push(st);
-                }
+                // 依 set_order 順序拆分為連續的動作段落（保留同動作在開頭與收尾出現的獨立段落）
+                const exBlocks = groupSetsIntoExerciseBlocks(normalizedSessSets);
 
                 const computedIdx = monthlyIndicesMap.get(sess.id) || sess.monthly_index;
                 const cleanedTitle = cleanSessionTitle(sess.display_title, sess.target_muscle, computedIdx);
@@ -798,23 +791,23 @@ export default function HomePage() {
                           </div>
 
                           {/* 動作預覽膠囊 (未展開時顯示動作名稱與組數，一眼掌握練了什麼) */}
-                          {!isExpanded && exOrder.length > 0 && sess.target_muscle !== "游泳" && (
+                          {!isExpanded && exBlocks.length > 0 && sess.target_muscle !== "游泳" && (
                             <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                              {exOrder.slice(0, 4).map((exId) => {
-                                const exName = getExerciseDisplayName(exId, exercisesMap);
-                                const count = exMap.get(exId)?.filter((s) => !isWarmupOrActivationSet(s)).length || 0;
+                              {exBlocks.slice(0, 4).map((block, bIdx) => {
+                                const exName = getExerciseDisplayName(block.exercise_id, exercisesMap);
+                                const count = block.sets.filter((s) => !isWarmupOrActivationSet(s)).length;
                                 return (
                                   <span
-                                    key={exId}
+                                    key={block.sets[0]?.id || `${block.exercise_id}-${bIdx}`}
                                     className="text-[10px] text-gray-400 bg-[#12141c] border border-[#262b3d]/80 px-1.5 py-0.5 rounded"
                                   >
                                     {exName} {count > 0 && <span className="text-gray-500 font-mono font-bold">×{count}</span>}
                                   </span>
                                 );
                               })}
-                              {exOrder.length > 4 && (
+                              {exBlocks.length > 4 && (
                                 <span className="text-[10px] text-gray-500">
-                                  +{exOrder.length - 4}動作
+                                  +{exBlocks.length - 4}動作
                                 </span>
                               )}
                             </div>
@@ -864,18 +857,18 @@ export default function HomePage() {
                     {/* 展開詳情區：直接在原地顯示各動作與組數 */}
                     {isExpanded && (
                       <div className="px-4 py-3 bg-[#0f1118] border-t border-[#262b3d]/60 space-y-3 animate-in fade-in duration-150">
-                        {exOrder.length === 0 ? (
+                        {exBlocks.length === 0 ? (
                           <div className="text-gray-500 text-xs py-2">
                             尚無詳細組數紀錄
                           </div>
                         ) : (
                           <div className="space-y-3">
-                            {exOrder.map((exId) => {
-                              const exSets = exMap.get(exId) || [];
-                              const exName = getExerciseDisplayName(exId, exercisesMap);
+                            {exBlocks.map((block, bIdx) => {
+                              const exSets = block.sets;
+                              const exName = getExerciseDisplayName(block.exercise_id, exercisesMap);
 
                               return (
-                                <div key={exId} className="space-y-1">
+                                <div key={exSets[0]?.id || `${block.exercise_id}-${bIdx}`} className="space-y-1">
                                   <div className="font-bold text-emerald-400 text-[13px] sm:text-sm flex items-center gap-1.5">
                                     <span>•</span>
                                     <span>{exName}：</span>
@@ -888,11 +881,7 @@ export default function HomePage() {
                                         : (st.weight_kg > 0 ? `${st.weight_kg}Kg x${st.reps}` : `x${st.reps}`);
 
                                       let displayText = "";
-                                      const isWarmupOrTest =
-                                        st.set_type === "warmup" ||
-                                        cleanBody.includes("熱身") ||
-                                        cleanBody.includes("激發") ||
-                                        cleanBody.includes("試重");
+                                      const isWarmupOrTest = isWarmupOrActivationSet(st);
 
                                       if (sess.target_muscle === "游泳") {
                                         displayText = cleanBody;
@@ -901,16 +890,10 @@ export default function HomePage() {
                                           ? cleanBody
                                           : `${cleanBody} 熱身`;
                                       } else {
-                                        // 正式組：依據在該動作中的位置重新順序編號 (set 1, set 2, set 3...)
+                                        // 正式組：依據在該動作段落中的位置重新順序編號 (set 1, set 2, set 3...)
                                         const formalIndex = exSets
                                           .slice(0, sIdx + 1)
-                                          .filter(
-                                            (s) =>
-                                              s.set_type !== "warmup" &&
-                                              !s.raw_text?.includes("熱身") &&
-                                              !s.raw_text?.includes("激發") &&
-                                              !s.raw_text?.includes("試重")
-                                          ).length;
+                                          .filter((s) => !isWarmupOrActivationSet(s)).length;
                                         displayText = `set ${formalIndex}: ${cleanBody}`;
                                       }
 

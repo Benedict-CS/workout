@@ -712,7 +712,7 @@ function NewWorkoutForm() {
                   <p className="text-[11px] text-gray-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                     <span className="text-cyan-400 font-bold">📍 {prevTemplate.session.location || location}</span>
                     <span>• {prevTemplate.session.date}</span>
-                    <span>• 共 {prevTemplate.exerciseIds.length} 個動作、{prevTemplate.sets.length} 組</span>
+                    <span>• 共 {groupedTemplateExercises.length} 個動作、{prevTemplate.sets.length} 組</span>
                   </p>
                 </div>
               </div>
@@ -734,7 +734,7 @@ function NewWorkoutForm() {
                     <span>即將複製的動作與目標負重：</span>
                   </span>
                   <span className="text-emerald-400 font-bold">
-                    {prevTemplate.exerciseIds.length} 動作 / {prevTemplate.sets.length} 組
+                    {groupedTemplateExercises.length} 動作 / {prevTemplate.sets.length} 組
                   </span>
                 </div>
 

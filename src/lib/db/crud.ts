@@ -1,4 +1,9 @@
-import { compareSessionsChronological } from "@/lib/workout-utils";
+import {
+  compareSessionsChronological,
+  findLastRankMatchedBlock,
+  groupSetsIntoExerciseBlocks,
+  normalizeSessionSets,
+} from "@/lib/workout-utils";
 import { fetchCloudSnapshot, resolveCanonicalExerciseId } from "./cloud";
 import type {
   Exercise,
@@ -40,60 +45,29 @@ export async function getLatestBigThree(): Promise<BigThreeRecord | undefined> {
 }
 
 /**
- * 取得某個動作「上一次訓練」的所有組數，用於現場對照突破目標
- * 支援傳入 preferredLocation (優先匹配同健身房，如交大健身房 vs 三健客，杜絕機器槓桿比與插銷重量落差)
+ * 取得某個動作「上一次訓練」的組數，用於現場對照突破目標
+ * - 支援傳入 targetBlockIndex（0 = 第1個動作，1 = 第2個動作...），嚴格僅與過去「相同順位」的該動作比較，
+ *   杜絕把第1動作(體力滿載)跟過去第2動作(已疲勞)交叉亂比的問題。
+ * - 支援傳入 preferredLocation (優先匹配同健身房，如交大健身房 vs 三健客)
  */
 export async function getLastExerciseSets(
   exerciseId: string,
   excludeSessionId?: string,
-  preferredLocation?: string
-): Promise<{ session: WorkoutSession; sets: SetItem[] } | null> {
+  preferredLocation?: string,
+  targetBlockIndex?: number
+): Promise<{ session: WorkoutSession; sets: SetItem[]; blockIndex: number } | null> {
   const snap = await fetchCloudSnapshot();
-  const targetExId = resolveCanonicalExerciseId(exerciseId);
-
-  const sets = snap.sets.filter(
-    (s) =>
-      !s.deleted_at &&
-      resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
-      s.session_id !== excludeSessionId
-  );
-
-  if (sets.length === 0) return null;
-
-  const sessionIds = new Set(sets.map((s) => s.session_id));
-  const sessions = snap.sessions
-    .filter((s) => !s.deleted_at && sessionIds.has(s.id))
-    .sort(compareSessionsChronological);
-
-  if (sessions.length === 0) return null;
-
-  let lastSession: WorkoutSession | undefined;
-  if (preferredLocation && preferredLocation.trim()) {
-    const normPref = preferredLocation.trim();
-    for (let i = sessions.length - 1; i >= 0; i--) {
-      const s = sessions[i];
-      const match =
-        (s.location && (s.location.includes(normPref) || normPref.includes(s.location))) ||
-        (s.display_title && s.display_title.includes(normPref));
-      if (match) {
-        lastSession = s;
-        break;
-      }
+  return findLastRankMatchedBlock(
+    snap.sessions,
+    snap.sets,
+    exerciseId,
+    resolveCanonicalExerciseId,
+    {
+      excludeSessionId,
+      preferredLocation,
+      targetBlockIndex,
     }
-  }
-
-  if (!lastSession) {
-    lastSession = sessions[sessions.length - 1];
-  }
-
-  const lastSets = sets
-    .filter((s) => s.session_id === lastSession!.id)
-    .sort((a, b) => a.set_order - b.set_order);
-
-  return {
-    session: lastSession,
-    sets: lastSets,
-  };
+  );
 }
 
 /**
@@ -121,12 +95,23 @@ export async function getExerciseHistorySessions(
     .sort(compareSessionsChronological)
     .reverse();
 
-  return sessions.slice(0, limit).map((sess) => ({
-    session: sess,
-    sets: sets
-      .filter((s) => s.session_id === sess.id)
-      .sort((a, b) => a.set_order - b.set_order),
-  }));
+  return sessions.slice(0, limit).map((sess) => {
+    const allSessSets = snap.sets
+      .filter((s) => s.session_id === sess.id && !s.deleted_at)
+      .sort((a, b) => a.set_order - b.set_order);
+    const normalized = normalizeSessionSets(allSessSets, sess.target_muscle, sess.display_title);
+    const blocks = groupSetsIntoExerciseBlocks(normalized);
+    const matchingRanks = blocks
+      .map((b, idx) => (resolveCanonicalExerciseId(b.exercise_id) === targetExId ? idx + 1 : -1))
+      .filter((rank) => rank > 0);
+    return {
+      session: sess,
+      sets: sets
+        .filter((s) => s.session_id === sess.id)
+        .sort((a, b) => a.set_order - b.set_order),
+      rank: matchingRanks[0],
+    };
+  });
 }
 
 /**

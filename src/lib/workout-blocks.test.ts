@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import type { Exercise, SetItem, WorkoutSession } from "./types";
-import { findContiguousBlockSets, groupSetsIntoExerciseBlocks } from "./workout-utils";
+import {
+  computeOrderMatchedExercisePR,
+  findContiguousBlockSets,
+  findLastRankMatchedBlock,
+  groupSetsIntoExerciseBlocks,
+  planFirstExerciseWarmupTransfer,
+} from "./workout-utils";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "./markdown-generator";
 import { parseWorkoutMarkdown } from "./parser/markdown-parser";
 
@@ -10,6 +16,15 @@ const exercises: Exercise[] = [
     name: "槓鈴臥推",
     muscle_group: "胸",
     weight_type: "barbell_total",
+    created_at: "2026-12-04T00:00:00.000Z",
+    updated_at: "2026-12-04T00:00:00.000Z",
+    sync_status: "synced",
+  },
+  {
+    id: "ex-db-incline-bench",
+    name: "啞鈴上斜臥推",
+    muscle_group: "胸",
+    weight_type: "dumbbell_single",
     created_at: "2026-12-04T00:00:00.000Z",
     updated_at: "2026-12-04T00:00:00.000Z",
     sync_status: "synced",
@@ -119,5 +134,136 @@ assert.equal(parsedBlocks[1].exercise_id, "ex-pec-fly");
 assert.equal(parsedBlocks[1].sets.length, 2);
 assert.equal(parsedBlocks[2].exercise_id, "ex-bench");
 assert.equal(parsedBlocks[2].sets.length, 1);
+
+// 5. Rank-matched comparison (1st vs 1st, 2nd vs 2nd, never cross-rank)
+const sessA: WorkoutSession = {
+  ...session,
+  id: "sess-a",
+  date: "2026-11-20",
+  created_at: "2026-11-20T10:00:00.000Z",
+};
+const sessB: WorkoutSession = {
+  ...session,
+  id: "sess-b",
+  date: "2026-11-28",
+  created_at: "2026-11-28T10:00:00.000Z",
+};
+const histSets: SetItem[] = [
+  // Session A: #1 bench (60x8), #2 db-incline (25x10)
+  { ...mkSet("a1", "ex-bench", 1, 60, 8), session_id: "sess-a" },
+  { ...mkSet("a2", "ex-db-incline-bench", 2, 25, 10), session_id: "sess-a" },
+  // Session B (newer): #1 db-incline (27.5x8 with warmup), #2 bench (55x8)
+  {
+    ...mkSet("b0", "ex-db-incline-bench", 1, 15, 10, { set_type: "warmup", raw_text: "15Kg x10 熱身" }),
+    session_id: "sess-b",
+  },
+  { ...mkSet("b1", "ex-db-incline-bench", 2, 27.5, 8), session_id: "sess-b" },
+  { ...mkSet("b2", "ex-bench", 3, 55, 8), session_id: "sess-b" },
+];
+
+const rank0Bench = findLastRankMatchedBlock(
+  [sessA, sessB],
+  histSets,
+  "ex-bench",
+  (x) => x,
+  { excludeSessionId: "sess-today", preferredLocation: "三健客", targetBlockIndex: 0 }
+);
+assert.equal(rank0Bench?.session.id, "sess-a");
+assert.equal(rank0Bench?.sets[0].weight_kg, 60);
+
+const rank1DbIncline = findLastRankMatchedBlock(
+  [sessA, sessB],
+  histSets,
+  "ex-db-incline-bench",
+  (x) => x,
+  { excludeSessionId: "sess-today", preferredLocation: "三健客", targetBlockIndex: 1 }
+);
+assert.equal(rank1DbIncline?.session.id, "sess-a");
+assert.equal(rank1DbIncline?.sets[0].weight_kg, 25);
+
+const rank2Bench = findLastRankMatchedBlock(
+  [sessA, sessB],
+  histSets,
+  "ex-bench",
+  (x) => x,
+  { excludeSessionId: "sess-today", preferredLocation: "三健客", targetBlockIndex: 2 }
+);
+assert.equal(rank2Bench, null);
+
+const prRank1Incline = computeOrderMatchedExercisePR(
+  histSets,
+  [sessA, sessB],
+  exercises,
+  "ex-db-incline-bench",
+  "sess-today",
+  (x) => x,
+  "三健客",
+  1
+);
+assert.equal(prRank1Incline?.bestWeight, 25);
+
+// 6. Warmup transfer when reordering #2 up to #1 before lifting formal sets
+const benchWarmups = [
+  mkSet("w1", "ex-bench", 1, 20, 10, { set_type: "warmup", is_completed: false, raw_text: "20Kg x10 熱身" }),
+  mkSet("w2", "ex-bench", 2, 40, 8, { set_type: "warmup", is_completed: false, raw_text: "40Kg x8 熱身" }),
+  mkSet("f1", "ex-bench", 3, 57, 7, { is_completed: false }),
+];
+const inclineFormals = [
+  mkSet("i1", "ex-db-incline-bench", 4, 25, 10, { is_completed: false }),
+];
+
+const transferPlan = planFirstExerciseWarmupTransfer({
+  reorderedBlocks: [
+    { exercise_id: "ex-db-incline-bench", sets: inclineFormals },
+    { exercise_id: "ex-bench", sets: benchWarmups },
+  ],
+  firstIndexChanged: true,
+  oldFirstTargetIdx: 1,
+  isSetCompletedFn: (s) => s.is_completed === true,
+  newFirstExercise: exercises[1],
+  historicalFirstBlockSets: histSets.filter((s) => s.session_id === "sess-b" && s.exercise_id === "ex-db-incline-bench"),
+  sessionId: "sess-today",
+});
+assert.deepEqual(transferPlan.deletedSetIds, ["w1", "w2"]);
+assert.equal(transferPlan.blocks[1].sets.length, 1);
+assert.equal(transferPlan.blocks[1].sets[0].id, "f1");
+assert.equal(transferPlan.blocks[0].sets[0].set_type, "warmup");
+assert.equal(transferPlan.blocks[0].sets[0].weight_kg, 15);
+assert.equal(transferPlan.blocks[0].sets[1].id, "i1");
+
+// Fallback progressive warmup when moving an exercise with no historical #1 warmups
+const fallbackPlan = planFirstExerciseWarmupTransfer({
+  reorderedBlocks: [
+    { exercise_id: "ex-db-incline-bench", sets: inclineFormals },
+    { exercise_id: "ex-bench", sets: benchWarmups },
+  ],
+  firstIndexChanged: true,
+  oldFirstTargetIdx: 1,
+  isSetCompletedFn: (s) => s.is_completed === true,
+  newFirstExercise: exercises[1],
+  historicalFirstBlockSets: undefined,
+  sessionId: "sess-today",
+});
+assert.ok(fallbackPlan.insertedSets.length >= 1);
+assert.ok(fallbackPlan.insertedSets.every((s) => s.set_type === "warmup" && s.weight_kg < 25));
+
+// Completed formal sets on old #1 protect its warmups from accidental deletion
+const completedBenchWarmups = [
+  mkSet("cw1", "ex-bench", 1, 20, 10, { set_type: "warmup", is_completed: true }),
+  mkSet("cf1", "ex-bench", 2, 57, 7, { is_completed: true }),
+];
+const protectedPlan = planFirstExerciseWarmupTransfer({
+  reorderedBlocks: [
+    { exercise_id: "ex-db-incline-bench", sets: inclineFormals },
+    { exercise_id: "ex-bench", sets: completedBenchWarmups },
+  ],
+  firstIndexChanged: true,
+  oldFirstTargetIdx: 1,
+  isSetCompletedFn: (s) => s.is_completed === true,
+  newFirstExercise: exercises[1],
+  sessionId: "sess-today",
+});
+assert.deepEqual(protectedPlan.deletedSetIds, []);
+assert.equal(protectedPlan.blocks[1].sets.length, 2);
 
 console.log("workout-blocks tests passed");

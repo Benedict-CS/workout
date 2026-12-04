@@ -53,13 +53,13 @@ import {
 import {
   getLastExerciseSets,
   getPreviousSessionTemplate,
-  getExerciseHistorySessions,
 } from "@/lib/db/crud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
 import {
   cleanSessionTitle,
   collectReconciledMonthSessions,
   computeMonthlyIndices,
+  computeOrderMatchedExercisePR,
   findContiguousBlockSets,
   getPrimaryMuscle,
   getExerciseDisplayName,
@@ -67,6 +67,8 @@ import {
   groupSetsIntoExerciseBlocks,
   isAssistedExercise,
   isWarmupOrActivationSet,
+  makeBlockCompareKey,
+  planFirstExerciseWarmupTransfer,
 } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 
@@ -78,6 +80,10 @@ function generateSetId(suffix: string | number): string {
 
 function generateRandomSetId(): string {
   return `set-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function generateCustomExerciseId(): string {
+  return `custom-ex-${Date.now()}`;
 }
 
 interface ExercisePRTarget {
@@ -92,62 +98,19 @@ function computeExercisePR(
   allExercises: Exercise[],
   exId: string,
   excludeSessionId: string,
-  sessLoc?: string
+  sessLoc?: string,
+  targetBlockIndex?: number
 ): ExercisePRTarget | null {
-  const canonicalExId = resolveCanonicalExerciseId(exId);
-  const exObj =
-    allExercises.find((e) => e.id === exId) ||
-    allExercises.find((e) => resolveCanonicalExerciseId(e.id) === canonicalExId);
-  const isAssisted = isAssistedExercise(exObj);
-  const isMachine = exObj?.weight_type?.includes("machine") || isAssisted;
-
-  const historySets = allSets.filter(
-    (s) =>
-      !s.deleted_at &&
-      resolveCanonicalExerciseId(s.exercise_id) === canonicalExId &&
-      s.session_id !== excludeSessionId &&
-      !isWarmupOrActivationSet(s) &&
-      s.is_completed !== false &&
-      s.reps > 0 &&
-      (isAssisted ? s.weight_kg >= 0 : s.weight_kg > 0)
+  return computeOrderMatchedExercisePR(
+    allSets,
+    allSessions,
+    allExercises,
+    exId,
+    excludeSessionId,
+    resolveCanonicalExerciseId,
+    sessLoc,
+    targetBlockIndex
   );
-
-  let targetHistorySets = historySets;
-  if (sessLoc && isMachine && historySets.length > 0) {
-    const sameLocSessions = allSessions.filter(
-      (s) =>
-        !s.deleted_at &&
-        ((s.location && s.location.includes(sessLoc)) || s.display_title.includes(sessLoc))
-    );
-    const sameLocSessionIds = new Set(sameLocSessions.map((s) => s.id));
-    const filtered = historySets.filter((s) => sameLocSessionIds.has(s.session_id));
-    if (filtered.length > 0) {
-      targetHistorySets = filtered;
-    }
-  }
-
-  let hasBest = false;
-  let bestW = 0;
-  let bestR = 0;
-  for (const s of targetHistorySets) {
-    if (!hasBest) {
-      hasBest = true;
-      bestW = s.weight_kg;
-      bestR = s.reps;
-    } else if (isAssisted) {
-      if (s.weight_kg < bestW || (s.weight_kg === bestW && s.reps > bestR)) {
-        bestW = s.weight_kg;
-        bestR = s.reps;
-      }
-    } else {
-      if (s.weight_kg > bestW || (s.weight_kg === bestW && s.reps > bestR)) {
-        bestW = s.weight_kg;
-        bestR = s.reps;
-      }
-    }
-  }
-
-  return hasBest ? { bestWeight: bestW, bestReps: bestR, isAssisted } : null;
 }
 
 const LOCATION_OPTIONS = [
@@ -223,11 +186,8 @@ export default function WorkoutDetailPage({
   const [restPromptSetId, setRestPromptSetId] = useState<string | null>(null);
   const restPromptTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // 動作歷史記錄 Modal
-  const [viewHistoryEx, setViewHistoryEx] = useState<{
-    exercise: Exercise;
-    history: { session: WorkoutSession; sets: SetItem[] }[];
-  } | null>(null);
+  // 避免重複查詢不存在歷史順位紀錄的快取記號
+  const queriedCompareKeysRef = useRef<Set<string>>(new Set());
 
   // 替換動作 Modal
   const [showSwapModal, setShowSwapModal] = useState(false);
@@ -422,23 +382,27 @@ export default function WorkoutDetailPage({
           .sort((a, b) => a.set_order - b.set_order);
         setSets(currentSets);
 
-        // 讀取上次對照 ghost 與歷史 PR (排除本次 session，且優先匹配同健身房，如交大健身房 vs 三健客)
+        // 讀取上次同順位對照 ghost 與同順位歷史 PR (排除本次 session，優先匹配同場地且必須「同動作順位」才比較)
         const sessLoc = sess.location;
-        const distinctExIds = Array.from(new Set(currentSets.map((s) => s.exercise_id)));
+        const blocks = groupSetsIntoExerciseBlocks(currentSets);
         const ghostRecord: Record<string, SetItem[]> = {};
         const ghostSessionRecord: Record<string, WorkoutSession> = {};
         const prRecord: Record<string, ExercisePRTarget> = {};
+        queriedCompareKeysRef.current.clear();
 
-        for (const exId of distinctExIds) {
-          const res = await getLastExerciseSets(exId, id, sessLoc);
+        for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+          const exId = blocks[bIdx].exercise_id;
+          const compareKey = makeBlockCompareKey(exId, bIdx);
+          queriedCompareKeysRef.current.add(`${compareKey}::${sessLoc || ""}`);
+          const res = await getLastExerciseSets(exId, id, sessLoc, bIdx);
           if (res) {
-            ghostRecord[exId] = res.sets;
-            ghostSessionRecord[exId] = res.session;
+            ghostRecord[compareKey] = res.sets;
+            ghostSessionRecord[compareKey] = res.session;
           }
 
-          const prTarget = computeExercisePR(snap.sets, snap.sessions, allEx, exId, id, sessLoc);
+          const prTarget = computeExercisePR(snap.sets, snap.sessions, allEx, exId, id, sessLoc, bIdx);
           if (prTarget) {
-            prRecord[exId] = prTarget;
+            prRecord[compareKey] = prTarget;
           }
         }
         setGhostMap(ghostRecord);
@@ -446,13 +410,14 @@ export default function WorkoutDetailPage({
         setPrMap(prRecord);
 
         // 智慧保留目前選取的動作（避免鎖屏喚醒或背景同步時洗掉使用者正在記錄的動作與數值，杜絕跳頁與假性閃退感）
+        const distinctExIds = Array.from(new Set(currentSets.map((s) => s.exercise_id)));
         let initialSelectedId = selectedExId;
         if (!initialSelectedId || (!distinctExIds.includes(initialSelectedId) && !allEx.some((e) => e.id === initialSelectedId))) {
           if (distinctExIds.length > 0) {
             initialSelectedId = distinctExIds[0];
-            const exSets = currentSets.filter((s) => s.exercise_id === initialSelectedId);
-            if (exSets.length > 0) {
-              const last = exSets[exSets.length - 1];
+            const firstBlockSets = blocks[0]?.sets || currentSets.filter((s) => s.exercise_id === initialSelectedId);
+            if (firstBlockSets.length > 0) {
+              const last = firstBlockSets[firstBlockSets.length - 1];
               setInputWeight((prevW) => prevW || (last.weight_kg > 0 ? last.weight_kg.toString() : ""));
               setInputReps((prevR) => prevR || (last.reps > 0 ? last.reps.toString() : ""));
             }
@@ -461,13 +426,15 @@ export default function WorkoutDetailPage({
             const initial = matchingEx[0] || allEx[0];
             if (initial) {
               initialSelectedId = initial.id;
-              const res = await getLastExerciseSets(initial.id, id, sessLoc);
+              const initCompareKey = makeBlockCompareKey(initial.id, 0);
+              queriedCompareKeysRef.current.add(`${initCompareKey}::${sessLoc || ""}`);
+              const res = await getLastExerciseSets(initial.id, id, sessLoc, 0);
               if (res && res.sets.length > 0) {
-                const normalSet = res.sets.find((s) => s.set_type === "normal") || res.sets[0];
+                const normalSet = res.sets.find((s) => !isWarmupOrActivation(s)) || res.sets[0];
                 setInputWeight((prevW) => prevW || (normalSet.weight_kg > 0 ? normalSet.weight_kg.toString() : ""));
                 setInputReps((prevR) => prevR || (normalSet.reps > 0 ? normalSet.reps.toString() : ""));
-                setGhostMap((g) => ({ ...g, [initial.id]: res.sets }));
-                setGhostSessionMap((g) => ({ ...g, [initial.id]: res.session }));
+                setGhostMap((g) => ({ ...g, [initCompareKey]: res.sets }));
+                setGhostSessionMap((g) => ({ ...g, [initCompareKey]: res.session }));
               }
             }
           }
@@ -620,29 +587,55 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    // ⭐ 若場地變更，立即以新場地刷新所有動作的「上次對照 (Ghost)」數據
+    // ⭐ 若場地變更，立即以新場地刷新所有動作段落的「同順位上次對照 (Ghost) 與 PR」
     if (finalLoc !== session.location) {
-      try {
-        const distinctExIds = Array.from(new Set(sets.map((s) => s.exercise_id)));
-        const newGhostRecord: Record<string, SetItem[]> = {};
-        const newGhostSessionRecord: Record<string, WorkoutSession> = {};
-        for (const exId of distinctExIds) {
-          const res = await getLastExerciseSets(exId, id, finalLoc);
-          if (res) {
-            newGhostRecord[exId] = res.sets;
-            newGhostSessionRecord[exId] = res.session;
-          }
-        }
-        setGhostMap(newGhostRecord);
-        setGhostSessionMap(newGhostSessionRecord);
-      } catch (e) {
-        console.error("Failed to refresh ghosts on modal save:", e);
-      }
+      await refreshComparisonForCurrentBlocks(sets, finalLoc, exercises);
     }
   }
 
-  async function ensureExercisePRLoaded(exId: string, customExercisesList?: Exercise[]) {
-    if (!exId || prMap[exId]) return;
+  async function refreshComparisonForCurrentBlocks(
+    targetSets: SetItem[],
+    loc?: string,
+    customExercisesList?: Exercise[]
+  ) {
+    try {
+      const snap = await fetchCloudSnapshot();
+      const exList = customExercisesList || (exercises.length > 0 ? exercises : snap.exercises);
+      const blocks = groupSetsIntoExerciseBlocks(targetSets);
+      const newGhostRecord: Record<string, SetItem[]> = {};
+      const newGhostSessionRecord: Record<string, WorkoutSession> = {};
+      const newPrRecord: Record<string, ExercisePRTarget> = {};
+      queriedCompareKeysRef.current.clear();
+
+      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const exId = blocks[bIdx].exercise_id;
+        const k = makeBlockCompareKey(exId, bIdx);
+        queriedCompareKeysRef.current.add(`${k}::${loc || ""}`);
+        const res = await getLastExerciseSets(exId, id, loc, bIdx);
+        if (res) {
+          newGhostRecord[k] = res.sets;
+          newGhostSessionRecord[k] = res.session;
+        }
+        const prTarget = computeExercisePR(snap.sets, snap.sessions, exList, exId, id, loc, bIdx);
+        if (prTarget) {
+          newPrRecord[k] = prTarget;
+        }
+      }
+      setGhostMap(newGhostRecord);
+      setGhostSessionMap(newGhostSessionRecord);
+      setPrMap(newPrRecord);
+    } catch (e) {
+      console.error("Failed to refresh comparisons:", e);
+    }
+  }
+
+  async function ensureExercisePRLoaded(
+    exId: string,
+    blockIdx = 0,
+    customExercisesList?: Exercise[]
+  ) {
+    const compareKey = makeBlockCompareKey(exId, blockIdx);
+    if (!exId || prMap[compareKey]) return;
     try {
       const snap = await fetchCloudSnapshot();
       const exList = customExercisesList || (exercises.length > 0 ? exercises : snap.exercises);
@@ -652,48 +645,94 @@ export default function WorkoutDetailPage({
         exList,
         exId,
         id,
-        session?.location
+        session?.location,
+        blockIdx
       );
       if (prTarget) {
-        setPrMap((prev) => ({ ...prev, [exId]: prTarget }));
+        setPrMap((prev) => ({ ...prev, [compareKey]: prTarget }));
       }
     } catch {}
   }
 
-  // 切換動作時智慧預填 (若為全新動作或跨部位動作，自動即時從歷史紀錄抓取上次重量與次數預填)
-  async function handleSelectExercise(exId: string) {
+  // 切換動作或新增順位時，精準比對「同一動作順位」的上次實測重量與次數預填
+  async function handleSelectExercise(exId: string, overrideTargetBlockIdx?: number) {
     setSelectedExId(exId);
-    setDockAppendMode("append_end");
+    if (overrideTargetBlockIdx === undefined) {
+      setDockAppendMode("append_end");
+    }
     setInputSubFields([]);
-    void ensureExercisePRLoaded(exId);
-    const existingSets = sets.filter((s) => s.exercise_id === exId);
-    if (existingSets.length > 0) {
-      const last = existingSets[existingSets.length - 1];
+
+    const blocks = groupSetsIntoExerciseBlocks(sets);
+    const lastBlock = blocks[blocks.length - 1];
+    const isContinuingLast = lastBlock?.exercise_id === exId;
+    const targetBlockIdx =
+      overrideTargetBlockIdx !== undefined
+        ? overrideTargetBlockIdx
+        : isContinuingLast
+        ? blocks.length - 1
+        : blocks.length;
+    const compareKey = makeBlockCompareKey(exId, targetBlockIdx);
+
+    void ensureExercisePRLoaded(exId, targetBlockIdx);
+
+    const targetBlockSets =
+      overrideTargetBlockIdx !== undefined
+        ? blocks[overrideTargetBlockIdx]?.sets || []
+        : isContinuingLast
+        ? lastBlock.sets
+        : [];
+    const sameExEarlierSets = sets.filter((s) => s.exercise_id === exId);
+
+    const cachedGhost = ghostMap[compareKey];
+    if (cachedGhost && cachedGhost.length > 0) {
+      if (targetBlockSets.length > 0) {
+        const last = targetBlockSets[targetBlockSets.length - 1];
+        setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
+        setInputReps(last.reps > 0 ? last.reps.toString() : "");
+      } else {
+        const firstNormal = cachedGhost.find((s) => !isWarmupOrActivation(s)) || cachedGhost[0];
+        setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
+        setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
+      }
+      return;
+    }
+
+    const queryMarker = `${compareKey}::${session?.location || ""}`;
+    if (!queriedCompareKeysRef.current.has(queryMarker)) {
+      queriedCompareKeysRef.current.add(queryMarker);
+      try {
+        const res = await getLastExerciseSets(exId, session?.id, session?.location, targetBlockIdx);
+        if (res && res.sets.length > 0) {
+          setGhostMap((prev) => ({ ...prev, [compareKey]: res.sets }));
+          setGhostSessionMap((prev) => ({ ...prev, [compareKey]: res.session }));
+          if (targetBlockSets.length > 0) {
+            const last = targetBlockSets[targetBlockSets.length - 1];
+            setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
+            setInputReps(last.reps > 0 ? last.reps.toString() : "");
+          } else {
+            const firstNormal = res.sets.find((s) => !isWarmupOrActivation(s)) || res.sets[0];
+            setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
+            setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
+          }
+          return;
+        }
+      } catch (e) {
+        console.error("Failed to query last exercise sets:", e);
+      }
+    }
+
+    if (targetBlockSets.length > 0) {
+      const last = targetBlockSets[targetBlockSets.length - 1];
       setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
       setInputReps(last.reps > 0 ? last.reps.toString() : "");
       return;
     }
 
-    if (ghostMap[exId] && ghostMap[exId].length > 0) {
-      const firstNormal = ghostMap[exId].find((s) => s.set_type === "normal") || ghostMap[exId][0];
-      setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
-      setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
+    if (sameExEarlierSets.length > 0) {
+      const last = sameExEarlierSets[sameExEarlierSets.length - 1];
+      setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
+      setInputReps(last.reps > 0 ? last.reps.toString() : "");
       return;
-    }
-
-    // ⭐ 若 ghostMap 尚未快取 (如在練腿時跨部位點選啞鈴側平舉)，即時向歷史訓練 DB 查詢該動作在該健身房的上次實測！
-    try {
-      const res = await getLastExerciseSets(exId, session?.id, session?.location);
-      if (res && res.sets.length > 0) {
-        setGhostMap((prev) => ({ ...prev, [exId]: res.sets }));
-        setGhostSessionMap((prev) => ({ ...prev, [exId]: res.session }));
-        const firstNormal = res.sets.find((s) => s.set_type === "normal") || res.sets[0];
-        setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
-        setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
-        return;
-      }
-    } catch (e) {
-      console.error("Failed to query last exercise sets:", e);
     }
 
     setInputWeight("");
@@ -759,6 +798,12 @@ export default function WorkoutDetailPage({
     }
 
     const oldExId = swapSourceExercise.id;
+    const swappedBlockIdx = setsByExercise.findIndex((b) =>
+      swapTargetSetIds.length > 0
+        ? b.sets.some((s) => swapTargetSetIds.includes(s.id))
+        : (b.exercise?.id || b.sets[0]?.exercise_id) === oldExId
+    );
+    const effectiveBlockIdx = swappedBlockIdx >= 0 ? swappedBlockIdx : 0;
     const targetSets =
       swapTargetSetIds.length > 0
         ? sets.filter((s) => swapTargetSetIds.includes(s.id))
@@ -769,14 +814,16 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    // 取得新動作在該健身房的歷史做組水準 (避免沿用舊動作或不同健身房器材的過重重量)
+    // 取得新動作在「相同順位與相同健身房」的歷史做組水準
     let newExGhostSets: SetItem[] = [];
+    const newCompareKey = makeBlockCompareKey(newEx.id, effectiveBlockIdx);
     try {
-      const res = await getLastExerciseSets(newEx.id, id, session?.location);
+      queriedCompareKeysRef.current.add(`${newCompareKey}::${session?.location || ""}`);
+      const res = await getLastExerciseSets(newEx.id, id, session?.location, effectiveBlockIdx);
       if (res && res.sets.length > 0) {
         newExGhostSets = res.sets;
-        setGhostMap((prev) => ({ ...prev, [newEx.id]: res.sets }));
-        setGhostSessionMap((prev) => ({ ...prev, [newEx.id]: res.session }));
+        setGhostMap((prev) => ({ ...prev, [newCompareKey]: res.sets }));
+        setGhostSessionMap((prev) => ({ ...prev, [newCompareKey]: res.session }));
       }
     } catch {}
 
@@ -814,7 +861,7 @@ export default function WorkoutDetailPage({
       })
     );
 
-    // 載入新動作歷史 PR (統一 Canonical ID 並正確支援反向輔助機與同場地匹配)
+    // 載入新動作同順位歷史 PR (統一 Canonical ID 並正確支援反向輔助機與同場地匹配)
     const exercisesWithNew = exercises.some((e) => e.id === newEx.id)
       ? exercises
       : [...exercises, newEx];
@@ -825,10 +872,11 @@ export default function WorkoutDetailPage({
       exercisesWithNew,
       newEx.id,
       id,
-      session?.location
+      session?.location,
+      effectiveBlockIdx
     );
     if (prTarget) {
-      setPrMap((prev) => ({ ...prev, [newEx.id]: prTarget }));
+      setPrMap((prev) => ({ ...prev, [newCompareKey]: prTarget }));
     }
 
     if (!exercises.some((e) => e.id === newEx.id)) {
@@ -854,7 +902,7 @@ export default function WorkoutDetailPage({
     if (!newExName.trim()) return;
     const name = newExName.trim();
     const newEx: Exercise = {
-      id: `custom-ex-${Date.now()}`,
+      id: generateCustomExerciseId(),
       name,
       muscle_group: newExMuscle,
       weight_type: newExType,
@@ -873,19 +921,31 @@ export default function WorkoutDetailPage({
       setInputReps("");
       setShowNewExerciseModal(false);
       setNewExName("");
-      void ensureExercisePRLoaded(newEx.id, nextExercises);
+      void ensureExercisePRLoaded(newEx.id, groupSetsIntoExerciseBlocks(sets).length, nextExercises);
     } catch (err: any) {
       alert(`雲端建立動作失敗：${err?.message || err}`);
     }
   }
 
-  // 取得某組 PR 突破詳情 (重量新高、次數新高；反向輔助機則以降低輔助重量為突破)
-  function getSetPRDetails(s: SetItem): { isPR: boolean; type: "weight" | "reps" | null; diffText: string; prevText: string } {
+  // 取得某組 PR 突破詳情 (嚴格比較「同順位」歷史最高紀錄；反向輔助機則以降低輔助重量為突破)
+  function getSetPRDetails(
+    s: SetItem,
+    blockIdx?: number
+  ): { isPR: boolean; type: "weight" | "reps" | null; diffText: string; prevText: string } {
+    const resolvedIdx =
+      blockIdx !== undefined
+        ? blockIdx
+        : Math.max(
+            0,
+            groupSetsIntoExerciseBlocks(sets).findIndex((b) => b.sets.some((x) => x.id === s.id))
+          );
     const canonicalExId = resolveCanonicalExerciseId(s.exercise_id);
     const exObj =
       exercises.find((e) => e.id === s.exercise_id) ||
       exercises.find((e) => resolveCanonicalExerciseId(e.id) === canonicalExId);
-    const historyPR = prMap[s.exercise_id] || prMap[canonicalExId];
+    const historyPR =
+      prMap[makeBlockCompareKey(s.exercise_id, resolvedIdx)] ||
+      prMap[makeBlockCompareKey(canonicalExId, resolvedIdx)];
     const isAssisted = Boolean(historyPR?.isAssisted ?? isAssistedExercise(exObj));
 
     if (!s.reps || s.reps <= 0) {
@@ -949,9 +1009,9 @@ export default function WorkoutDetailPage({
     return { isPR: false, type: null, diffText: "", prevText: "" };
   }
 
-  // 判斷某組是否突破個人歷史紀錄 (新 PR)
-  function isSetNewPR(s: SetItem): boolean {
-    return getSetPRDetails(s).isPR;
+  // 判斷某組是否突破同順位個人歷史紀錄 (新 PR)
+  function isSetNewPR(s: SetItem, blockIdx?: number): boolean {
+    return getSetPRDetails(s, blockIdx).isPR;
   }
 
   // 格式化組數 raw_text
@@ -1060,6 +1120,9 @@ export default function WorkoutDetailPage({
         sync_status: "synced" as const,
       }));
 
+      const targetBlockIdx = activeBlock
+        ? blocks.indexOf(activeBlock)
+        : blocks.length;
       const formalIndex = inputType === "warmup" ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
       const raw = formatSetRawText(
         formalIndex,
@@ -1102,7 +1165,7 @@ export default function WorkoutDetailPage({
         didSetRestPrompt = true;
       }
 
-      const prDetails = getSetPRDetails(newSet);
+      const prDetails = getSetPRDetails(newSet, targetBlockIdx);
       if (prDetails.isPR) {
         const exObj = exercises.find((e) => e.id === newSet.exercise_id);
         triggerPRCelebration(
@@ -1120,6 +1183,7 @@ export default function WorkoutDetailPage({
       setDockAppendMode("append_end");
 
       await upsertCloudSets([...shiftedUpdated, newSet]);
+      void ensureExercisePRLoaded(newSet.exercise_id, targetBlockIdx);
     } catch (err: any) {
       setSets(prevSets);
       setInputSubFields(prevInputSubFields);
@@ -1197,7 +1261,7 @@ export default function WorkoutDetailPage({
         didSetRestPrompt = true;
       }
 
-      const prDetails = getSetPRDetails(newSet);
+      const prDetails = getSetPRDetails(newSet, isContinuingLast ? blocks.length - 1 : blocks.length);
       if (prDetails.isPR) {
         const exObj = exercises.find((e) => e.id === newSet.exercise_id);
         triggerPRCelebration(
@@ -1385,22 +1449,63 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 更換動作段落順序 (上移 / 下移) - 支援同一動作多個段落各自獨立移動
+  // 更換動作段落順序 (上移 / 下移)
+  // ⭐ 核心規則：
+  // 1. 只有「第 1 個動作」保有熱身組！當原本第 1 個動作被移下去（尚未開始做正式組）時，自動移除其熱身組
+  // 2. 被移到第 1 順位的動作若沒有熱身組，自動帶入它過去在第 1 順位的熱身組（或依正式組重量補建漸進熱身組）
+  // 3. 順序變動後立即重新抓取「同順位」的上次對照與 PR
   async function handleMoveExercise(exIdx: number, direction: "up" | "down") {
     const targetIdx = direction === "up" ? exIdx - 1 : exIdx + 1;
     if (targetIdx < 0 || targetIdx >= setsByExercise.length) return;
 
-    const reorderedBlocks = [...setsByExercise];
+    const rawBlocks = groupSetsIntoExerciseBlocks(sets);
+    if (targetIdx < 0 || targetIdx >= rawBlocks.length || exIdx >= rawBlocks.length) return;
+
+    const reorderedBlocks = [...rawBlocks];
     const [movedBlock] = reorderedBlocks.splice(exIdx, 1);
     reorderedBlocks.splice(targetIdx, 0, movedBlock);
+
+    const firstIndexChanged = exIdx === 0 || targetIdx === 0;
+    const oldFirstTargetIdx = exIdx === 0 ? targetIdx : 0;
+    let updatedBlocks = reorderedBlocks;
+    let deletedSetIds: string[] = [];
+
+    if (firstIndexChanged && session?.target_muscle !== "游泳") {
+      const newFirstBlock = reorderedBlocks[0];
+      const newFirstEx = exercises.find((e) => e.id === newFirstBlock.exercise_id);
+      let histFirstSets: SetItem[] | undefined;
+      if (!newFirstBlock.sets.some((s) => isWarmupOrActivation(s))) {
+        try {
+          const hist = await getLastExerciseSets(
+            newFirstBlock.exercise_id,
+            id,
+            session?.location,
+            0
+          );
+          histFirstSets = hist?.sets;
+        } catch {}
+      }
+
+      const plan = planFirstExerciseWarmupTransfer({
+        reorderedBlocks,
+        firstIndexChanged,
+        oldFirstTargetIdx,
+        isSetCompletedFn: (st) => isSetCompleted(st, session?.date),
+        newFirstExercise: newFirstEx,
+        historicalFirstBlockSets: histFirstSets,
+        sessionId: id,
+      });
+      updatedBlocks = plan.blocks;
+      deletedSetIds = plan.deletedSetIds;
+    }
 
     // 依據調換後的新段落順序，重新編排所有 sets 的 set_order
     let currentOrder = 1;
     const now = new Date().toISOString();
     const newSetsList: SetItem[] = [];
-    const includedIds = new Set<string>();
+    const includedIds = new Set<string>(deletedSetIds);
 
-    for (const block of reorderedBlocks) {
+    for (const block of updatedBlocks) {
       for (const st of block.sets) {
         includedIds.add(st.id);
         newSetsList.push({
@@ -1424,8 +1529,12 @@ export default function WorkoutDetailPage({
     }
 
     try {
+      if (deletedSetIds.length > 0) {
+        await deleteCloudSets(deletedSetIds);
+      }
       await upsertCloudSets(newSetsList);
       setSets(newSetsList);
+      void refreshComparisonForCurrentBlocks(newSetsList, session?.location, exercises);
     } catch (err: any) {
       alert(`雲端調整動作順序失敗：${err?.message || err}`);
     }
@@ -1441,7 +1550,6 @@ export default function WorkoutDetailPage({
     if (direction === "up" && currIdx === 0) return;
     if (direction === "down" && currIdx === exSets.length - 1) return;
     const targetSet = exSets[currIdx];
-    if (direction === "down" && currIdx === exSets.length - 1) return;
 
     const swapIdx = direction === "up" ? currIdx - 1 : currIdx + 1;
     const otherSet = exSets[swapIdx];
@@ -1519,12 +1627,11 @@ export default function WorkoutDetailPage({
       setShowExitModal(false);
 
       const prList: { exName: string; weight: number; reps: number }[] = [];
-      const distinctExIds = Array.from(new Set(remainingSets.map((s) => s.exercise_id)));
-      for (const exId of distinctExIds) {
-        const exObj = exercises.find((e) => e.id === exId);
-        const exSets = remainingSets.filter((s) => s.exercise_id === exId);
-        for (const s of exSets) {
-          if (getSetPRDetails(s).isPR) {
+      const blocks = groupSetsIntoExerciseBlocks(remainingSets);
+      blocks.forEach((block, bIdx) => {
+        const exObj = exercises.find((e) => e.id === block.exercise_id);
+        for (const s of block.sets) {
+          if (getSetPRDetails(s, bIdx).isPR) {
             prList.push({
               exName: exObj?.name || "未知動作",
               weight: s.weight_kg,
@@ -1533,12 +1640,12 @@ export default function WorkoutDetailPage({
             break;
           }
         }
-      }
+      });
 
       setSummaryReportData({
         completedSetsCount: remainingSets.length,
         formalSetsCount: remainingSets.filter((s) => !isWarmupOrActivation(s)).length,
-        exercisesCount: distinctExIds.length,
+        exercisesCount: new Set(remainingSets.map((s) => s.exercise_id)).size,
         prList,
       });
       setShowCelebrationSummaryModal(true);
@@ -1618,14 +1725,13 @@ export default function WorkoutDetailPage({
       setShowFinishModal(false);
       setShowExitModal(false);
 
-      // 收集打破 PR 的動作名單
+      // 收集打破同順位 PR 的動作名單
       const prList: { exName: string; weight: number; reps: number }[] = [];
-      const distinctExIds = Array.from(new Set(reordered.map((s) => s.exercise_id)));
-      for (const exId of distinctExIds) {
-        const exObj = exercises.find((e) => e.id === exId);
-        const exSets = reordered.filter((s) => s.exercise_id === exId);
-        for (const s of exSets) {
-          if (getSetPRDetails(s).isPR) {
+      const blocks = groupSetsIntoExerciseBlocks(reordered);
+      blocks.forEach((block, bIdx) => {
+        const exObj = exercises.find((e) => e.id === block.exercise_id);
+        for (const s of block.sets) {
+          if (getSetPRDetails(s, bIdx).isPR) {
             prList.push({
               exName: exObj?.name || "未知動作",
               weight: s.weight_kg,
@@ -1634,12 +1740,12 @@ export default function WorkoutDetailPage({
             break;
           }
         }
-      }
+      });
 
       setSummaryReportData({
         completedSetsCount: reordered.length,
         formalSetsCount: reordered.filter((s) => !isWarmupOrActivation(s)).length,
-        exercisesCount: distinctExIds.length,
+        exercisesCount: new Set(reordered.map((s) => s.exercise_id)).size,
         prList,
       });
       setShowCelebrationSummaryModal(true);
@@ -1739,14 +1845,13 @@ export default function WorkoutDetailPage({
       setShowFinishModal(false);
       setShowExitModal(false);
 
-      // 收集打破 PR 的動作名單
+      // 收集打破同順位 PR 的動作名單
       const prList: { exName: string; weight: number; reps: number }[] = [];
-      const distinctExIds = Array.from(new Set(allCompletedSets.map((s) => s.exercise_id)));
-      for (const exId of distinctExIds) {
-        const exObj = exercises.find((e) => e.id === exId);
-        const exSets = allCompletedSets.filter((s) => s.exercise_id === exId);
-        for (const s of exSets) {
-          if (getSetPRDetails(s).isPR) {
+      const blocks = groupSetsIntoExerciseBlocks(allCompletedSets);
+      blocks.forEach((block, bIdx) => {
+        const exObj = exercises.find((e) => e.id === block.exercise_id);
+        for (const s of block.sets) {
+          if (getSetPRDetails(s, bIdx).isPR) {
             prList.push({
               exName: exObj?.name || "未知動作",
               weight: s.weight_kg,
@@ -1755,12 +1860,12 @@ export default function WorkoutDetailPage({
             break;
           }
         }
-      }
+      });
 
       setSummaryReportData({
         completedSetsCount: allCompletedSets.length,
         formalSetsCount: allCompletedSets.filter((s) => !isWarmupOrActivation(s)).length,
-        exercisesCount: distinctExIds.length,
+        exercisesCount: new Set(allCompletedSets.map((s) => s.exercise_id)).size,
         prList,
       });
       setShowCelebrationSummaryModal(true);
@@ -2128,23 +2233,8 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    // ⭐ 切換場地後，立即以新場地刷新所有動作的「上次對照 (Ghost)」數據
-    try {
-      const distinctExIds = Array.from(new Set(sets.map((s) => s.exercise_id)));
-      const newGhostRecord: Record<string, SetItem[]> = {};
-      const newGhostSessionRecord: Record<string, WorkoutSession> = {};
-      for (const exId of distinctExIds) {
-        const res = await getLastExerciseSets(exId, id, newLoc);
-        if (res) {
-          newGhostRecord[exId] = res.sets;
-          newGhostSessionRecord[exId] = res.session;
-        }
-      }
-      setGhostMap(newGhostRecord);
-      setGhostSessionMap(newGhostSessionRecord);
-    } catch (e) {
-      console.error("Failed to refresh ghosts on location update:", e);
-    }
+    // ⭐ 切換場地後，立即以新場地刷新所有動作段落的「同順位上次對照 (Ghost) 與 PR」
+    await refreshComparisonForCurrentBlocks(sets, newLoc, exercises);
   }
 
   // 一鍵複製 Markdown
@@ -2220,11 +2310,12 @@ export default function WorkoutDetailPage({
       sets: block.sets,
     }));
 
-  // 訓練整體進度與當前進行中組數（熱身組不計入組數，只統計正式組）
+  // 訓練整體進度與當前進行中組數（熱身組不計入組數，只統計正式組，依畫面順序決定 nextUpSet）
   const formalSets = sets.filter((s) => !isWarmupOrActivation(s));
   const totalSetsCount = formalSets.length;
   const completedSetsCount = formalSets.filter((s) => isSetCompleted(s, session.date)).length;
-  const nextUpSet = sets.find((s) => !isSetCompleted(s, session.date));
+  const flattenedVisualSets = setsByExercise.flatMap((b) => b.sets);
+  const nextUpSet = flattenedVisualSets.find((s) => !isSetCompleted(s, session.date));
 
   // 動作過濾（排除舊版冗餘動作，支援推薦部位/全部/指定部位篩選，並依動作名稱去重）
   const seenExNames = new Set<string>();
@@ -2465,7 +2556,10 @@ export default function WorkoutDetailPage({
           </div>
         ) : (
           setsByExercise.map(({ exercise, sets: exSets }, exIdx) => {
-            const ghostSets = exercise ? ghostMap[exercise.id] : undefined;
+            const blockExId = exercise?.id || exSets[0]?.exercise_id || "";
+            const blockCompareKey = makeBlockCompareKey(blockExId, exIdx);
+            const ghostSets = blockExId ? ghostMap[blockCompareKey] : undefined;
+            const ghostSession = blockExId ? ghostSessionMap[blockCompareKey] : undefined;
 
             return (
               <div
@@ -2482,7 +2576,7 @@ export default function WorkoutDetailPage({
                     <h3 className="font-black text-gray-100 text-sm break-words flex-1 min-w-0 leading-tight">
                       {exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : "動作")}
                     </h3>
-                    {exSets.some((s) => isSetNewPR(s)) && (
+                    {exSets.some((s) => isSetNewPR(s, exIdx)) && (
                       <span className="text-[10px] font-black text-amber-300 bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0 shadow-sm animate-pulse whitespace-nowrap">
                         <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                         <span>破紀錄 PR</span>
@@ -2583,7 +2677,7 @@ export default function WorkoutDetailPage({
                       ? exSets.slice(0, sIdx + 1).filter((x) => !isWarmupOrActivation(x)).length
                       : 0;
                     const matchingGhost = getMatchingGhostSet(s, exSets, ghostSets);
-                    const isPR = isSetNewPR(s);
+                    const isPR = isSetNewPR(s, exIdx);
                     const isRecentPR = recentPRSetId === s.id;
 
                     return (
@@ -2699,29 +2793,29 @@ export default function WorkoutDetailPage({
                           </div>
                         </div>
 
-                        {/* 副行：上次紀錄 + PR + 進行中/完成 徽章 */}
-                        {(matchingGhost || isSetNewPR(s) || isCurrent || isDone || s.set_type === "drop") && (
+                        {/* 副行：同順位上次紀錄 + 同順位 PR + 進行中/完成 徽章 */}
+                        {(matchingGhost || isPR || isCurrent || isDone || s.set_type === "drop") && (
                           <div className="flex items-center gap-1.5 sm:gap-2 mt-1.5 ml-8 sm:ml-9 flex-wrap text-xs">
                             {matchingGhost && (
                               <span
                                 className={`text-[11px] font-medium break-words ${
                                   isCurrent ? "text-amber-300 font-bold" : "text-gray-400"
                                 }`}
-                                title={`上次此組實測：${cleanSetDisplay(matchingGhost)}`}
+                                title={`上次此動作作為第 ${exIdx + 1} 順位時實測：${cleanSetDisplay(matchingGhost)}`}
                               >
-                                上次{ghostSessionMap[s.exercise_id]?.location ? ` (${ghostSessionMap[s.exercise_id].location})` : ""}: {cleanSetDisplay(matchingGhost, exercise)}
+                                上次第{exIdx + 1}順位{ghostSession?.location ? ` (${ghostSession.location})` : ""}: {cleanSetDisplay(matchingGhost, exercise)}
                               </span>
                             )}
                             {(() => {
-                              const prDetails = getSetPRDetails(s);
+                              const prDetails = getSetPRDetails(s, exIdx);
                               if (prDetails.isPR) {
                                 return (
                                   <span
                                     className="px-2 py-0.5 rounded-lg text-[11px] font-black bg-gradient-to-r from-amber-500/25 via-yellow-500/30 to-amber-500/25 text-amber-300 border border-amber-400/60 flex items-center gap-1 shadow-md shadow-amber-500/10 animate-pulse whitespace-nowrap"
-                                    title={`突破個人歷史紀錄！(原最高：${prDetails.prevText})`}
+                                    title={`突破第 ${exIdx + 1} 順位個人歷史紀錄！(原最高：${prDetails.prevText})`}
                                   >
                                     <Trophy className="w-3 h-3 text-amber-300 shrink-0" />
-                                    <span>PR 新高 {prDetails.diffText}</span>
+                                    <span>第{exIdx + 1}順位 PR {prDetails.diffText}</span>
                                   </span>
                                 );
                               }
@@ -2960,12 +3054,50 @@ export default function WorkoutDetailPage({
             </button>
           </div>
 
-          {/* 上次實測一鍵帶入快捷條 */}
+          {/* 上次同順位實測一鍵帶入快捷條 (區分熱身組與正式組，嚴格比對相同動作順位) */}
           {(() => {
-            const ghostSets = selectedExId ? ghostMap[selectedExId] : undefined;
-            if (!ghostSets || ghostSets.length === 0) return null;
-            const currentExSets = sets.filter((s) => s.exercise_id === selectedExId);
-            const targetGhost = ghostSets[currentExSets.length] || ghostSets.find((s) => s.set_type === "normal") || ghostSets[0];
+            if (!selectedExId) return null;
+            const lastBlock = setsByExercise[setsByExercise.length - 1];
+            const lastBlockExId = lastBlock?.exercise?.id || lastBlock?.sets[0]?.exercise_id;
+            const isContinuingLast = lastBlockExId === selectedExId;
+            let earlierIdx = -1;
+            setsByExercise.forEach((b, idx) => {
+              const bExId = b.exercise?.id || b.sets[0]?.exercise_id;
+              if (bExId === selectedExId && idx < setsByExercise.length - 1) {
+                earlierIdx = idx;
+              }
+            });
+            const activeTargetBlockIdx = isContinuingLast
+              ? setsByExercise.length - 1
+              : dockAppendMode === "backfill_block" && earlierIdx >= 0
+              ? earlierIdx
+              : setsByExercise.length;
+            const targetBlockSets =
+              activeTargetBlockIdx < setsByExercise.length
+                ? setsByExercise[activeTargetBlockIdx].sets
+                : [];
+
+            const compareKey = makeBlockCompareKey(selectedExId, activeTargetBlockIdx);
+            const ghostSets = ghostMap[compareKey];
+            const ghostSess = ghostSessionMap[compareKey];
+
+            if (!ghostSets || ghostSets.length === 0) {
+              return (
+                <div className="text-[11px] text-gray-500 bg-[#141722] border border-[#262b3d]/70 px-3 py-1.5 rounded-xl">
+                  尚無此動作過去在「第 {activeTargetBlockIdx + 1} 順位」的紀錄（不拿其他順位來錯比）
+                </div>
+              );
+            }
+
+            const isWarmupMode = inputType === "warmup";
+            const typedGhosts = isWarmupMode
+              ? ghostSets.filter((s) => isWarmupOrActivation(s))
+              : ghostSets.filter((s) => !isWarmupOrActivation(s));
+            const curTypedCount = isWarmupMode
+              ? targetBlockSets.filter((s) => isWarmupOrActivation(s)).length
+              : targetBlockSets.filter((s) => !isWarmupOrActivation(s)).length;
+
+            const targetGhost = typedGhosts[curTypedCount] || typedGhosts[typedGhosts.length - 1] || ghostSets[0];
             if (!targetGhost || (!targetGhost.weight_kg && !targetGhost.reps)) return null;
 
             return (
@@ -2973,7 +3105,8 @@ export default function WorkoutDetailPage({
                 <div className="flex items-center gap-1.5 text-gray-300 min-w-0 flex-1 flex-wrap">
                   <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                   <span className="text-[11px] text-gray-400">
-                    上次{ghostSessionMap[selectedExId]?.location ? ` (${ghostSessionMap[selectedExId].location})` : ""}第 {Math.min(currentExSets.length + 1, ghostSets.length)} 組：
+                    上次第{activeTargetBlockIdx + 1}順位{ghostSess?.location ? ` (${ghostSess.location})` : ""}
+                    {isWarmupMode ? " 熱身" : ` 第 ${Math.min(curTypedCount + 1, Math.max(typedGhosts.length, 1))} 組`}：
                   </span>
                   <strong className="text-white font-mono font-bold whitespace-nowrap">
                     {targetGhost.weight_kg > 0 ? `${targetGhost.weight_kg}kg` : "自重"} × {targetGhost.reps}下
@@ -2983,9 +3116,9 @@ export default function WorkoutDetailPage({
                   type="button"
                   onClick={() => {
                     let fillWeight = targetGhost.weight_kg;
-                    // 若今天同動作前面的正式組已降低重量，帶入上次時自動不超過該前組重量
-                    const currentExSets = sets.filter((s) => s.exercise_id === selectedExId);
-                    const completedFormalSets = currentExSets.filter((s) => !isWarmupOrActivation(s) && isSetCompleted(s, session?.date));
+                    const completedFormalSets = targetBlockSets.filter(
+                      (s) => !isWarmupOrActivation(s) && isSetCompleted(s, session?.date)
+                    );
                     if (completedFormalSets.length > 0 && targetGhost.set_type !== "warmup") {
                       const lastFormalW = completedFormalSets[completedFormalSets.length - 1].weight_kg;
                       if (lastFormalW > 0 && fillWeight > lastFormalW) {
@@ -2997,7 +3130,7 @@ export default function WorkoutDetailPage({
                     if (targetGhost.set_type) setInputType(targetGhost.set_type);
                   }}
                   className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] active:scale-95 transition-all cursor-pointer flex items-center gap-1 shrink-0 whitespace-nowrap"
-                  title="帶入上次實測重量次數"
+                  title="帶入上次第幾順位的實測重量次數"
                 >
                   <Copy className="w-3 h-3 text-cyan-400" />
                   <span>帶入上次</span>
@@ -3334,9 +3467,14 @@ export default function WorkoutDetailPage({
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setDockAppendMode((m) => (m === "append_end" ? "backfill_block" : "append_end"))
-                  }
+                  onClick={() => {
+                    const nextMode = dockAppendMode === "append_end" ? "backfill_block" : "append_end";
+                    setDockAppendMode(nextMode);
+                    void handleSelectExercise(
+                      selectedExId,
+                      nextMode === "backfill_block" ? earlierIdx : setsByExercise.length
+                    );
+                  }}
                   className="shrink-0 px-2 py-1 rounded-lg bg-[#12141c] border border-[#262b3d] hover:border-amber-400 text-amber-300 font-bold cursor-pointer"
                 >
                   {dockAppendMode === "append_end"
