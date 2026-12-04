@@ -438,9 +438,9 @@ export function buildWarmupSetsForFirstBlock(
     if (histWarmups.length > 0) {
       return histWarmups.map((hw, idx) => {
         const cleanRaw = hw.raw_text
-          ? hw.raw_text.replace(/^set\s*\d+:\s*/i, "").trim()
+          ? normalizeSetBodyText(hw.raw_text)
           : `${hw.weight_kg}Kg x${hw.reps} 熱身`;
-        return makeWarmupItem(idx, hw.weight_kg, hw.reps, cleanRaw, hw.notes);
+        return makeWarmupItem(idx, hw.weight_kg, hw.reps, cleanRaw, sanitizeSetNotes(hw.notes));
       });
     }
   }

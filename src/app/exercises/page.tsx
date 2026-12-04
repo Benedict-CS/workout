@@ -32,7 +32,14 @@ import {
   HIDDEN_LEGACY_EXERCISE_IDS,
 } from "@/lib/db/cloud";
 import { calculate1RM, calculateBarbellPlates, generateWarmupPlan } from "@/lib/calc";
-import { groupSetsIntoExerciseBlocks, isAssistedExercise, isWarmupOrActivationSet, normalizeSessionSets } from "@/lib/workout-utils";
+import {
+  groupSetsIntoExerciseBlocks,
+  isAssistedExercise,
+  isWarmupOrActivationSet,
+  normalizeSessionSets,
+  normalizeSetBodyText,
+  sanitizeSetNotes,
+} from "@/lib/workout-utils";
 import type { Exercise, MuscleGroup, WeightType, WorkoutSession, SetItem } from "@/lib/types";
 
 interface ExerciseStat {
@@ -377,6 +384,8 @@ export default function ExercisesPage() {
       let bestSetDetail = "";
 
       for (const s of exSets) {
+        const parentSess = sessionMap.get(s.session_id);
+        if (parentSess?.deleted_at) continue;
         if (s.is_completed === false || isWarmupOrActivationSet(s)) continue;
         if (s.weight_kg < 0 || !s.reps || s.reps <= 0) continue;
 
@@ -397,11 +406,13 @@ export default function ExercisesPage() {
           hasBest = true;
           maxWeight = s.weight_kg;
           maxWeightReps = s.reps;
-          bestSet = s.raw_text || `${s.weight_kg}Kg x ${s.reps}`;
-          const sess = sessionMap.get(s.session_id);
-          if (sess) {
-            const datePart = sess.date ? sess.date.slice(5).replace("-", "/") : "";
-            const locPart = sess.location ? ` ${sess.location}` : "";
+          const isBw = ex.weight_type === "bodyweight" || ex.name.includes("自重");
+          bestSet = s.raw_text
+            ? normalizeSetBodyText(s.raw_text, isBw)
+            : `${isBw && s.weight_kg === 0 ? "自身體重" : `${s.weight_kg}Kg`} x${s.reps}`;
+          if (parentSess) {
+            const datePart = parentSess.date ? parentSess.date.slice(5).replace("-", "/") : "";
+            const locPart = parentSess.location ? ` ${parentSess.location}` : "";
             bestSetDetail = `${datePart}${locPart}`.trim();
           }
         }
@@ -1709,6 +1720,21 @@ export default function ExercisesPage() {
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {item.sets.map((s, idx) => {
                         const isWarmup = isWarmupOrActivationSet(s);
+                        const cleanNotes = sanitizeSetNotes(s.notes);
+                        const subText = s.sub_fields?.length
+                          ? " " +
+                            s.sub_fields
+                              .map((sf) =>
+                                sf.mode === "休"
+                                  ? sf.weight_kg && sf.weight_kg !== s.weight_kg
+                                    ? `+ 休 + ${sf.weight_kg}Kg x${sf.reps}`
+                                    : `+ 休 + ${sf.reps}`
+                                  : sf.mode === "補"
+                                  ? `+ 補${sf.reps}`
+                                  : `+ ${sf.weight_kg || 0}Kg x${sf.reps} (遞減)`
+                              )
+                              .join(" ")
+                          : "";
                         return (
                           <div
                             key={s.id || idx}
@@ -1722,8 +1748,9 @@ export default function ExercisesPage() {
                             <span>{s.weight_kg > 0 ? `${s.weight_kg}kg` : "自重"}</span>
                             <span className="text-gray-400 mx-1">×</span>
                             <span className="text-emerald-300 font-black">{s.reps}</span>
-                            {s.notes && (
-                              <span className="text-[10px] text-gray-400 ml-1">({s.notes})</span>
+                            {subText && <span className="text-amber-300/90 ml-1 text-[11px]">{subText}</span>}
+                            {cleanNotes && (
+                              <span className="text-[10px] text-gray-400 ml-1">({cleanNotes})</span>
                             )}
                           </div>
                         );

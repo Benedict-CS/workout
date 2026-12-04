@@ -131,7 +131,7 @@ export function formatSessionToMarkdown(
       if (s.is_failure && !notes.includes("力竭")) {
         note += " 完全力竭";
       }
-      if (s.set_type === "drop" && !notes.includes("遞減組")) {
+      if (s.set_type === "drop" && (!s.sub_fields || s.sub_fields.length === 0) && !notes.includes("遞減組")) {
         note += " (遞減組)";
       }
       const cleanFeedback = s.feedback ? s.feedback.replace(/\|?completed/g, "").trim() : "";
