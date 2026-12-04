@@ -294,7 +294,7 @@ export function findLastRankMatchedBlock(
   const preferredLocation = options?.preferredLocation?.trim() || "";
   const targetBlockIndex = options?.targetBlockIndex;
 
-  const candidateSets = allSets.filter((s) => !s.deleted_at);
+  const candidateSets = allSets.filter((s) => !s.deleted_at && s.is_completed !== false);
   const setsBySession = new Map<string, SetItem[]>();
   for (const s of candidateSets) {
     const list = setsBySession.get(s.session_id) || [];
@@ -600,6 +600,131 @@ export function computeOrderMatchedExercisePR(
   }
 
   return hasBest ? { bestWeight: bestW, bestReps: bestR, isAssisted } : null;
+}
+
+export interface MuscleSessionCounts {
+  胸: number;
+  背: number;
+  腿: number;
+  肩: number;
+  手臂: number;
+  核心: number;
+  游泳: number;
+  total: number;
+}
+
+/**
+ * 統一計算一組訓練場次的各部位次數（供首頁、月曆、統計頁共用，確保跨頁數字 100% 一致）
+ */
+export function countSessionsByMuscle(sessions: WorkoutSession[]): MuscleSessionCounts {
+  const counts: MuscleSessionCounts = {
+    胸: 0,
+    背: 0,
+    腿: 0,
+    肩: 0,
+    手臂: 0,
+    核心: 0,
+    游泳: 0,
+    total: 0,
+  };
+  for (const s of sessions) {
+    if (!s || s.deleted_at) continue;
+    counts.total++;
+    const muscle = s.target_muscle || "";
+    if (muscle.includes("胸")) counts["胸"]++;
+    else if (muscle.includes("背")) counts["背"]++;
+    else if (muscle.includes("腿")) counts["腿"]++;
+    else if (muscle.includes("肩")) counts["肩"]++;
+    else if (muscle.includes("臂") || muscle.includes("二頭") || muscle.includes("三頭")) counts["手臂"]++;
+    else if (muscle.includes("核") || muscle.includes("腹")) counts["核心"]++;
+    else if (muscle.includes("泳")) counts["游泳"]++;
+  }
+  return counts;
+}
+
+/**
+ * 識別標準健力三項（排除啞鈴、機械、上下斜、史密斯、分腿蹲、哈克深蹲、六角槓）
+ */
+export function getBigThreeExerciseIdSets(exercises: Exercise[]): {
+  benchExIds: Set<string>;
+  squatExIds: Set<string>;
+  deadliftExIds: Set<string>;
+} {
+  const benchExIds = new Set(
+    exercises
+      .filter((e) => {
+        const name = e?.name || "";
+        return (
+          e?.id === "ex-bench" ||
+          e?.id === "ex-bench-press" ||
+          (name.includes("臥推") &&
+            !name.includes("啞鈴") &&
+            !name.includes("機器") &&
+            !name.includes("上斜") &&
+            !name.includes("下斜") &&
+            !name.includes("史密斯"))
+        );
+      })
+      .map((e) => e.id)
+  );
+
+  const squatExIds = new Set(
+    exercises
+      .filter((e) => {
+        const name = e?.name || "";
+        return (
+          e?.id === "ex-squat" ||
+          (name.includes("深蹲") && !name.includes("分腿") && !name.includes("哈克"))
+        );
+      })
+      .map((e) => e.id)
+  );
+
+  const deadliftExIds = new Set(
+    exercises
+      .filter((e) => {
+        const name = e?.name || "";
+        return (
+          e?.id === "ex-deadlift" ||
+          (name.includes("硬舉") && !name.includes("六角"))
+        );
+      })
+      .map((e) => e.id)
+  );
+
+  return { benchExIds, squatExIds, deadliftExIds };
+}
+
+/**
+ * 統一計算指定組數清單的三項最高正式重量（自動排除未完成組與熱身/激發/試重組，供首頁與分析頁共用）
+ */
+export function computeBigThreeMaxFromSets(
+  sets: SetItem[],
+  exercises: Exercise[]
+): { bench: number; squat: number; deadlift: number; total: number } {
+  const { benchExIds, squatExIds, deadliftExIds } = getBigThreeExerciseIdSets(exercises);
+  let bench = 0;
+  let squat = 0;
+  let deadlift = 0;
+
+  for (const st of sets) {
+    if (
+      !st ||
+      st.deleted_at ||
+      st.is_completed === false ||
+      isWarmupOrActivationSet(st) ||
+      typeof st.weight_kg !== "number" ||
+      !isFinite(st.weight_kg) ||
+      st.weight_kg <= 0
+    ) {
+      continue;
+    }
+    if (benchExIds.has(st.exercise_id) && st.weight_kg > bench) bench = st.weight_kg;
+    if (squatExIds.has(st.exercise_id) && st.weight_kg > squat) squat = st.weight_kg;
+    if (deadliftExIds.has(st.exercise_id) && st.weight_kg > deadlift) deadlift = st.weight_kg;
+  }
+
+  return { bench, squat, deadlift, total: bench + squat + deadlift };
 }
 
 /**

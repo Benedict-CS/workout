@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import type { Exercise, SetItem, WorkoutSession } from "./types";
 import {
+  computeBigThreeMaxFromSets,
   computeOrderMatchedExercisePR,
+  countSessionsByMuscle,
   findContiguousBlockSets,
   findLastRankMatchedBlock,
   groupSetsIntoExerciseBlocks,
@@ -290,5 +292,39 @@ const protectedPlan = planFirstExerciseWarmupTransfer({
 });
 assert.deepEqual(protectedPlan.deletedSetIds, []);
 assert.equal(protectedPlan.blocks[1].sets.length, 2);
+
+// 7. Big Three calculation ignores warmup and incomplete draft sets; unexecuted draft sessions are ignored in rank lookup
+const bigThreeMixSets: SetItem[] = [
+  mkSet("bt1", "ex-bench", 1, 70, 5, { set_type: "warmup", raw_text: "70Kg x5 熱身" }),
+  mkSet("bt2", "ex-bench", 2, 80, 1, { is_completed: false }),
+  mkSet("bt3", "ex-bench", 3, 60, 8, { is_completed: true }),
+];
+const b3Result = computeBigThreeMaxFromSets(bigThreeMixSets, exercises);
+assert.equal(b3Result.bench, 60);
+
+const draftSess: WorkoutSession = {
+  ...session,
+  id: "sess-draft",
+  date: "2026-12-03",
+  status: "in_progress",
+  created_at: "2026-12-03T10:00:00.000Z",
+};
+const draftSets: SetItem[] = [
+  { ...mkSet("d1", "ex-bench", 1, 99, 5, { is_completed: false }), session_id: "sess-draft" },
+];
+const skipDraftMatch = findLastRankMatchedBlock(
+  [sessA, draftSess],
+  [...histSets, ...draftSets],
+  "ex-bench",
+  (x) => x,
+  { excludeSessionId: "sess-today", preferredLocation: "三健客", targetBlockIndex: 0 }
+);
+assert.equal(skipDraftMatch?.session.id, "sess-a");
+assert.equal(skipDraftMatch?.sets[0].weight_kg, 60);
+
+const muscleCounts = countSessionsByMuscle([sessA, sessB, { ...session, id: "s-arm", target_muscle: "手臂" }]);
+assert.equal(muscleCounts["胸"], 2);
+assert.equal(muscleCounts["手臂"], 1);
+assert.equal(muscleCounts.total, 3);
 
 console.log("workout-blocks tests passed");

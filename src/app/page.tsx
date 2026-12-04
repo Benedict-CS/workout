@@ -16,15 +16,18 @@ import {
   MessageSquare,
   Flame,
 } from "lucide-react";
-import { fetchCloudSnapshot, deleteCloudSession } from "@/lib/db/cloud";
+import { fetchCloudSnapshot } from "@/lib/db/cloud";
+import { deleteSessionAndReconcile } from "@/lib/db/crud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
 import { PWAInstallBanner } from "@/components/PWAInstallBanner";
 import {
   getPrimaryMuscle,
   getMuscleBadgeColor,
   cleanSessionTitle,
+  computeBigThreeMaxFromSets,
   computeMonthlyIndices,
   compareSessionsChronological,
+  countSessionsByMuscle,
   isWarmupOrActivationSet,
   normalizeSessionSets,
   getExerciseDisplayName,
@@ -205,10 +208,11 @@ export default function HomePage() {
       // 依月份分組
       const monthMap = new Map<string, WorkoutSession[]>();
       for (const sess of allSessions) {
-        if (!monthMap.has(sess.month_key)) {
-          monthMap.set(sess.month_key, []);
+        const mk = sess.month_key || sess.date.slice(0, 7);
+        if (!monthMap.has(mk)) {
+          monthMap.set(mk, []);
         }
-        monthMap.get(sess.month_key)!.push(sess);
+        monthMap.get(mk)!.push(sess);
       }
 
       // 確保當前月份必然存在於選單與分頁中
@@ -221,54 +225,23 @@ export default function HomePage() {
       const sortedMonthKeys = Array.from(monthMap.keys()).sort();
       const groups: MonthGroupData[] = [];
 
-      // 辨認傳統三大項動作 ID (純槓鈴臥推、深蹲、硬舉)
-      const benchExIds = allEx
-        .filter((e) => e.id === "ex-bench" || e.id === "ex-bench-press" || (e.name && e.name.includes("臥推") && !e.name.includes("啞鈴") && !e.name.includes("機器") && !e.name.includes("上斜") && !e.name.includes("下斜") && !e.name.includes("史密斯")))
-        .map((e) => e.id);
-      const squatExIds = allEx
-        .filter((e) => e.id === "ex-squat" || (e.name && e.name.includes("深蹲") && !e.name.includes("分腿") && !e.name.includes("哈克")))
-        .map((e) => e.id);
-      const deadliftExIds = allEx
-        .filter((e) => e.id === "ex-deadlift" || (e.name && e.name.includes("硬舉") && !e.name.includes("六角")))
-        .map((e) => e.id);
-
       for (const mk of sortedMonthKeys) {
         const rawSessList = monthMap.get(mk) || [];
         // 該月內訓練按日期由先至後順序排列
         const sessList = [...rawSessList].sort(compareSessionsChronological);
-        const mStats = { 胸: 0, 背: 0, 腿: 0, 肩: 0, 游泳: 0, total: sessList.length };
-
-        // 計算該月部位頻率 (胸, 背, 腿, 肩, 游泳)
-        for (const s of sessList) {
-          const muscle = s?.target_muscle || "";
-          if (muscle.includes("胸")) mStats["胸"]++;
-          else if (muscle.includes("背")) mStats["背"]++;
-          else if (muscle.includes("腿")) mStats["腿"]++;
-          else if (muscle.includes("肩")) mStats["肩"]++;
-          else if (muscle.includes("泳")) mStats["游泳"]++;
-        }
-
-        // 計算該月三項實測最高重量
-        let maxBench = 0;
-        let maxSquat = 0;
-        let maxDeadlift = 0;
+        const fullStats = countSessionsByMuscle(sessList);
+        const mStats = {
+          胸: fullStats["胸"],
+          背: fullStats["背"],
+          腿: fullStats["腿"],
+          肩: fullStats["肩"],
+          游泳: fullStats["游泳"],
+          total: fullStats.total,
+        };
 
         const sessIds = new Set(sessList.map((s) => s.id));
-        const monthSets = allSets.filter(
-          (st) => sessIds.has(st.session_id) && st.weight_kg > 0 && st.is_completed !== false
-        );
-
-        for (const st of monthSets) {
-          if (benchExIds.includes(st.exercise_id) && st.weight_kg > maxBench) {
-            maxBench = st.weight_kg;
-          }
-          if (squatExIds.includes(st.exercise_id) && st.weight_kg > maxSquat) {
-            maxSquat = st.weight_kg;
-          }
-          if (deadliftExIds.includes(st.exercise_id) && st.weight_kg > maxDeadlift) {
-            maxDeadlift = st.weight_kg;
-          }
-        }
+        const monthSets = allSets.filter((st) => sessIds.has(st.session_id));
+        const bigThreeMax = computeBigThreeMaxFromSets(monthSets, allEx);
 
         const parts = mk.split("-");
         const monthTitle = `${parts[0]} 年 ${parseInt(parts[1], 10)} 月`;
@@ -278,12 +251,7 @@ export default function HomePage() {
           monthTitle,
           sessions: sessList,
           stats: mStats,
-          bigThreeMax: {
-            bench: maxBench,
-            squat: maxSquat,
-            deadlift: maxDeadlift,
-            total: maxBench + maxSquat + maxDeadlift,
-          },
+          bigThreeMax,
         });
       }
 
@@ -327,7 +295,7 @@ export default function HomePage() {
     }
 
     try {
-      await deleteCloudSession(sess.id);
+      await deleteSessionAndReconcile(sess.id);
 
       setCopyToast(`已刪除【${sess.display_title}】！`);
       setTimeout(() => setCopyToast(null), 2500);

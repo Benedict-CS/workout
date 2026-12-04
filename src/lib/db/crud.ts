@@ -1,10 +1,16 @@
 import {
+  collectReconciledMonthSessions,
   compareSessionsChronological,
   findLastRankMatchedBlock,
   groupSetsIntoExerciseBlocks,
   normalizeSessionSets,
 } from "@/lib/workout-utils";
-import { fetchCloudSnapshot, resolveCanonicalExerciseId } from "./cloud";
+import {
+  bulkUpsertCloudSessions,
+  deleteCloudSession,
+  fetchCloudSnapshot,
+  resolveCanonicalExerciseId,
+} from "./cloud";
 import type {
   Exercise,
   SetItem,
@@ -83,6 +89,7 @@ export async function getExerciseHistorySessions(
   const sets = snap.sets.filter(
     (s) =>
       !s.deleted_at &&
+      s.is_completed !== false &&
       resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
       s.weight_kg > 0
   );
@@ -156,7 +163,7 @@ export async function getPreviousSessionTemplate(
       : [];
 
   for (const cand of candidateSessions) {
-    const cSets = setsBySession.get(cand.id) || [];
+    const cSets = (setsBySession.get(cand.id) || []).filter((s) => s.is_completed !== false);
     if (cSets.length > 0) {
       prevSession = cand;
       prevSets = cSets;
@@ -166,7 +173,7 @@ export async function getPreviousSessionTemplate(
 
   if (!prevSession) {
     for (const cand of sessions) {
-      const cSets = setsBySession.get(cand.id) || [];
+      const cSets = (setsBySession.get(cand.id) || []).filter((s) => s.is_completed !== false);
       if (cSets.length > 0) {
         prevSession = cand;
         prevSets = cSets;
@@ -209,6 +216,7 @@ export async function getExerciseMaxPR(exerciseId: string): Promise<{
   const sets = snap.sets.filter(
     (s) =>
       !s.deleted_at &&
+      s.is_completed !== false &&
       resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
       s.weight_kg > 0
   );
@@ -235,6 +243,39 @@ export async function getExerciseMaxPR(exerciseId: string): Promise<{
   }
 
   return { maxWeight, maxWeightReps, max1RM, bestSet };
+}
+
+/**
+ * 刪除訓練場次並統一收尾：
+ * 1. 若刪除的正是進行中訓練，清除 active_workout_session_id 狀態
+ * 2. 刪除雲端場次與組數
+ * 3. 自動重新校正同月份剩餘重訓場次的「第 X 次」序號並寫回雲端，確保跨頁標題 100% 一致
+ */
+export async function deleteSessionAndReconcile(sessionId: string): Promise<void> {
+  const snapBefore = await fetchCloudSnapshot();
+  const targetSess = snapBefore.sessions.find((s) => s.id === sessionId);
+  const affectedMonthKey = targetSess ? targetSess.month_key || targetSess.date.slice(0, 7) : "";
+
+  await deleteCloudSession(sessionId);
+
+  if (typeof window !== "undefined") {
+    try {
+      const curActive = localStorage.getItem("active_workout_session_id");
+      if (curActive === sessionId) {
+        localStorage.removeItem("active_workout_session_id");
+        localStorage.removeItem("active_workout_session_title");
+        window.dispatchEvent(new Event("workout_session_update"));
+      }
+    } catch {}
+  }
+
+  if (affectedMonthKey) {
+    const remainingSessions = snapBefore.sessions.filter((s) => s.id !== sessionId && !s.deleted_at);
+    const updates = collectReconciledMonthSessions(remainingSessions, [affectedMonthKey]);
+    if (updates.length > 0) {
+      await bulkUpsertCloudSessions(updates);
+    }
+  }
 }
 
 /**

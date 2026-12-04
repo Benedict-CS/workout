@@ -24,7 +24,7 @@ import {
   upsertCloudSets,
 } from "@/lib/db/cloud";
 import { getPreviousSessionTemplate } from "@/lib/db/crud";
-import { cleanSessionTitle, getLocalDateString, groupSetsIntoExerciseBlocks, isWarmupOrActivationSet } from "@/lib/workout-utils";
+import { cleanSessionTitle, getLocalDateString, groupSetsIntoExerciseBlocks, isWarmupOrActivationSet, normalizeSessionSets } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
 
 // 地點膠囊預設
@@ -221,14 +221,19 @@ function NewWorkoutForm() {
     }
   }
 
-  // 整理複製上次菜單的動作與組數結構 (按連續段落切分，保留同動作在不同時段重複出現的順序)
+  // 整理複製上次菜單的動作與組數結構 (按連續段落切分，熱身組僅保留在第 1 順位且排在正式組之前)
   const groupedTemplateExercises = useMemo(() => {
     if (!prevTemplate) return [];
-    return groupSetsIntoExerciseBlocks(prevTemplate.sets).map((block, idx) => ({
+    const normalized = normalizeSessionSets(
+      prevTemplate.sets,
+      prevTemplate.session.target_muscle,
+      prevTemplate.session.display_title
+    );
+    return groupSetsIntoExerciseBlocks(normalized).map((block, idx) => ({
       blockKey: block.sets[0]?.id || `${block.exercise_id}-${idx}`,
       exerciseId: block.exercise_id,
       exercise: exercisesMap[block.exercise_id],
-      sets: block.sets,
+      sets: idx === 0 ? block.sets : block.sets.filter((s) => !isWarmupOrActivationSet(s)),
     }));
   }, [prevTemplate, exercisesMap]);
 
@@ -395,48 +400,69 @@ function NewWorkoutForm() {
         return;
       }
 
-      // 若使用者勾選「沿用上一次菜單結構」，自動帶入組數（清除舊組數的休/補/遞減/力竭修飾詞）
+      // 若使用者勾選「沿用上一次菜單結構」，自動帶入組數（清除舊組數的休/補/遞減/力竭修飾詞，並確保只有第 1 個動作保留熱身）
       if (clonePrevMenu && prevTemplate && prevTemplate.sets.length > 0) {
-        const sortedTemplateSets = [...prevTemplate.sets].sort((a, b) => a.set_order - b.set_order);
-        let prevExId = "";
-        let blockFormalIdx = 0;
-        const newSets: SetItem[] = sortedTemplateSets.map((s, idx) => {
-          if (s.exercise_id !== prevExId) {
-            prevExId = s.exercise_id;
-            blockFormalIdx = 0;
+        const normalizedTemplate = normalizeSessionSets(
+          prevTemplate.sets,
+          prevTemplate.session.target_muscle,
+          prevTemplate.session.display_title
+        );
+        const templateBlocks = groupSetsIntoExerciseBlocks(normalizedTemplate);
+        const orderedTemplateSets: SetItem[] = [];
+        templateBlocks.forEach((block, bIdx) => {
+          for (const st of block.sets) {
+            if (bIdx > 0 && isWarmupOrActivationSet(st)) continue;
+            orderedTemplateSets.push(st);
           }
-          const isWarmup = isWarmupOrActivationSet(s);
-          let cleanRawText: string;
-          if (isWarmup) {
-            cleanRawText = `${s.weight_kg}Kg x${s.reps} 熱身`;
-          } else {
-            blockFormalIdx += 1;
-            cleanRawText = `set ${blockFormalIdx}: ${s.weight_kg}Kg x${s.reps}`;
-          }
-
-          return {
-            id: `set-${Date.now()}-${idx}`,
-            session_id: sessionId,
-            exercise_id: s.exercise_id,
-            set_order: idx + 1,
-            set_type: isWarmup ? "warmup" : "normal",
-            weight_kg: s.weight_kg,
-            reps: s.reps,
-            raw_text: cleanRawText,
-            sub_fields: undefined,
-            rest_pause_detail: undefined,
-            forced_reps: undefined,
-            is_failure: false,
-            is_completed: false,
-            feedback: undefined,
-            notes: undefined,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            sync_status: "synced",
-          };
         });
 
-        await upsertCloudSets(newSets);
+        let prevBlockIdx = -1;
+        let blockFormalIdx = 0;
+        let curSetIdx = 0;
+        const newSets: SetItem[] = [];
+        templateBlocks.forEach((block, bIdx) => {
+          const blockSets = bIdx === 0 ? block.sets : block.sets.filter((s) => !isWarmupOrActivationSet(s));
+          if (bIdx !== prevBlockIdx) {
+            prevBlockIdx = bIdx;
+            blockFormalIdx = 0;
+          }
+          for (const s of blockSets) {
+            const isWarmup = isWarmupOrActivationSet(s);
+            let cleanRawText: string;
+            if (isWarmup) {
+              cleanRawText = `${s.weight_kg}Kg x${s.reps} 熱身`;
+            } else {
+              blockFormalIdx += 1;
+              cleanRawText = `set ${blockFormalIdx}: ${s.weight_kg}Kg x${s.reps}`;
+            }
+
+            newSets.push({
+              id: `set-${Date.now()}-${curSetIdx}`,
+              session_id: sessionId,
+              exercise_id: s.exercise_id,
+              set_order: curSetIdx + 1,
+              set_type: isWarmup ? "warmup" : "normal",
+              weight_kg: s.weight_kg,
+              reps: s.reps,
+              raw_text: cleanRawText,
+              sub_fields: undefined,
+              rest_pause_detail: undefined,
+              forced_reps: undefined,
+              is_failure: false,
+              is_completed: false,
+              feedback: undefined,
+              notes: undefined,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              sync_status: "synced",
+            });
+            curSetIdx++;
+          }
+        });
+
+        if (newSets.length > 0) {
+          await upsertCloudSets(newSets);
+        }
       }
 
       if (finalMuscle !== "游泳") {
