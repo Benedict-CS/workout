@@ -60,7 +60,8 @@ export async function getLastExerciseSets(
   exerciseId: string,
   excludeSessionId?: string,
   preferredLocation?: string,
-  targetBlockIndex?: number
+  targetBlockIndex?: number,
+  compareBeforeSession?: WorkoutSession
 ): Promise<{ session: WorkoutSession; sets: SetItem[]; blockIndex: number } | null> {
   const snap = await fetchCloudSnapshot();
   return findLastRankMatchedBlock(
@@ -72,6 +73,7 @@ export async function getLastExerciseSets(
       excludeSessionId,
       preferredLocation,
       targetBlockIndex,
+      compareBeforeSession,
     }
   );
 }

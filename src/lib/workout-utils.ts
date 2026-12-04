@@ -274,7 +274,50 @@ export interface RankMatchedSessionBlock {
 }
 
 /**
+ * 過濾誤存入 notes 欄位的 JSON sub_fields 陣列字串（例如 '[{"mode":"休","reps":2}]'），避免畫面出現原始 JSON 亂碼
+ */
+export function sanitizeSetNotes(notes?: string | null): string | undefined {
+  if (!notes) return undefined;
+  const trimmed = notes.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("[") && trimmed.includes('"mode"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return undefined;
+    } catch {}
+  }
+  return trimmed;
+}
+
+/**
+ * 統一將舊版與新版組數文字正規化為一致格式：
+ * - 移除殘留的 "set X:" 前綴
+ * - 統一 "50Kg x 6" -> "50Kg x6"
+ * - 統一 "+ 休2" / "+ 休 2下" / "+ 休 + 同主重量" -> "+ 休 + 2"
+ * - 統一 "+ (遞減組) 17.5Kg x3" -> "+ 17.5Kg x3 (遞減組)"
+ */
+export function normalizeSetBodyText(rawText: string, isBodyweight = false): string {
+  let text = rawText.replace(/^set\s*\d+:\s*/i, "").trim();
+  if (isBodyweight) {
+    text = text.replace(/\b0Kg\b/gi, "自身體重");
+  }
+  text = text.replace(/(\d+(?:\.\d+)?)\s*Kg\s*x\s*(\d+)/gi, "$1Kg x$2");
+  text = text.replace(/自身體重\s*x\s*(\d+)/gi, "自身體重 x$1");
+  text = text.replace(
+    /(\b(\d+(?:\.\d+)?)\s*Kg\s*x\d+)\s*\+\s*休\s*\+\s*\2\s*Kg\s*x(\d+)/gi,
+    "$1 + 休 + $3"
+  );
+  text = text.replace(/\s*\+\s*休\s*\+?\s*(\d+)(?:\s*下)?/g, " + 休 + $1");
+  text = text.replace(
+    /\+\s*\(遞減組\)\s*(\d+(?:\.\d+)?\s*Kg\s*x\d+)/gi,
+    "+ $1 (遞減組)"
+  );
+  return text.replace(/\s{2,}/g, " ").trim();
+}
+
+/**
  * 依場次與組數歷史，嚴格比對「相同順位（blockIndex，第 1 動作比第 1 動作、第 2 比第 2）」的上一次同動作段落。
+ * 若提供 compareBeforeSession，僅搜尋時間早於該場次的過去紀錄（禁止拿未來訓練跟過去比）。
  * 優先匹配相同訓練場地（preferredLocation），找不到時才跨場地匹配同一順位；
  * 若歷史上從未在該順位做過此動作，回傳 null（避免拿第 1 順位跟第 2 順位錯比）。
  */
@@ -287,12 +330,14 @@ export function findLastRankMatchedBlock(
     excludeSessionId?: string;
     preferredLocation?: string;
     targetBlockIndex?: number;
+    compareBeforeSession?: WorkoutSession;
   }
 ): RankMatchedSessionBlock | null {
   const targetCanonicalId = resolveCanonical(exerciseId);
   const excludeSessionId = options?.excludeSessionId;
   const preferredLocation = options?.preferredLocation?.trim() || "";
   const targetBlockIndex = options?.targetBlockIndex;
+  const compareBeforeSession = options?.compareBeforeSession;
 
   const candidateSets = allSets.filter((s) => !s.deleted_at && s.is_completed !== false);
   const setsBySession = new Map<string, SetItem[]>();
@@ -303,7 +348,13 @@ export function findLastRankMatchedBlock(
   }
 
   const orderedSessions = [...allSessions]
-    .filter((s) => !s.deleted_at && s.id !== excludeSessionId)
+    .filter((s) => {
+      if (s.deleted_at || s.id === excludeSessionId) return false;
+      if (compareBeforeSession && compareSessionsChronological(s, compareBeforeSession) >= 0) {
+        return false;
+      }
+      return true;
+    })
     .sort(compareSessionsChronological);
 
   const locationMatches = (s: WorkoutSession): boolean => {
@@ -508,7 +559,8 @@ export function computeOrderMatchedExercisePR(
   excludeSessionId: string,
   resolveCanonical: (id: string) => string,
   sessLoc?: string,
-  targetBlockIndex?: number
+  targetBlockIndex?: number,
+  compareBeforeSession?: WorkoutSession
 ): OrderMatchedPRTarget | null {
   const canonicalExId = resolveCanonical(exId);
   const exObj =
@@ -527,9 +579,11 @@ export function computeOrderMatchedExercisePR(
 
   const validSessionMap = new Map<string, WorkoutSession>();
   for (const sess of allSessions) {
-    if (!sess.deleted_at && sess.id !== excludeSessionId) {
-      validSessionMap.set(sess.id, sess);
+    if (sess.deleted_at || sess.id === excludeSessionId) continue;
+    if (compareBeforeSession && compareSessionsChronological(sess, compareBeforeSession) >= 0) {
+      continue;
     }
+    validSessionMap.set(sess.id, sess);
   }
 
   const candidateSets: SetItem[] = [];

@@ -6,6 +6,8 @@ import {
   groupSetsIntoExerciseBlocks,
   isWarmupOrActivationSet,
   normalizeSessionSets,
+  normalizeSetBodyText,
+  sanitizeSetNotes,
 } from "./workout-utils";
 
 /**
@@ -113,7 +115,7 @@ export function formatSessionToMarkdown(
       let note = "";
 
       const raw = s.raw_text || "";
-      const notes = s.notes || "";
+      const notes = sanitizeSetNotes(s.notes) || "";
       const isWarmup = isWarmupOrActivationSet(s);
 
       if (isWarmup) {
@@ -126,16 +128,16 @@ export function formatSessionToMarkdown(
         setLabel = `set ${formalSetCount}: `;
       }
 
-      if (s.is_failure && !s.notes?.includes("力竭")) {
+      if (s.is_failure && !notes.includes("力竭")) {
         note += " 完全力竭";
       }
-      if (s.set_type === "drop" && !s.notes?.includes("遞減組")) {
+      if (s.set_type === "drop" && !notes.includes("遞減組")) {
         note += " (遞減組)";
       }
       const cleanFeedback = s.feedback ? s.feedback.replace(/\|?completed/g, "").trim() : "";
-      if (cleanFeedback || s.notes) {
-        const extra = cleanFeedback || s.notes;
-        if (!note.includes(extra!)) {
+      if (cleanFeedback || notes) {
+        const extra = cleanFeedback || notes;
+        if (extra && !note.includes(extra)) {
           note += ` (${extra})`;
         }
       }
@@ -160,18 +162,11 @@ export function formatSessionToMarkdown(
         }).join(" ");
       }
 
-      // 乾淨移除 raw_text 殘留的舊 set \d+: 字樣，依當前動作內順序加上正確 setLabel (熱身不帶 set，正式組自 set 1 起算)
+      // 乾淨移除 raw_text 殘留的舊 set \d+: 字樣並統一新舊格式 (如 "+ 休2" -> "+ 休 + 2", "+ (遞減組) 17.5Kg x3" -> "+ 17.5Kg x3 (遞減組)")
       const isBodyweight = group.exercise?.weight_type === "bodyweight" || exName.includes("自重");
 
       if (s.raw_text && !s.sub_fields?.length) {
-        let cleanBody = s.raw_text.replace(/^set\s*\d+:\s*/i, "").trim();
-        // ⭐ 自重動作：將 0Kg 替換為「自身體重」
-        if (isBodyweight) {
-          cleanBody = cleanBody.replace(/\b0Kg\b/gi, "自身體重");
-        }
-        // ⭐ 統一格式：若 "+ 休 + 25Kg x5" 與前置主重量 25Kg 相同，重量不用重複出現，簡化為 "+ 休 + 5"
-        cleanBody = cleanBody.replace(/(\b(\d+(?:\.\d+)?)\s*Kg\s*x\s*\d+)\s*\+\s*休\s*\+\s*\2\s*Kg\s*x\s*(\d+)/gi, "$1 + 休 + $3");
-        cleanBody = cleanBody.replace(/\+\s*休\s*(\d+)下/g, "+ 休 + $1");
+        const cleanBody = normalizeSetBodyText(s.raw_text, isBodyweight);
         lines.push(`  - ${setLabel}${cleanBody}`);
       } else {
         const weightPart = isBodyweight && s.weight_kg === 0 ? "自身體重" : `${s.weight_kg}Kg`;
@@ -230,11 +225,13 @@ export function formatSessionToPlainText(
     const exSets = block.sets;
 
     const setSummaries: string[] = [];
+    const exObj = exMap.get(block.exercise_id);
+    const isBw = exObj?.weight_type === "bodyweight" || exName.includes("自重");
     for (const s of exSets) {
       const cleanBody = s.raw_text
-        ? s.raw_text.replace(/^set\s*\d+:\s*/i, "").trim()
+        ? normalizeSetBodyText(s.raw_text, isBw)
         : s.weight_kg > 0
-        ? `${s.weight_kg}kg x ${s.reps}`
+        ? `${s.weight_kg}Kg x${s.reps}`
         : `${s.reps}下`;
       setSummaries.push(cleanBody);
     }

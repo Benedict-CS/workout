@@ -7,7 +7,9 @@ import {
   findContiguousBlockSets,
   findLastRankMatchedBlock,
   groupSetsIntoExerciseBlocks,
+  normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
+  sanitizeSetNotes,
 } from "./workout-utils";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "./markdown-generator";
 import { parseWorkoutMarkdown } from "./parser/markdown-parser";
@@ -326,5 +328,36 @@ const muscleCounts = countSessionsByMuscle([sessA, sessB, { ...session, id: "s-a
 assert.equal(muscleCounts["胸"], 2);
 assert.equal(muscleCounts["手臂"], 1);
 assert.equal(muscleCounts.total, 3);
+
+// 8. Legacy text normalization, JSON-in-notes sanitization, and chronological cutoff (never compare 7/16 against future 12/4)
+assert.equal(normalizeSetBodyText("set 3: 50Kg x 6 + 休2"), "50Kg x6 + 休 + 2");
+assert.equal(normalizeSetBodyText("set 3: 37.5Kg x6 + 休2 + 休2"), "37.5Kg x6 + 休 + 2 + 休 + 2");
+assert.equal(normalizeSetBodyText("set 3: 20Kg x7 + (遞減組) 17.5Kg x3"), "20Kg x7 + 17.5Kg x3 (遞減組)");
+assert.equal(sanitizeSetNotes('[{"mode":"休","reps":2}]'), undefined);
+assert.equal(sanitizeSetNotes("吃力"), "吃力");
+
+const julySess: WorkoutSession = { ...session, id: "sess-july", date: "2026-07-16", created_at: "2026-07-16T08:00:00.000Z" };
+const decSess: WorkoutSession = { ...session, id: "sess-dec", date: "2026-12-04", created_at: "2026-12-04T08:00:00.000Z" };
+const julyCutoffMatch = findLastRankMatchedBlock(
+  [julySess, decSess],
+  [{ ...mkSet("dec1", "ex-bench", 1, 65, 1), session_id: "sess-dec" }],
+  "ex-bench",
+  (x) => x,
+  { excludeSessionId: julySess.id, preferredLocation: "三健客", targetBlockIndex: 0, compareBeforeSession: julySess }
+);
+assert.equal(julyCutoffMatch, null);
+
+const julyCutoffPR = computeOrderMatchedExercisePR(
+  [{ ...mkSet("dec1", "ex-bench", 1, 65, 1), session_id: "sess-dec" }],
+  [julySess, decSess],
+  exercises,
+  "ex-bench",
+  julySess.id,
+  (x) => x,
+  "三健客",
+  0,
+  julySess
+);
+assert.equal(julyCutoffPR, null);
 
 console.log("workout-blocks tests passed");
