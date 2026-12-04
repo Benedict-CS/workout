@@ -68,7 +68,9 @@ import {
   isAssistedExercise,
   isWarmupOrActivationSet,
   makeBlockCompareKey,
+  normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
+  sanitizeSetNotes,
 } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 
@@ -99,7 +101,8 @@ function computeExercisePR(
   exId: string,
   excludeSessionId: string,
   sessLoc?: string,
-  targetBlockIndex?: number
+  targetBlockIndex?: number,
+  compareBeforeSession?: WorkoutSession
 ): ExercisePRTarget | null {
   return computeOrderMatchedExercisePR(
     allSets,
@@ -109,7 +112,8 @@ function computeExercisePR(
     excludeSessionId,
     resolveCanonicalExerciseId,
     sessLoc,
-    targetBlockIndex
+    targetBlockIndex,
+    compareBeforeSession
   );
 }
 
@@ -394,13 +398,13 @@ export default function WorkoutDetailPage({
           const exId = blocks[bIdx].exercise_id;
           const compareKey = makeBlockCompareKey(exId, bIdx);
           queriedCompareKeysRef.current.add(`${compareKey}::${sessLoc || ""}`);
-          const res = await getLastExerciseSets(exId, id, sessLoc, bIdx);
+          const res = await getLastExerciseSets(exId, id, sessLoc, bIdx, sess);
           if (res) {
             ghostRecord[compareKey] = res.sets;
             ghostSessionRecord[compareKey] = res.session;
           }
 
-          const prTarget = computeExercisePR(snap.sets, snap.sessions, allEx, exId, id, sessLoc, bIdx);
+          const prTarget = computeExercisePR(snap.sets, snap.sessions, allEx, exId, id, sessLoc, bIdx, sess);
           if (prTarget) {
             prRecord[compareKey] = prTarget;
           }
@@ -428,7 +432,7 @@ export default function WorkoutDetailPage({
               initialSelectedId = initial.id;
               const initCompareKey = makeBlockCompareKey(initial.id, 0);
               queriedCompareKeysRef.current.add(`${initCompareKey}::${sessLoc || ""}`);
-              const res = await getLastExerciseSets(initial.id, id, sessLoc, 0);
+              const res = await getLastExerciseSets(initial.id, id, sessLoc, 0, sess);
               if (res && res.sets.length > 0) {
                 const normalSet = res.sets.find((s) => !isWarmupOrActivation(s)) || res.sets[0];
                 setInputWeight((prevW) => prevW || (normalSet.weight_kg > 0 ? normalSet.weight_kg.toString() : ""));
@@ -611,12 +615,12 @@ export default function WorkoutDetailPage({
         const exId = blocks[bIdx].exercise_id;
         const k = makeBlockCompareKey(exId, bIdx);
         queriedCompareKeysRef.current.add(`${k}::${loc || ""}`);
-        const res = await getLastExerciseSets(exId, id, loc, bIdx);
+        const res = await getLastExerciseSets(exId, id, loc, bIdx, session ?? undefined);
         if (res) {
           newGhostRecord[k] = res.sets;
           newGhostSessionRecord[k] = res.session;
         }
-        const prTarget = computeExercisePR(snap.sets, snap.sessions, exList, exId, id, loc, bIdx);
+        const prTarget = computeExercisePR(snap.sets, snap.sessions, exList, exId, id, loc, bIdx, session ?? undefined);
         if (prTarget) {
           newPrRecord[k] = prTarget;
         }
@@ -646,7 +650,8 @@ export default function WorkoutDetailPage({
         exId,
         id,
         session?.location,
-        blockIdx
+        blockIdx,
+        session ?? undefined
       );
       if (prTarget) {
         setPrMap((prev) => ({ ...prev, [compareKey]: prTarget }));
@@ -701,7 +706,7 @@ export default function WorkoutDetailPage({
     if (!queriedCompareKeysRef.current.has(queryMarker)) {
       queriedCompareKeysRef.current.add(queryMarker);
       try {
-        const res = await getLastExerciseSets(exId, session?.id, session?.location, targetBlockIdx);
+        const res = await getLastExerciseSets(exId, session?.id, session?.location, targetBlockIdx, session ?? undefined);
         if (res && res.sets.length > 0) {
           setGhostMap((prev) => ({ ...prev, [compareKey]: res.sets }));
           setGhostSessionMap((prev) => ({ ...prev, [compareKey]: res.session }));
@@ -819,7 +824,7 @@ export default function WorkoutDetailPage({
     const newCompareKey = makeBlockCompareKey(newEx.id, effectiveBlockIdx);
     try {
       queriedCompareKeysRef.current.add(`${newCompareKey}::${session?.location || ""}`);
-      const res = await getLastExerciseSets(newEx.id, id, session?.location, effectiveBlockIdx);
+      const res = await getLastExerciseSets(newEx.id, id, session?.location, effectiveBlockIdx, session ?? undefined);
       if (res && res.sets.length > 0) {
         newExGhostSets = res.sets;
         setGhostMap((prev) => ({ ...prev, [newCompareKey]: res.sets }));
@@ -873,7 +878,8 @@ export default function WorkoutDetailPage({
       newEx.id,
       id,
       session?.location,
-      effectiveBlockIdx
+      effectiveBlockIdx,
+      session ?? undefined
     );
     if (prTarget) {
       setPrMap((prev) => ({ ...prev, [newCompareKey]: prTarget }));
@@ -1481,7 +1487,8 @@ export default function WorkoutDetailPage({
             newFirstBlock.exercise_id,
             id,
             session?.location,
-            0
+            0,
+            session ?? undefined
           );
           histFirstSets = hist?.sets;
         } catch {}
@@ -1575,27 +1582,18 @@ export default function WorkoutDetailPage({
     }
   }
 
-  // 乾淨格式化組數文字（過濾掉殘留的舊 set X: 字樣，並統一休組重複重量格式與自重動作顯示）
+  // 乾淨格式化組數文字（過濾殘留 set X: 與新舊休/遞減語法差異，統一為現行標準顯示）
   function cleanSetDisplay(s: SetItem, ex?: Exercise): string {
     const exObj = ex || exercises.find((e) => e.id === s.exercise_id);
     const isBodyweight = exObj?.weight_type === "bodyweight" || exObj?.name.includes("自重");
 
-    let text = "";
     if (s.raw_text) {
-      text = s.raw_text.replace(/^set\s*\d+:\s*/i, "").trim();
-    } else {
-      const wPart = isBodyweight && s.weight_kg === 0 ? "自身體重" : `${s.weight_kg}Kg`;
-      text = `${wPart} x ${s.reps}`;
+      const normalized = normalizeSetBodyText(s.raw_text, isBodyweight);
+      if (normalized) return normalized;
     }
-    // ⭐ 自重動作：將 0Kg 替換為「自身體重」
-    if (isBodyweight) {
-      text = text.replace(/\b0Kg\b/gi, "自身體重");
-    }
-    // ⭐ 統一格式：若 "+ 休 + 25Kg x5" 與前置主重量 25Kg 相同，重量不用重複出現，簡化為 "+ 休 + 5"
-    text = text.replace(/(\b(\d+(?:\.\d+)?)\s*Kg\s*x\s*\d+)\s*\+\s*休\s*\+\s*\2\s*Kg\s*x\s*(\d+)/gi, "$1 + 休 + $3");
-    // 也相容 "+ 休 5下" 統一為 "+ 休 + 5"
-    text = text.replace(/\+\s*休\s*(\d+)下/g, "+ 休 + $1");
-    return text || (isBodyweight && s.weight_kg === 0 ? `自身體重 x ${s.reps}` : `${s.weight_kg}Kg x ${s.reps}`);
+
+    const wPart = isBodyweight && s.weight_kg === 0 ? "自身體重" : `${s.weight_kg}Kg`;
+    return `${wPart} x${s.reps}`;
   }
 
   // 快捷結算整場為已完成 (無未做組數時)
@@ -2004,7 +2002,7 @@ export default function WorkoutDetailPage({
     setEditSetReps(s.reps.toString());
     setEditSetType(s.set_type);
     setEditSetSubFields(s.sub_fields ? [...s.sub_fields] : []);
-    setEditSetNotes(s.notes || "");
+    setEditSetNotes(sanitizeSetNotes(s.notes) || "");
   }
 
   // 儲存修改單組
@@ -2685,6 +2683,8 @@ export default function WorkoutDetailPage({
                     const canMoveUp = sIdx > 0 && isWarmup === isWarmupOrActivation(exSets[sIdx - 1]);
                     const canMoveDown = sIdx < exSets.length - 1 && isWarmup === isWarmupOrActivation(exSets[sIdx + 1]);
 
+                    const cleanNotesText = sanitizeSetNotes(s.notes);
+
                     return (
                       <div
                         key={s.id}
@@ -2744,9 +2744,9 @@ export default function WorkoutDetailPage({
                             <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
                               {displayStr}
                             </span>
-                            {s.notes && !displayStr.includes(s.notes) && (
+                            {cleanNotesText && !displayStr.includes(cleanNotesText) && (
                               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
-                                💬 {s.notes}
+                                💬 {cleanNotesText}
                               </span>
                             )}
                           </div>

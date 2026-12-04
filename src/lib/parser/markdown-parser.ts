@@ -419,9 +419,10 @@ export function parseWorkoutMarkdown(
         continue;
       }
 
-      let activeEx = currentExercise;
+      let activeEx: Exercise | null = currentExercise;
       if (line.includes("平板啞鈴臥推") || (line.includes("啞鈴") && line.includes("平推"))) {
         activeEx = exerciseMap.get("啞鈴平臥推") || currentExercise;
+        currentExercise = activeEx;
       }
 
       if (!activeEx) continue;

@@ -30,6 +30,7 @@ import {
   countSessionsByMuscle,
   isWarmupOrActivationSet,
   normalizeSessionSets,
+  normalizeSetBodyText,
   getExerciseDisplayName,
   groupSetsIntoExerciseBlocks,
   getLocalDateString,
@@ -843,10 +844,12 @@ export default function HomePage() {
                                   </div>
                                   <div className="pl-4 space-y-1">
                                     {exSets.map((st, sIdx) => {
-                                      // 乾淨移除 raw_text 內可能殘留的舊 set 編號，依動作內順序重新格式化
+                                      // 統一新舊格式 (+ 休2 -> + 休 + 2, + (遞減組) XKg -> + XKg (遞減組))，確保跨時期紀錄與內頁 100% 一致
+                                      const exObj = exercisesMap.get(st.exercise_id);
+                                      const isBw = exObj?.weight_type === "bodyweight" || exName.includes("自重");
                                       const cleanBody = st.raw_text
-                                        ? st.raw_text.replace(/^set\s*\d+:\s*/i, "").trim()
-                                        : (st.weight_kg > 0 ? `${st.weight_kg}Kg x${st.reps}` : `x${st.reps}`);
+                                        ? normalizeSetBodyText(st.raw_text, isBw)
+                                        : (st.weight_kg > 0 ? `${st.weight_kg}Kg x${st.reps}` : `${isBw ? "自身體重" : "0Kg"} x${st.reps}`);
 
                                       let displayText = "";
                                       const isWarmupOrTest = isWarmupOrActivationSet(st);

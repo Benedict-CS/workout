@@ -235,11 +235,25 @@ function serializeSessionRow(s: WorkoutSession) {
 
 function parseSetRow(rst: any, parentSession?: WorkoutSession): SetItem {
   let subFields = undefined;
-  if (typeof rst.rest_pause_detail === "string" && rst.rest_pause_detail.startsWith("[")) {
+  if (typeof rst.rest_pause_detail === "string" && rst.rest_pause_detail.trim().startsWith("[")) {
     try {
-      subFields = JSON.parse(rst.rest_pause_detail);
+      const parsed = JSON.parse(rst.rest_pause_detail.trim());
+      if (Array.isArray(parsed)) subFields = parsed;
     } catch {}
   }
+
+  // 相容清洗：舊版匯入若把 sub_fields JSON 誤存到 notes 欄位，解析還原成 sub_fields 並清除 notes 亂碼
+  let cleanNotes: string | undefined = rst.notes || undefined;
+  if (typeof rst.notes === "string" && rst.notes.trim().startsWith("[")) {
+    try {
+      const parsedNotes = JSON.parse(rst.notes.trim());
+      if (Array.isArray(parsedNotes) && parsedNotes.some((x) => x && typeof x.mode === "string")) {
+        if (!subFields) subFields = parsedNotes;
+        cleanNotes = undefined;
+      }
+    } catch {}
+  }
+
   const hasCompletedFeedback = Boolean(rst.feedback?.includes("completed"));
   const isCompleted = hasCompletedFeedback
     ? true
@@ -261,7 +275,7 @@ function parseSetRow(rst: any, parentSession?: WorkoutSession): SetItem {
     is_failure: rst.is_failure,
     is_completed: isCompleted,
     feedback: rst.feedback,
-    notes: rst.notes,
+    notes: cleanNotes,
     created_at: rst.created_at,
     updated_at: rst.updated_at,
     deleted_at: rst.deleted_at,
