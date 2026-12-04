@@ -32,7 +32,7 @@ import {
   HIDDEN_LEGACY_EXERCISE_IDS,
 } from "@/lib/db/cloud";
 import { calculate1RM, calculateBarbellPlates, generateWarmupPlan } from "@/lib/calc";
-import { isAssistedExercise, isWarmupOrActivationSet } from "@/lib/workout-utils";
+import { groupSetsIntoExerciseBlocks, isAssistedExercise, isWarmupOrActivationSet, normalizeSessionSets } from "@/lib/workout-utils";
 import type { Exercise, MuscleGroup, WeightType, WorkoutSession, SetItem } from "@/lib/types";
 
 interface ExerciseStat {
@@ -251,6 +251,7 @@ export default function ExercisesPage() {
     date: string;
     title: string;
     sets: SetItem[];
+    rank?: number;
   }[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
@@ -269,11 +270,17 @@ export default function ExercisesPage() {
       );
 
       const sessionIds = new Set(matchingSets.map((s) => s.session_id));
-      const sessions = snap.sessions.filter((sess) => sessionIds.has(sess.id));
+      const sessions = snap.sessions.filter((sess) => !sess.deleted_at && sessionIds.has(sess.id));
 
       const historyList = sessions
         .sort((a, b) => b.date.localeCompare(a.date))
         .map((sess) => {
+          const allSessSets = snap.sets
+            .filter((s) => s.session_id === sess.id && !s.deleted_at)
+            .sort((a, b) => a.set_order - b.set_order);
+          const normalized = normalizeSessionSets(allSessSets, sess.target_muscle, sess.display_title);
+          const blocks = groupSetsIntoExerciseBlocks(normalized);
+          const rankIdx = blocks.findIndex((b) => allExIds.includes(b.exercise_id));
           const sSets = matchingSets
             .filter((s) => s.session_id === sess.id)
             .sort((a, b) => a.set_order - b.set_order);
@@ -282,6 +289,7 @@ export default function ExercisesPage() {
             date: sess.date,
             title: sess.display_title,
             sets: sSets,
+            rank: rankIdx >= 0 ? rankIdx + 1 : undefined,
           };
         });
 
@@ -1678,10 +1686,15 @@ export default function ExercisesPage() {
                     className="bg-[#181b26] border border-[#262b3d] rounded-xl p-3 space-y-2 hover:border-[#384059] transition-all"
                   >
                     <div className="flex items-center justify-between text-xs border-b border-[#262b3d]/60 pb-1.5">
-                      <div className="flex items-center gap-1.5 font-bold text-gray-200">
+                      <div className="flex items-center gap-1.5 font-bold text-gray-200 flex-wrap">
                         <Calendar className="w-3.5 h-3.5 text-emerald-400" />
                         <span>{item.date}</span>
                         <span className="text-gray-400 font-normal">({item.title.split(" - ")[1] || "訓練"})</span>
+                        {item.rank && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-black">
+                            第{item.rank}順位
+                          </span>
+                        )}
                       </div>
                       <Link
                         href={`/workout/${item.sessionId}`}

@@ -1,4 +1,5 @@
 import type { WorkoutSession, SetItem, Exercise } from "./types";
+import { generateWarmupPlan } from "./calc";
 
 export function getPrimaryMuscle(muscle: string): "胸" | "背" | "腿" | "肩" | "游泳" {
   if (!muscle) return "胸";
@@ -260,6 +261,345 @@ export function findContiguousBlockSets(sets: SetItem[], setId: string): SetItem
   const blocks = groupSetsIntoExerciseBlocks(sets);
   const found = blocks.find((b) => b.sets.some((s) => s.id === setId));
   return found ? found.sets : [];
+}
+
+export function makeBlockCompareKey(exerciseId: string, blockIndex: number): string {
+  return `${exerciseId}::${blockIndex}`;
+}
+
+export interface RankMatchedSessionBlock {
+  session: WorkoutSession;
+  sets: SetItem[];
+  blockIndex: number;
+}
+
+/**
+ * 依場次與組數歷史，嚴格比對「相同順位（blockIndex，第 1 動作比第 1 動作、第 2 比第 2）」的上一次同動作段落。
+ * 優先匹配相同訓練場地（preferredLocation），找不到時才跨場地匹配同一順位；
+ * 若歷史上從未在該順位做過此動作，回傳 null（避免拿第 1 順位跟第 2 順位錯比）。
+ */
+export function findLastRankMatchedBlock(
+  allSessions: WorkoutSession[],
+  allSets: SetItem[],
+  exerciseId: string,
+  resolveCanonical: (id: string) => string,
+  options?: {
+    excludeSessionId?: string;
+    preferredLocation?: string;
+    targetBlockIndex?: number;
+  }
+): RankMatchedSessionBlock | null {
+  const targetCanonicalId = resolveCanonical(exerciseId);
+  const excludeSessionId = options?.excludeSessionId;
+  const preferredLocation = options?.preferredLocation?.trim() || "";
+  const targetBlockIndex = options?.targetBlockIndex;
+
+  const candidateSets = allSets.filter((s) => !s.deleted_at);
+  const setsBySession = new Map<string, SetItem[]>();
+  for (const s of candidateSets) {
+    const list = setsBySession.get(s.session_id) || [];
+    list.push(s);
+    setsBySession.set(s.session_id, list);
+  }
+
+  const orderedSessions = [...allSessions]
+    .filter((s) => !s.deleted_at && s.id !== excludeSessionId)
+    .sort(compareSessionsChronological);
+
+  const locationMatches = (s: WorkoutSession): boolean => {
+    if (!preferredLocation) return false;
+    return Boolean(
+      (s.location && (s.location.includes(preferredLocation) || preferredLocation.includes(s.location))) ||
+        (s.display_title && s.display_title.includes(preferredLocation))
+    );
+  };
+
+  const matchInSession = (s: WorkoutSession): RankMatchedSessionBlock | null => {
+    const rawSessSets = setsBySession.get(s.id);
+    if (!rawSessSets || rawSessSets.length === 0) return null;
+    const normalized = normalizeSessionSets(rawSessSets, s.target_muscle, s.display_title);
+    const blocks = groupSetsIntoExerciseBlocks(normalized);
+
+    if (targetBlockIndex !== undefined) {
+      const targetBlock = blocks[targetBlockIndex];
+      if (!targetBlock) return null;
+      if (resolveCanonical(targetBlock.exercise_id) !== targetCanonicalId) return null;
+      return { session: s, sets: targetBlock.sets, blockIndex: targetBlockIndex };
+    }
+
+    const foundIdx = blocks.findIndex((b) => resolveCanonical(b.exercise_id) === targetCanonicalId);
+    if (foundIdx === -1) return null;
+    return { session: s, sets: blocks[foundIdx].sets, blockIndex: foundIdx };
+  };
+
+  if (preferredLocation) {
+    for (let i = orderedSessions.length - 1; i >= 0; i--) {
+      if (!locationMatches(orderedSessions[i])) continue;
+      const hit = matchInSession(orderedSessions[i]);
+      if (hit) return hit;
+    }
+  }
+
+  for (let i = orderedSessions.length - 1; i >= 0; i--) {
+    const hit = matchInSession(orderedSessions[i]);
+    if (hit) return hit;
+  }
+
+  return null;
+}
+
+/**
+ * 為成為「第 1 個動作」的段落建立熱身組：
+ * 1. 若該動作先前在「第 1 順位」有熱身組紀錄，優先沿用該熱身組重量/次數
+ * 2. 否則依正式組目標重量與器材類型自動產生漸進熱身組
+ */
+export function buildWarmupSetsForFirstBlock(
+  exercise: Pick<Exercise, "id" | "name" | "weight_type"> | undefined,
+  blockSets: SetItem[],
+  sessionId: string,
+  historicalFirstBlockSets?: SetItem[]
+): SetItem[] {
+  const exId = exercise?.id || blockSets[0]?.exercise_id;
+  if (!exId) return [];
+  if (exercise?.weight_type === "bodyweight" || exId === "ex-swim" || exercise?.name?.includes("游泳")) {
+    return [];
+  }
+
+  const now = new Date().toISOString();
+  const makeWarmupItem = (idx: number, weight: number, reps: number, rawText?: string, notes?: string): SetItem => ({
+    id: `set-${Date.now()}-wu-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+    session_id: sessionId,
+    exercise_id: exId,
+    set_order: idx + 1,
+    set_type: "warmup",
+    weight_kg: weight,
+    reps,
+    raw_text: rawText || `${weight}Kg x${reps} 熱身`,
+    notes: notes || undefined,
+    is_completed: false,
+    created_at: now,
+    updated_at: now,
+    sync_status: "synced",
+  });
+
+  if (historicalFirstBlockSets && historicalFirstBlockSets.length > 0) {
+    const histWarmups = historicalFirstBlockSets.filter((s) => isWarmupOrActivationSet(s));
+    if (histWarmups.length > 0) {
+      return histWarmups.map((hw, idx) => {
+        const cleanRaw = hw.raw_text
+          ? hw.raw_text.replace(/^set\s*\d+:\s*/i, "").trim()
+          : `${hw.weight_kg}Kg x${hw.reps} 熱身`;
+        return makeWarmupItem(idx, hw.weight_kg, hw.reps, cleanRaw, hw.notes);
+      });
+    }
+  }
+
+  const formalSet =
+    blockSets.find((s) => !isWarmupOrActivationSet(s) && s.weight_kg > 0) ||
+    historicalFirstBlockSets?.find((s) => !isWarmupOrActivationSet(s) && s.weight_kg > 0);
+  const workWeight = formalSet?.weight_kg || 0;
+  if (workWeight <= 0) return [];
+
+  if (exercise?.weight_type === "barbell_total" && workWeight > 20) {
+    const plan = generateWarmupPlan(workWeight, 20).slice(0, 3);
+    if (plan.length > 0) {
+      return plan.map((p, idx) =>
+        makeWarmupItem(idx, p.weightKg, p.reps, `${p.weightKg}Kg x${p.reps} 熱身`)
+      );
+    }
+  }
+
+  if (exercise?.weight_type === "assisted_inverse") {
+    const easierWeight = Math.round((workWeight + 15) / 5) * 5;
+    return [makeWarmupItem(0, easierWeight, 8, `${easierWeight}Kg x8 熱身`)];
+  }
+
+  const stepWeights: { weight: number; reps: number }[] = [];
+  const round2_5 = (v: number) => Math.max(2.5, Math.round(v / 2.5) * 2.5);
+  const w1 = round2_5(workWeight * 0.55);
+  const w2 = round2_5(workWeight * 0.75);
+  if (w1 < workWeight) stepWeights.push({ weight: w1, reps: 10 });
+  if (w2 > w1 && w2 < workWeight) stepWeights.push({ weight: w2, reps: 6 });
+
+  return stepWeights.map((st, idx) =>
+    makeWarmupItem(idx, st.weight, st.reps, `${st.weight}Kg x${st.reps} 熱身`)
+  );
+}
+
+/**
+ * 調換動作順序後調整熱身組：只有「第 1 個動作」保有熱身組！
+ * - 若原本第 1 個動作尚未開始做正式組且被往下移：自動清除它的熱身組
+ * - 若新的第 1 個動作原本沒有熱身組：自動帶入歷史第 1 順位熱身組或依正式組重量補上熱身組
+ */
+export function planFirstExerciseWarmupTransfer(params: {
+  reorderedBlocks: ExerciseSetBlock[];
+  firstIndexChanged: boolean;
+  oldFirstTargetIdx: number;
+  isSetCompletedFn: (s: SetItem) => boolean;
+  newFirstExercise?: Pick<Exercise, "id" | "name" | "weight_type">;
+  historicalFirstBlockSets?: SetItem[];
+  sessionId: string;
+}): {
+  blocks: ExerciseSetBlock[];
+  deletedSetIds: string[];
+  insertedSets: SetItem[];
+} {
+  const cloned = params.reorderedBlocks.map((b) => ({
+    exercise_id: b.exercise_id,
+    sets: [...b.sets],
+  }));
+
+  if (!params.firstIndexChanged || cloned.length < 2) {
+    return { blocks: cloned, deletedSetIds: [], insertedSets: [] };
+  }
+
+  const oldFirstBlock = cloned[params.oldFirstTargetIdx];
+  const newFirstBlock = cloned[0];
+  const deletedSetIds: string[] = [];
+  let insertedSets: SetItem[] = [];
+
+  if (oldFirstBlock) {
+    const oldHasCompletedFormal = oldFirstBlock.sets.some(
+      (s) => !isWarmupOrActivationSet(s) && params.isSetCompletedFn(s)
+    );
+    if (!oldHasCompletedFormal) {
+      const kept: SetItem[] = [];
+      for (const s of oldFirstBlock.sets) {
+        if (isWarmupOrActivationSet(s)) {
+          deletedSetIds.push(s.id);
+        } else {
+          kept.push(s);
+        }
+      }
+      oldFirstBlock.sets = kept;
+    }
+  }
+
+  if (newFirstBlock && !newFirstBlock.sets.some((s) => isWarmupOrActivationSet(s))) {
+    insertedSets = buildWarmupSetsForFirstBlock(
+      params.newFirstExercise,
+      newFirstBlock.sets,
+      params.sessionId,
+      params.historicalFirstBlockSets
+    );
+    if (insertedSets.length > 0) {
+      newFirstBlock.sets = [...insertedSets, ...newFirstBlock.sets];
+    }
+  }
+
+  return { blocks: cloned, deletedSetIds, insertedSets };
+}
+
+export interface OrderMatchedPRTarget {
+  bestWeight: number;
+  bestReps: number;
+  isAssisted: boolean;
+}
+
+/**
+ * 計算特定動作在「相同順位（targetBlockIndex，例如第 1 動作 vs 第 1 動作）」的歷史最高表現 (PR)，
+ * 機械/輔助動作亦優先限定相同場地（防止不同健身房槓桿或配重片差異造成誤判）。
+ */
+export function computeOrderMatchedExercisePR(
+  allSets: SetItem[],
+  allSessions: WorkoutSession[],
+  allExercises: Exercise[],
+  exId: string,
+  excludeSessionId: string,
+  resolveCanonical: (id: string) => string,
+  sessLoc?: string,
+  targetBlockIndex?: number
+): OrderMatchedPRTarget | null {
+  const canonicalExId = resolveCanonical(exId);
+  const exObj =
+    allExercises.find((e) => e.id === exId) ||
+    allExercises.find((e) => resolveCanonical(e.id) === canonicalExId);
+  const isAssisted = isAssistedExercise(exObj);
+  const isMachine = exObj?.weight_type?.includes("machine") || isAssisted;
+
+  const setsBySession = new Map<string, SetItem[]>();
+  for (const s of allSets) {
+    if (s.deleted_at || s.session_id === excludeSessionId) continue;
+    const list = setsBySession.get(s.session_id) || [];
+    list.push(s);
+    setsBySession.set(s.session_id, list);
+  }
+
+  const validSessionMap = new Map<string, WorkoutSession>();
+  for (const sess of allSessions) {
+    if (!sess.deleted_at && sess.id !== excludeSessionId) {
+      validSessionMap.set(sess.id, sess);
+    }
+  }
+
+  const candidateSets: SetItem[] = [];
+  for (const [sessId, rawSessSets] of setsBySession.entries()) {
+    const sess = validSessionMap.get(sessId);
+    if (!sess) continue;
+    const normalized = normalizeSessionSets(rawSessSets, sess.target_muscle, sess.display_title);
+    const blocks = groupSetsIntoExerciseBlocks(normalized);
+
+    const matchingBlocks =
+      targetBlockIndex !== undefined
+        ? blocks[targetBlockIndex] &&
+          resolveCanonical(blocks[targetBlockIndex].exercise_id) === canonicalExId
+          ? [blocks[targetBlockIndex]]
+          : []
+        : blocks.filter((b) => resolveCanonical(b.exercise_id) === canonicalExId);
+
+    for (const block of matchingBlocks) {
+      for (const s of block.sets) {
+        if (
+          !isWarmupOrActivationSet(s) &&
+          s.is_completed !== false &&
+          s.reps > 0 &&
+          (isAssisted ? s.weight_kg >= 0 : s.weight_kg > 0)
+        ) {
+          candidateSets.push(s);
+        }
+      }
+    }
+  }
+
+  let targetHistorySets = candidateSets;
+  if (sessLoc && isMachine && candidateSets.length > 0) {
+    const sameLocSessionIds = new Set(
+      allSessions
+        .filter(
+          (s) =>
+            !s.deleted_at &&
+            ((s.location && s.location.includes(sessLoc)) || s.display_title.includes(sessLoc))
+        )
+        .map((s) => s.id)
+    );
+    const filtered = candidateSets.filter((s) => sameLocSessionIds.has(s.session_id));
+    if (filtered.length > 0) {
+      targetHistorySets = filtered;
+    }
+  }
+
+  let hasBest = false;
+  let bestW = 0;
+  let bestR = 0;
+  for (const s of targetHistorySets) {
+    if (!hasBest) {
+      hasBest = true;
+      bestW = s.weight_kg;
+      bestR = s.reps;
+    } else if (isAssisted) {
+      if (s.weight_kg < bestW || (s.weight_kg === bestW && s.reps > bestR)) {
+        bestW = s.weight_kg;
+        bestR = s.reps;
+      }
+    } else {
+      if (s.weight_kg > bestW || (s.weight_kg === bestW && s.reps > bestR)) {
+        bestW = s.weight_kg;
+        bestR = s.reps;
+      }
+    }
+  }
+
+  return hasBest ? { bestWeight: bestW, bestReps: bestR, isAssisted } : null;
 }
 
 /**
