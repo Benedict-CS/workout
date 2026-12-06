@@ -610,6 +610,7 @@ export default function HistoryPage() {
                 <span className="text-emerald-400 shrink-0">腿 <strong className="text-white font-black">{curMonthMuscleCounts["腿"]}</strong></span>
                 <span className="text-purple-400 shrink-0">肩 <strong className="text-white font-black">{curMonthMuscleCounts["肩"] || 0}</strong></span>
                 <span className="text-cyan-400 shrink-0">游 <strong className="text-white font-black">{curMonthMuscleCounts["游泳"]}</strong></span>
+                <span className="text-lime-400 shrink-0">有氧 <strong className="text-white font-black">{curMonthMuscleCounts["有氧"] || 0}</strong></span>
               </div>
             </div>
 
@@ -765,7 +766,7 @@ export default function HistoryPage() {
                                 {s.location}
                               </span>
                             )}
-                            {s.target_muscle !== "游泳" && (
+                            {s.target_muscle !== "游泳" && s.target_muscle !== "有氧" && (
                               <>
                                 <span className="text-gray-500">•</span>
                                 <span className="text-gray-300 font-medium text-[11px]">
@@ -828,7 +829,7 @@ export default function HistoryPage() {
                             >
                               <strong className="text-white">{data.name}</strong>
                               {data.maxWeight > 0 ? ` ${data.maxWeight}Kg` : ""}
-                              {s.target_muscle !== "游泳" && (
+                              {s.target_muscle !== "游泳" && s.target_muscle !== "有氧" && (
                                 <span className="text-gray-500 ml-1">({data.setCount > 0 ? `${data.setCount}組` : "熱身"})</span>
                               )}
                             </span>
@@ -907,25 +908,35 @@ export default function HistoryPage() {
             >
               全部場館 ({sessions.length})
             </button>
-            {["三健客", "交大健身房", "交大游泳池"].map((loc) => {
-              const count = sessions.filter((s) => s.location && s.location.includes(loc)).length;
-              if (count === 0 && selectedLocation !== loc) return null;
-              return (
-                <button
-                  key={loc}
-                  onClick={() => setSelectedLocation(selectedLocation === loc ? "all" : loc)}
-                  className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all border flex items-center gap-1 cursor-pointer ${
-                    selectedLocation === loc
-                      ? "bg-blue-600 text-white border-blue-400 shadow-sm"
-                      : "bg-[#12141c] text-gray-400 border-[#262b3d] hover:text-white"
-                  }`}
-                >
-                  <MapPin className="w-3 h-3 text-blue-400" />
-                  <span>{loc}</span>
-                  <span className="text-[10px] opacity-75">({count})</span>
-                </button>
+            {(() => {
+              const presetLocs = ["三健客", "交大健身房", "交大游泳池"];
+              const extraLocs = Array.from(
+                new Set(
+                  sessions
+                    .map((s) => s.location?.trim() || "")
+                    .filter((loc) => Boolean(loc) && !presetLocs.includes(loc))
+                )
               );
-            })}
+              return [...presetLocs, ...extraLocs].map((loc) => {
+                const count = sessions.filter((s) => s.location && s.location.includes(loc)).length;
+                if (count === 0 && selectedLocation !== loc) return null;
+                return (
+                  <button
+                    key={loc}
+                    onClick={() => setSelectedLocation(selectedLocation === loc ? "all" : loc)}
+                    className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all border flex items-center gap-1 cursor-pointer ${
+                      selectedLocation === loc
+                        ? "bg-blue-600 text-white border-blue-400 shadow-sm"
+                        : "bg-[#12141c] text-gray-400 border-[#262b3d] hover:text-white"
+                    }`}
+                  >
+                    <MapPin className="w-3 h-3 text-blue-400" />
+                    <span>{loc}</span>
+                    <span className="text-[10px] opacity-75">({count})</span>
+                  </button>
+                );
+              });
+            })()}
           </div>
 
           {/* 清單項目 */}
@@ -957,7 +968,7 @@ export default function HistoryPage() {
                         <span className={`font-black px-1.5 py-0.5 rounded border text-[10px] ${getMuscleBadgeColor(s.target_muscle)}`}>
                           {getPrimaryMuscle(s.target_muscle)}
                         </span>
-                        {s.target_muscle !== "游泳" && (
+                        {s.target_muscle !== "游泳" && s.target_muscle !== "有氧" && (
                           <>
                             <span>•</span>
                             <span>{blockCount} 個動作</span>

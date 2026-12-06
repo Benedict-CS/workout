@@ -50,19 +50,20 @@ export function formatSessionToMarkdown(
     }
   }
 
-  // 如果是游泳紀錄，依個人筆記格式輸出簡潔的活動項目 (如: - 下午游泳)
-  if (session.target_muscle.includes("游泳")) {
+  // 如果是游泳或有氧紀錄，依個人筆記格式輸出簡潔的活動項目 (如: - 下午游泳 / - 操場跑步)
+  if (session.target_muscle.includes("游泳") || session.target_muscle.includes("有氧")) {
+    const fallbackLabel = session.target_muscle.includes("游泳") ? "游泳" : "有氧";
     const lines: string[] = [];
     lines.push("<details>");
     lines.push(`<summary><b>${summaryTitle}</b></summary>`);
     lines.push(""); // 必須有空行，以符合 HackMD 與標準 CommonMark 解析清單
     if (sets.length === 0) {
-      lines.push("- 游泳");
+      lines.push(`- ${fallbackLabel}`);
     } else {
       for (const s of sets) {
-        let text = s.notes || s.raw_text?.replace(/^-+\s*/, "") || "游泳";
+        let text = s.notes || s.raw_text?.replace(/^-+\s*/, "") || fallbackLabel;
         if (text.startsWith("set ")) {
-          text = s.notes || "游泳";
+          text = s.notes || fallbackLabel;
         }
         lines.push(`- ${text}`);
       }
@@ -205,12 +206,13 @@ export function formatSessionToPlainText(
   if (session.notes?.trim()) lines.push(`📝 備註：${session.notes.trim()}`);
   lines.push("");
 
-  if (session.target_muscle.includes("游泳")) {
+  if (session.target_muscle.includes("游泳") || session.target_muscle.includes("有氧")) {
+    const fallbackLabel = session.target_muscle.includes("游泳") ? "游泳" : "有氧";
     if (sets.length === 0) {
-      lines.push("• 游泳訓練");
+      lines.push(`• ${fallbackLabel}訓練`);
     } else {
       for (const s of sets) {
-        const text = s.notes || s.raw_text?.replace(/^-+\s*/, "") || "游泳";
+        const text = s.notes || s.raw_text?.replace(/^-+\s*/, "") || fallbackLabel;
         lines.push(`• ${text}`);
       }
     }

@@ -39,6 +39,17 @@ const REQUIRED_EXERCISES = [
     updated_at: "2026-06-01T00:00:00.000Z",
     deleted_at: null,
   },
+  {
+    id: "ex-cardio",
+    name: "有氧運動",
+    muscle_group: "有氧",
+    weight_type: "bodyweight",
+    default_notes: null,
+    is_favorite: true,
+    created_at: "2026-06-01T00:00:00.000Z",
+    updated_at: "2026-06-01T00:00:00.000Z",
+    deleted_at: null,
+  },
 ];
 
 function dedupeById<T extends { id: string }>(items: T[]): T[] {

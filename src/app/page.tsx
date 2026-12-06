@@ -47,6 +47,7 @@ interface MonthGroupData {
     腿: number;
     肩: number;
     游泳: number;
+    有氧: number;
     total: number;
   };
   bigThreeMax: {
@@ -237,6 +238,7 @@ export default function HomePage() {
           腿: fullStats["腿"],
           肩: fullStats["肩"],
           游泳: fullStats["游泳"],
+          有氧: fullStats["有氧"],
           total: fullStats.total,
         };
 
@@ -569,6 +571,10 @@ export default function HomePage() {
                     <span className="text-[10px] sm:text-[11px] text-cyan-400 block">游</span>
                     <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["游泳"] || 0}</span>
                   </div>
+                  <div>
+                    <span className="text-[10px] sm:text-[11px] text-lime-400 block">有氧</span>
+                    <span className="text-xs sm:text-sm font-black text-white">{currentGroup.stats["有氧"] || 0}</span>
+                  </div>
                 </div>
               </div>
 
@@ -615,10 +621,10 @@ export default function HomePage() {
                 </button>
               </div>
 
-              {/* 部位快速篩選 Pills (全部 / 胸 / 背 / 腿 / 肩 / 游泳) */}
+              {/* 部位快速篩選 Pills (全部 / 胸 / 背 / 腿 / 肩 / 游泳 / 有氧) */}
               {currentGroup.sessions.length > 0 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                  {(["all", "胸", "背", "腿", "肩", "游泳"] as const).map((m) => {
+                  {(["all", "胸", "背", "腿", "肩", "游泳", "有氧"] as const).map((m) => {
                     const label = m === "all" ? "全部" : m;
                     const count = m === "all"
                       ? currentGroup.sessions.length
@@ -736,7 +742,7 @@ export default function HomePage() {
                                 📍 {sess.location}
                               </span>
                             )}
-                            {sess.target_muscle !== "游泳" && (
+                            {sess.target_muscle !== "游泳" && sess.target_muscle !== "有氧" && (
                               sess.status === "in_progress" ? (
                                 <span className="text-[11px] sm:text-xs bg-amber-950/40 text-amber-300 px-2 py-0.5 rounded border border-amber-500/40 font-bold">
                                   已做 {formalSets.filter((s) => s.is_completed !== false).length}/{formalSets.length} 組
@@ -760,7 +766,7 @@ export default function HomePage() {
                           </div>
 
                           {/* 動作預覽膠囊 (未展開時顯示動作名稱與組數，一眼掌握練了什麼) */}
-                          {!isExpanded && exBlocks.length > 0 && sess.target_muscle !== "游泳" && (
+                          {!isExpanded && exBlocks.length > 0 && sess.target_muscle !== "游泳" && sess.target_muscle !== "有氧" && (
                             <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                               {exBlocks.slice(0, 4).map((block, bIdx) => {
                                 const exName = getExerciseDisplayName(block.exercise_id, exercisesMap);
@@ -854,7 +860,7 @@ export default function HomePage() {
                                       let displayText = "";
                                       const isWarmupOrTest = isWarmupOrActivationSet(st);
 
-                                      if (sess.target_muscle === "游泳") {
+                                      if (sess.target_muscle === "游泳" || sess.target_muscle === "有氧") {
                                         displayText = cleanBody;
                                       } else if (isWarmupOrTest) {
                                         displayText = cleanBody.includes("熱身") || cleanBody.includes("激發") || cleanBody.includes("試重")
