@@ -1,5 +1,105 @@
 [
   {
+    "id": "bw-okok-2026-12-06-1044",
+    "date": "2026-12-06",
+    "time": "10:44",
+    "weight_kg": 63.5,
+    "body_fat_pct": 17.65,
+    "skeletal_muscle_kg": 26.4,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-12-04-0910",
+    "date": "2026-12-04",
+    "time": "09:10",
+    "weight_kg": 63.5,
+    "body_fat_pct": 17.65,
+    "skeletal_muscle_kg": 26.4,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-12-03-0907",
+    "date": "2026-12-03",
+    "time": "09:07",
+    "weight_kg": 63.8,
+    "body_fat_pct": 17.86,
+    "skeletal_muscle_kg": 26.5,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-12-02-0826",
+    "date": "2026-12-02",
+    "time": "08:26",
+    "weight_kg": 64.1,
+    "body_fat_pct": 18.1,
+    "skeletal_muscle_kg": 26.5,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-12-01-0824",
+    "date": "2026-12-01",
+    "time": "08:24",
+    "weight_kg": 63.9,
+    "body_fat_pct": 17.93,
+    "skeletal_muscle_kg": 26.5,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-11-30-0819",
+    "date": "2026-11-30",
+    "time": "08:19",
+    "weight_kg": 64.0,
+    "body_fat_pct": 18.03,
+    "skeletal_muscle_kg": 26.5,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-11-29-1053",
+    "date": "2026-11-29",
+    "time": "10:53",
+    "weight_kg": 63.2,
+    "body_fat_pct": 17.47,
+    "skeletal_muscle_kg": 26.4,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-11-28-1024",
+    "date": "2026-11-28",
+    "time": "10:24",
+    "weight_kg": 63.4,
+    "body_fat_pct": 17.61,
+    "skeletal_muscle_kg": 26.4,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-11-24-0820",
+    "date": "2026-11-24",
+    "time": "08:20",
+    "weight_kg": 64.4,
+    "body_fat_pct": 18.27,
+    "skeletal_muscle_kg": 26.6,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
+    "id": "bw-okok-2026-11-13-0822",
+    "date": "2026-11-13",
+    "time": "08:22",
+    "weight_kg": 63.9,
+    "body_fat_pct": 17.93,
+    "skeletal_muscle_kg": 26.5,
+    "source": "okok",
+    "condition": "早晨空腹未穿衣"
+  },
+  {
     "id": "bw-okok-2026-11-12-0826",
     "date": "2026-11-12",
     "time": "08:26",
@@ -276,16 +376,6 @@
     "weight_kg": 59.1,
     "body_fat_pct": 14.37,
     "skeletal_muscle_kg": 25.6,
-    "source": "okok",
-    "condition": "早晨空腹未穿衣"
-  },
-  {
-    "id": "bw-okok-2026-08-01-0935",
-    "date": "2026-08-01",
-    "time": "09:35",
-    "weight_kg": 59.0,
-    "body_fat_pct": 14.29,
-    "skeletal_muscle_kg": 25.7,
     "source": "okok",
     "condition": "早晨空腹未穿衣"
   },
@@ -790,16 +880,6 @@
     "condition": "早晨空腹未穿衣"
   },
   {
-    "id": "bw-okok-2026-05-25-1006",
-    "date": "2026-05-25",
-    "time": "10:06",
-    "weight_kg": 59.4,
-    "body_fat_pct": 14.61,
-    "skeletal_muscle_kg": 25.7,
-    "source": "okok",
-    "condition": "早晨空腹未穿衣"
-  },
-  {
     "id": "bw-okok-2026-05-24-1327",
     "date": "2026-05-24",
     "time": "13:27",
@@ -826,16 +906,6 @@
     "weight_kg": 59.3,
     "body_fat_pct": 14.53,
     "skeletal_muscle_kg": 25.7,
-    "source": "okok",
-    "condition": "早晨空腹未穿衣"
-  },
-  {
-    "id": "bw-okok-2026-05-19-1018",
-    "date": "2026-05-19",
-    "time": "10:18",
-    "weight_kg": 58.7,
-    "body_fat_pct": 14.0,
-    "skeletal_muscle_kg": 25.6,
     "source": "okok",
     "condition": "早晨空腹未穿衣"
   },
