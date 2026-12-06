@@ -11,7 +11,7 @@ export interface SetSubField {
   reps: number;
 }
 
-export type MuscleGroup = "胸" | "背" | "腿" | "肩" | "手臂" | "核心" | "游泳" | "其他";
+export type MuscleGroup = "胸" | "背" | "腿" | "肩" | "手臂" | "核心" | "游泳" | "有氧" | "其他";
 
 export type WeightType =
   | "barbell_total"     // 槓鈴總重 (含空槓)
@@ -63,9 +63,9 @@ export interface WorkoutSession {
   date: string;               // ISO 格式 YYYY-MM-DD
   month_key: string;          // e.g. "2026-06", "2026-11"
   display_title: string;      // e.g. "11/5 (背) - 三健客 - 第 4 次"
-  target_muscle: string;      // e.g. "胸", "背", "腿", "游泳"
+  target_muscle: string;      // e.g. "胸", "背", "腿", "游泳", "有氧"
   monthly_index: number;      // 當月第幾次
-  location?: string;          // 訓練場地 e.g. "三健客", "交大健身房", "交大游泳池"
+  location?: string;          // 訓練場地 e.g. "三健客", "交大健身房", "交大游泳池", 或自訂地點
   notes?: string;
   status?: "in_progress" | "completed"; // ⭐ 訓練狀態：進行中草稿 vs 已完成訓練
   user_id?: string;

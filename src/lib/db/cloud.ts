@@ -176,12 +176,16 @@ export function extractLocationFromSession(s: any): string | undefined {
   if (title.includes("交大游泳池")) return "交大游泳池";
   if (title.includes("交大健身房")) return "交大健身房";
   if (title.includes("三健客") || title.includes("三劍客")) return "三健客";
+  const customLocMatch = /\)\s*-\s*([^\(\[\n]+?)(?:\s*-\s*第\s*\d+\s*次|\s*\(|\s*\[|$)/.exec(title);
+  if (customLocMatch && customLocMatch[1].trim()) return customLocMatch[1].trim();
   if (s.target_muscle === "游泳") return "交大游泳池";
+  if (s.target_muscle === "有氧") return "其他";
   return (s.date || "") <= "2026-08-31" ? "交大健身房" : "三健客";
 }
 
 function parseSessionRow(rs: any): WorkoutSession {
   const isSwim = rs.target_muscle === "游泳" || (rs.display_title && rs.display_title.includes("泳"));
+  const isCardio = !isSwim && (rs.target_muscle === "有氧" || (rs.display_title && rs.display_title.includes("(有氧)")));
   let noteText = rs.notes || undefined;
   let status: "in_progress" | "completed" = "completed";
   let parsedLocation: string | undefined;
@@ -202,7 +206,7 @@ function parseSessionRow(rs: any): WorkoutSession {
     date: rs.date,
     month_key: rs.month_key,
     display_title: rs.display_title,
-    target_muscle: isSwim ? "游泳" : rs.target_muscle,
+    target_muscle: isSwim ? "游泳" : isCardio ? "有氧" : rs.target_muscle,
     monthly_index: rs.monthly_index,
     location: parsedLocation || extractLocationFromSession(rs),
     notes: noteText,

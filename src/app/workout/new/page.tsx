@@ -27,14 +27,18 @@ import { getPreviousSessionTemplate } from "@/lib/db/crud";
 import { cleanSessionTitle, getLocalDateString, groupSetsIntoExerciseBlocks, isWarmupOrActivationSet, normalizeSessionSets } from "@/lib/workout-utils";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
 
-// 地點膠囊預設
+// 地點膠囊預設 (含「其他」自訂地點)
 const LOCATION_PRESETS = [
   { id: "三健客", label: "三健客", icon: "📍" },
   { id: "交大健身房", label: "交大健身房", icon: "🏫" },
   { id: "交大游泳池", label: "交大游泳池", icon: "🏊" },
+  { id: "其他", label: "其他 (自訂)", icon: "✏️" },
 ] as const;
 
-// 部位膠囊預設及專屬主題發光色 (胸藍、背綠、腿紫、肩橘、泳青)
+const CARDIO_TYPES = ["操場跑步", "路跑", "馬拉松", "慢跑", "單車/飛輪", "跳繩"] as const;
+const CARDIO_LOCATION_QUICK_CHIPS = ["交大操場", "清大操場", "河濱公園", "戶外路跑", "馬拉松賽場"] as const;
+
+// 部位膠囊預設及專屬主題發光色 (胸藍、背綠、腿紫、肩橘、泳青、有氧萊姆)
 const MUSCLE_PRESETS = [
   {
     id: "胸",
@@ -71,6 +75,13 @@ const MUSCLE_PRESETS = [
     activeClass:
       "bg-cyan-500/15 border-cyan-400/80 text-cyan-300 shadow-[0_0_16px_rgba(6,182,212,0.4)] ring-1 ring-cyan-400/50",
   },
+  {
+    id: "有氧",
+    label: "有氧",
+    icon: "🏃",
+    activeClass:
+      "bg-lime-500/15 border-lime-400/80 text-lime-300 shadow-[0_0_16px_rgba(132,204,22,0.4)] ring-1 ring-lime-400/50",
+  },
 ] as const;
 
 function NewWorkoutForm() {
@@ -81,10 +92,13 @@ function NewWorkoutForm() {
   const [date, setDate] = useState(todayStr);
   const [targetMuscle, setTargetMuscle] = useState<string>("胸");
   const [location, setLocation] = useState<string>("三健客");
+  const [customLocation, setCustomLocation] = useState<string>("");
 
-  // 游泳專用時段與備註
+  // 游泳 / 有氧專用時段、項目與備註
   const [swimTimeSlot, setSwimTimeSlot] = useState<"早上" | "下午" | "晚上" | "全天">("下午");
   const [swimNotes, setSwimNotes] = useState("");
+  const [cardioType, setCardioType] = useState<string>("操場跑步");
+  const [cardioCustomType, setCardioCustomType] = useState<string>("");
 
   // 上次菜單複製功能
   const [prevTemplate, setPrevTemplate] = useState<{
@@ -137,6 +151,9 @@ function NewWorkoutForm() {
       else if (urlMuscle.includes("泳")) {
         setTargetMuscle("游泳");
         setLocation("交大游泳池");
+      } else if (urlMuscle.includes("有氧")) {
+        setTargetMuscle("有氧");
+        setLocation("其他");
       }
     }
   }, [searchParams]);
@@ -144,14 +161,15 @@ function NewWorkoutForm() {
   // (Exercises loaded together in initial fetchCloudSnapshot above)
 
   // 當部位或地點切換時，自動尋找該健身房上次同部位菜單 (如交大健身房 vs 三健客)
+  const resolvedLocationForQuery = location === "其他" ? customLocation.trim() || "其他" : location;
   useEffect(() => {
     async function checkPrev(isRefresh = false) {
-      if (targetMuscle === "游泳") {
+      if (targetMuscle === "游泳" || targetMuscle === "有氧") {
         setPrevTemplate(null);
         if (!isRefresh) setClonePrevMenu(false);
         return;
       }
-      const match = await getPreviousSessionTemplate(targetMuscle, location);
+      const match = await getPreviousSessionTemplate(targetMuscle, resolvedLocationForQuery);
       setPrevTemplate(match);
       if (!isRefresh) {
         if (match && match.sets.length > 0) {
@@ -170,7 +188,7 @@ function NewWorkoutForm() {
     return () => {
       window.removeEventListener("workout:data_changed", handleDataChanged);
     };
-  }, [targetMuscle, location]);
+  }, [targetMuscle, resolvedLocationForQuery]);
 
   // 地點膠囊點擊切換邏輯
   function handleLocationSelect(locId: string) {
@@ -185,9 +203,13 @@ function NewWorkoutForm() {
   // 部位膠囊點擊切換邏輯
   function handleMuscleSelect(muscleId: string) {
     setTargetMuscle(muscleId);
-    if (muscleId === "游泳" && location !== "交大游泳池") {
+    if (muscleId === "游泳") {
       setLocation("交大游泳池");
-    } else if (muscleId !== "游泳" && location === "交大游泳池") {
+    } else if (muscleId === "有氧") {
+      if (location === "三健客" || location === "交大健身房" || location === "交大游泳池") {
+        setLocation("其他");
+      }
+    } else if (location === "交大游泳池") {
       setLocation("三健客");
     }
   }
@@ -248,24 +270,32 @@ function NewWorkoutForm() {
       const m = parseInt(parts[1], 10);
       const d = parseInt(parts[2], 10);
 
-      const finalLocation = location.trim();
+      const finalLocation =
+        location === "其他"
+          ? customLocation.trim() || "其他"
+          : location.trim();
       const finalMuscle = targetMuscle;
+      const isNonWeight = finalMuscle === "游泳" || finalMuscle === "有氧";
+      const finalCardioName =
+        cardioType === "自訂"
+          ? cardioCustomType.trim() || "有氧"
+          : cardioType;
       const sessionId = `session-${safeDate}-${Date.now()}`;
 
       const { snapshot: snap } = await refreshFromCloud(false);
 
       // 計算當月第幾次
-      // 注意：重訓的「第 X 次」是指當月重訓場次（排除游泳）！
-      // 游泳不帶「第 X 次」序號，且不計入重訓累計序號
+      // 注意：重訓的「第 X 次」是指當月重訓場次（排除游泳與有氧）！
+      // 游泳與有氧不帶「第 X 次」序號，且不計入重訓累計序號
       let monthlyIndex = 1;
-      if (finalMuscle === "游泳") {
-        const swimCount = snap.sessions.filter(
+      if (isNonWeight) {
+        const activityCount = snap.sessions.filter(
           (s) =>
             (s.month_key || s.date.slice(0, 7)) === monthKey &&
             !s.deleted_at &&
-            (s.target_muscle === "游泳" || s.display_title.includes("泳"))
+            s.target_muscle === finalMuscle
         ).length;
-        monthlyIndex = swimCount + 1;
+        monthlyIndex = activityCount + 1;
       } else {
         const weightSessionsInMonth = snap.sessions.filter(
           (s) =>
@@ -273,7 +303,10 @@ function NewWorkoutForm() {
             !s.deleted_at &&
             s.target_muscle !== "游泳" &&
             !s.target_muscle.includes("泳") &&
-            !s.display_title.includes("泳")
+            !s.display_title.includes("泳") &&
+            s.target_muscle !== "有氧" &&
+            !s.target_muscle.includes("有氧") &&
+            !s.display_title.includes("(有氧)")
         );
 
         // 依日期正序計算本場次在當月重訓中的精準時間序號
@@ -290,13 +323,16 @@ function NewWorkoutForm() {
       }
 
       // 格式化標準命名：
-      // 若為游泳，如 "11/13 (游泳) - 交大游泳池 (下午)" 或 "11/13 (游泳) - 清大游泳池 [清大 alvaro 請]"
-      // 若為重訓，如 "11/13 (胸) - 三健客 - 第 5 次"
       let title = "";
       if (finalMuscle === "游泳") {
         const timeTag = swimTimeSlot !== "全天" ? ` (${swimTimeSlot})` : "";
         const noteTag = swimNotes.trim() ? ` [${swimNotes.trim()}]` : "";
         title = `${m}/${d} (游泳) - ${finalLocation}${timeTag}${noteTag}`;
+      } else if (finalMuscle === "有氧") {
+        const timeTag = swimTimeSlot !== "全天" ? ` (${swimTimeSlot})` : "";
+        const detail = [finalCardioName, swimNotes.trim()].filter(Boolean).join(" · ");
+        const noteTag = detail ? ` [${detail}]` : "";
+        title = `${m}/${d} (有氧) - ${finalLocation}${timeTag}${noteTag}`;
       } else {
         title = `${m}/${d} (${finalMuscle}) - ${finalLocation} - 第 ${monthlyIndex} 次`;
       }
@@ -309,8 +345,11 @@ function NewWorkoutForm() {
         target_muscle: finalMuscle,
         monthly_index: monthlyIndex,
         location: finalLocation,
-        notes: swimNotes.trim() || undefined,
-        status: finalMuscle === "游泳" ? "completed" : "in_progress",
+        notes:
+          finalMuscle === "有氧"
+            ? [finalCardioName, swimNotes.trim()].filter(Boolean).join(" - ") || undefined
+            : swimNotes.trim() || undefined,
+        status: isNonWeight ? "completed" : "in_progress",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         sync_status: "synced",
@@ -319,7 +358,7 @@ function NewWorkoutForm() {
       await upsertCloudSession(newSession);
 
       // 若為重訓，自動對當月所有重訓場次按日期正序校正場次序號（防止補登導致後續場次序號重複）
-      if (finalMuscle !== "游泳") {
+      if (!isNonWeight) {
         const allWeightInMonth = [
           ...snap.sessions.filter(
             (s) =>
@@ -327,7 +366,10 @@ function NewWorkoutForm() {
               !s.deleted_at &&
               s.target_muscle !== "游泳" &&
               !s.target_muscle.includes("泳") &&
-              !s.display_title.includes("泳")
+              !s.display_title.includes("泳") &&
+              s.target_muscle !== "有氧" &&
+              !s.target_muscle.includes("有氧") &&
+              !s.display_title.includes("(有氧)")
           ),
           newSession,
         ];
@@ -362,40 +404,50 @@ function NewWorkoutForm() {
         }
       }
 
-      // 若為游泳，自動建立動作與對應 set，並直接返回首頁完成記錄
-      if (finalMuscle === "游泳") {
-        let swimEx = snap.exercises.find((e) => e.id === "ex-swim");
-        if (!swimEx) {
-          swimEx = {
-            id: "ex-swim",
-            name: "游泳",
-            muscle_group: "游泳",
+      // 若為游泳或有氧，自動建立動作與對應 set，並直接返回首頁完成記錄
+      if (isNonWeight) {
+        const targetExId = finalMuscle === "游泳" ? "ex-swim" : "ex-cardio";
+        const targetExName = finalMuscle === "游泳" ? "游泳" : "有氧運動";
+        let actEx = snap.exercises.find((e) => e.id === targetExId);
+        if (!actEx) {
+          actEx = {
+            id: targetExId,
+            name: targetExName,
+            muscle_group: finalMuscle as Exercise["muscle_group"],
             weight_type: "bodyweight",
             is_favorite: true,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
             sync_status: "synced",
           };
-          await upsertCloudExercise(swimEx);
+          await upsertCloudExercise(actEx);
         }
 
-        const rawText = swimTimeSlot !== "全天" ? `${swimTimeSlot}游泳` : `游泳 (${finalLocation})`;
-        const swimSet: SetItem = {
+        const baseLabel =
+          finalMuscle === "游泳"
+            ? swimTimeSlot !== "全天"
+              ? `${swimTimeSlot}游泳`
+              : `游泳 (${finalLocation})`
+            : swimTimeSlot !== "全天"
+            ? `${swimTimeSlot}${finalCardioName} (${finalLocation})`
+            : `${finalCardioName} (${finalLocation})`;
+
+        const actSet: SetItem = {
           id: `set-${Date.now()}-1`,
           session_id: sessionId,
-          exercise_id: "ex-swim",
+          exercise_id: targetExId,
           set_order: 1,
           set_type: "normal",
           weight_kg: 0,
           reps: 1,
-          raw_text: swimNotes.trim() ? `${rawText} - ${swimNotes.trim()}` : rawText,
-          notes: swimNotes.trim() || rawText,
+          raw_text: swimNotes.trim() ? `${baseLabel} - ${swimNotes.trim()}` : baseLabel,
+          notes: swimNotes.trim() ? `${finalMuscle === "有氧" ? `${finalCardioName} · ` : ""}${swimNotes.trim()}` : baseLabel,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           sync_status: "synced",
         };
 
-        await upsertCloudSets([swimSet]);
+        await upsertCloudSets([actSet]);
         router.push("/");
         return;
       }
@@ -465,7 +517,7 @@ function NewWorkoutForm() {
         }
       }
 
-      if (finalMuscle !== "游泳") {
+      if (!isNonWeight) {
         if (typeof window !== "undefined") {
           localStorage.setItem("active_workout_session_id", sessionId);
           localStorage.setItem("active_workout_session_title", title);
@@ -611,7 +663,7 @@ function NewWorkoutForm() {
             <span className="text-[10px] text-gray-500">點選切換專屬主題色</span>
           </div>
 
-          <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {MUSCLE_PRESETS.map((m) => {
               const isSelected = targetMuscle === m.id;
               return (
@@ -619,55 +671,92 @@ function NewWorkoutForm() {
                   key={m.id}
                   type="button"
                   onClick={() => handleMuscleSelect(m.id)}
-                  className={`py-3 px-1 sm:px-2 rounded-2xl border font-black text-center transition-all flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 ${
+                  className={`py-2.5 sm:py-3 px-1 sm:px-2 rounded-2xl border font-black text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 ${
                     isSelected
                       ? `${m.activeClass} scale-[1.03]`
                       : "bg-[#0b0d14] border-[#262b3d] text-gray-400 hover:text-gray-200 hover:border-gray-600"
                   }`}
                 >
                   <span className="text-lg">{m.icon}</span>
-                  <span className="text-[11px] sm:text-sm font-black whitespace-nowrap">{m.label}</span>
+                  <span className="text-xs sm:text-sm font-black whitespace-nowrap">{m.label}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* 訓練地點選擇膠囊 (Location Chips: [📍 三健客] [🏫 交大健身房] [🏊 交大游泳池]) */}
+        {/* 訓練地點選擇膠囊 (含「其他」自由輸入地點，方便有氧各場地) */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-emerald-400" />
               <span>訓練地點</span>
             </label>
-            <span className="text-[10px] text-gray-500">一鍵切換場地</span>
+            <span className="text-[10px] text-gray-500">一鍵切換場地或選「其他」輸入</span>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
             {LOCATION_PRESETS.map((loc) => {
               const isSelected = location === loc.id;
               const isSwim = loc.id === "交大游泳池";
+              const isOther = loc.id === "其他";
               return (
                 <button
                   key={loc.id}
                   type="button"
                   onClick={() => handleLocationSelect(loc.id)}
-                  className={`py-2.5 sm:py-3 px-1.5 sm:px-2 rounded-2xl border font-black transition-all flex flex-col items-center justify-center gap-1 sm:gap-1.5 cursor-pointer active:scale-95 text-[11px] sm:text-sm ${
+                  className={`py-2.5 px-1.5 sm:px-2 rounded-2xl border font-black transition-all flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 text-[11px] sm:text-xs ${
                     isSelected
                       ? isSwim
                         ? "bg-cyan-500/15 border-cyan-400 text-cyan-300 shadow-[0_0_15px_rgba(6,182,212,0.35)] ring-1 ring-cyan-400/50 scale-[1.02]"
+                        : isOther
+                        ? "bg-lime-500/15 border-lime-400 text-lime-300 shadow-[0_0_15px_rgba(132,204,22,0.3)] ring-1 ring-lime-400/50 scale-[1.02]"
                         : "bg-emerald-500/15 border-emerald-400 text-emerald-300 shadow-[0_0_15px_rgba(16,185,129,0.35)] ring-1 ring-emerald-400/50 scale-[1.02]"
                       : "bg-[#0b0d14] border-[#262b3d] text-gray-400 hover:text-gray-200 hover:border-gray-600"
                   }`}
                 >
                   <span className="text-base sm:text-lg">{loc.icon}</span>
-                  <span className="font-black tracking-tight sm:tracking-wide leading-tight text-center">
+                  <span className="font-black tracking-tight leading-tight text-center">
                     {loc.label}
                   </span>
                 </button>
               );
             })}
           </div>
+
+          {location === "其他" && (
+            <div className="mt-2.5 bg-[#0b0d14] border border-lime-500/35 rounded-2xl p-3 space-y-2 animate-in fade-in">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-lime-300">
+                  輸入訓練 / 有氧地點
+                </label>
+                <span className="text-[10px] text-gray-500">可自由輸入或點下方常用場所</span>
+              </div>
+              <input
+                type="text"
+                placeholder="例如：交大操場、竹北河濱、台北馬拉松、World Gym..."
+                value={customLocation}
+                onChange={(e) => setCustomLocation(e.target.value)}
+                className="w-full bg-[#121520] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-lime-400 placeholder-gray-600"
+              />
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {CARDIO_LOCATION_QUICK_CHIPS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setCustomLocation(chip)}
+                    className={`text-[10px] px-2 py-1 rounded-lg border font-bold transition-colors cursor-pointer ${
+                      customLocation === chip
+                        ? "bg-lime-500 text-black border-lime-400 font-black"
+                        : "bg-[#121520] border-[#262b3d] text-gray-400 hover:text-white"
+                    }`}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 游泳專用：時段選擇與備註 */}
@@ -711,8 +800,80 @@ function NewWorkoutForm() {
           </div>
         )}
 
+        {/* 有氧專用：項目快選、時段與距離/配速備註 */}
+        {targetMuscle === "有氧" && (
+          <div className="bg-[#0b0d14] border border-lime-500/30 rounded-2xl p-3.5 space-y-3 animate-in fade-in">
+            <div>
+              <label className="text-xs font-bold text-lime-400 block mb-1.5 flex items-center gap-1.5">
+                <span>🏃</span>
+                <span>有氧項目</span>
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[...CARDIO_TYPES, "自訂"].map((ct) => (
+                  <button
+                    key={ct}
+                    type="button"
+                    onClick={() => setCardioType(ct)}
+                    className={`py-2 px-1.5 text-xs rounded-xl border font-bold text-center transition-all cursor-pointer ${
+                      cardioType === ct
+                        ? "bg-lime-500 text-black border-lime-400 shadow-md font-black"
+                        : "bg-[#121520] border-[#262b3d] text-gray-300 hover:border-gray-600"
+                    }`}
+                  >
+                    {ct}
+                  </button>
+                ))}
+              </div>
+              {cardioType === "自訂" && (
+                <input
+                  type="text"
+                  placeholder="輸入自訂有氧名稱（如：登山、爬樓梯、間歇衝刺...）"
+                  value={cardioCustomType}
+                  onChange={(e) => setCardioCustomType(e.target.value)}
+                  className="mt-2 w-full bg-[#121520] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-lime-400 placeholder-gray-600"
+                />
+              )}
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-lime-400 block mb-1.5">
+                運動時段
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {(["早上", "下午", "晚上", "全天"] as const).map((slot) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => setSwimTimeSlot(slot)}
+                    className={`py-2 px-1 text-xs rounded-xl border font-bold text-center transition-all cursor-pointer ${
+                      swimTimeSlot === slot
+                        ? "bg-lime-500 text-black border-lime-400 shadow-md font-black"
+                        : "bg-[#121520] border-[#262b3d] text-gray-300 hover:border-gray-600"
+                    }`}
+                  >
+                    {slot}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-gray-400 block mb-1">
+                距離 / 時長 / 配速備註 (選填)
+              </label>
+              <input
+                type="text"
+                placeholder="例如：5km · 28分、半馬 21K、間歇 8 組..."
+                value={swimNotes}
+                onChange={(e) => setSwimNotes(e.target.value)}
+                className="w-full bg-[#121520] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-lime-400 placeholder-gray-600"
+              />
+            </div>
+          </div>
+        )}
+
         {/* 📋 複製上次菜單預覽卡片 (Clone Previous Template) */}
-        {prevTemplate && targetMuscle !== "游泳" && (
+        {prevTemplate && targetMuscle !== "游泳" && targetMuscle !== "有氧" && (
           <div className="bg-[#0b0d14] border border-emerald-500/30 rounded-2xl p-4 space-y-3 shadow-lg">
             <div
               className="flex items-center justify-between cursor-pointer select-none"
@@ -810,6 +971,8 @@ function NewWorkoutForm() {
           className={`w-full font-black py-3.5 rounded-xl shadow-lg transition-all active:scale-[0.98] text-sm flex items-center justify-center gap-2 mt-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
             targetMuscle === "游泳"
               ? "bg-cyan-500 hover:bg-cyan-400 text-black shadow-cyan-500/20"
+              : targetMuscle === "有氧"
+              ? "bg-lime-500 hover:bg-lime-400 text-black shadow-lime-500/20"
               : "bg-emerald-500 hover:bg-emerald-400 text-black shadow-emerald-500/20"
           }`}
         >
@@ -823,6 +986,8 @@ function NewWorkoutForm() {
               ? "正在建立訓練..."
               : targetMuscle === "游泳"
               ? "🏊 完成記錄游泳（直接儲存）"
+              : targetMuscle === "有氧"
+              ? "🏃 完成記錄有氧（直接儲存）"
               : "進入訓練並開始記組"}
           </span>
         </button>

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import type { Exercise, SetItem, WorkoutSession } from "./types";
 import {
+  cleanSessionTitle,
   computeBigThreeMaxFromSets,
+  computeMonthlyIndices,
   computeOrderMatchedExercisePR,
   countSessionsByMuscle,
   findContiguousBlockSets,
   findLastRankMatchedBlock,
+  getPrimaryMuscle,
   groupSetsIntoExerciseBlocks,
+  isNonWeightSession,
   normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
   sanitizeSetNotes,
@@ -370,5 +374,46 @@ const dropMd = formatSessionToMarkdown(session, [dropWithSub], exercises, 1);
 assert.ok(dropMd.includes("20Kg x7 + 17.5Kg x3 (遞減組)"));
 assert.ok(!dropMd.includes("(遞減組) (遞減組)"));
 assert.ok(!dropMd.includes('"mode"'));
+
+// 10. Cardio (有氧) + custom location consistency across monthly index, counts, title & markdown
+const cardioSess: WorkoutSession = {
+  ...session,
+  id: "sess-cardio",
+  date: "2026-12-06",
+  month_key: "2026-12",
+  display_title: "12/6 (有氧) - 交大操場 (下午) [操場跑步 · 5km]",
+  target_muscle: "有氧",
+  location: "交大操場",
+  monthly_index: 1,
+};
+const gymSessDec: WorkoutSession = {
+  ...session,
+  id: "sess-dec-gym",
+  date: "2026-12-07",
+  month_key: "2026-12",
+  display_title: "12/7 (胸) - World Gym - 第 1 次",
+  target_muscle: "胸",
+  location: "World Gym",
+  monthly_index: 1,
+};
+assert.equal(getPrimaryMuscle("有氧"), "有氧");
+assert.equal(isNonWeightSession(cardioSess), true);
+assert.equal(isNonWeightSession(gymSessDec), false);
+const decCounts = countSessionsByMuscle([cardioSess, gymSessDec]);
+assert.equal(decCounts["有氧"], 1);
+assert.equal(decCounts["胸"], 1);
+assert.equal(decCounts.total, 2);
+const idxMapDec = computeMonthlyIndices([cardioSess, gymSessDec]);
+assert.equal(idxMapDec.has("sess-cardio"), false);
+assert.equal(idxMapDec.get("sess-dec-gym"), 1);
+assert.equal(cleanSessionTitle(cardioSess.display_title, "有氧", 1).includes("第 1 次"), false);
+const cardioMd = formatSessionToMarkdown(
+  cardioSess,
+  [{ ...mkSet("c1", "ex-cardio", 1, 0, 1), raw_text: "下午操場跑步 (交大操場) - 5km", notes: "操場跑步 · 5km" }],
+  exercises
+);
+assert.ok(cardioMd.includes("12/6 (有氧) - 交大操場"));
+assert.ok(cardioMd.includes("操場跑步 · 5km"));
+assert.ok(!cardioMd.includes("0Kg"));
 
 console.log("workout-blocks tests passed");

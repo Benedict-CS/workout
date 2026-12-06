@@ -115,6 +115,7 @@ export default function AnalyticsPage() {
     腿: 0,
     肩: 0,
     游泳: 0,
+    有氧: 0,
     total: 0,
   });
   const [monthlyTrend, setMonthlyTrend] = useState<MonthBigThreeData[]>([]);
@@ -178,6 +179,7 @@ export default function AnalyticsPage() {
           腿: fullCounts["腿"],
           肩: fullCounts["肩"],
           游泳: fullCounts["游泳"],
+          有氧: fullCounts["有氧"],
           total: fullCounts.total,
         });
 
@@ -607,7 +609,7 @@ export default function AnalyticsPage() {
           </span>
         </div>
 
-        <div className="grid grid-cols-5 gap-2 text-center">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
           <div className="bg-[#181b26] p-2.5 rounded-xl border border-[#262b3d]/70">
             <span className="text-[11px] text-gray-400 block mb-0.5">練胸</span>
             <span className="text-lg font-black text-white">{allTimeStats["胸"] || 0}</span>
@@ -631,6 +633,11 @@ export default function AnalyticsPage() {
           <div className="bg-[#181b26] p-2.5 rounded-xl border border-[#262b3d]/70">
             <span className="text-[11px] text-gray-400 block mb-0.5">游泳</span>
             <span className="text-lg font-black text-white">{allTimeStats["游泳"] || 0}</span>
+            <span className="text-[10px] text-gray-500 block">次</span>
+          </div>
+          <div className="bg-[#181b26] p-2.5 rounded-xl border border-[#262b3d]/70">
+            <span className="text-[11px] text-lime-400 block mb-0.5">有氧</span>
+            <span className="text-lg font-black text-white">{allTimeStats["有氧"] || 0}</span>
             <span className="text-[10px] text-gray-500 block">次</span>
           </div>
         </div>

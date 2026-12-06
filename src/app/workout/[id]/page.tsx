@@ -147,6 +147,8 @@ export default function WorkoutDetailPage({
   const [editLocation, setEditLocation] = useState("");
   const [editMonthlyIndex, setEditMonthlyIndex] = useState<number>(1);
   const [showLocationQuickPicker, setShowLocationQuickPicker] = useState(false);
+  const [quickCustomLocation, setQuickCustomLocation] = useState("");
+  const [cardioNoteInput, setCardioNoteInput] = useState("");
 
   // Markdown Modal
   const [showMarkdownModal, setShowMarkdownModal] = useState(false);
@@ -533,6 +535,9 @@ export default function WorkoutDetailPage({
       if (finalMuscle === "游泳") {
         return `${m}/${d} (游泳) - ${finalLoc}`;
       }
+      if (finalMuscle === "有氧") {
+        return `${m}/${d} (有氧) - ${finalLoc}`;
+      }
       return `${m}/${d} (${finalMuscle}) - ${finalLoc} - 第 ${idx} 次`;
     };
 
@@ -560,7 +565,7 @@ export default function WorkoutDetailPage({
       const indicesMap = computeMonthlyIndices(nextSessions);
       const dynamicIdx = indicesMap.get(updated.id);
 
-      if (finalMuscle !== "游泳" && dynamicIdx) {
+      if (finalMuscle !== "游泳" && finalMuscle !== "有氧" && dynamicIdx) {
         finalIdx = dynamicIdx;
         if (isAutoTitle) {
           finalTitle = makeTitle(finalIdx);
@@ -1165,7 +1170,7 @@ export default function WorkoutDetailPage({
         )
       );
 
-      if (session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+      if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
         if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
         setRestPromptSetId(newSet.id);
         didSetRestPrompt = true;
@@ -1261,7 +1266,7 @@ export default function WorkoutDetailPage({
       // 樂觀 UI 更新 (0ms 延遲)
       setSets([...prevSets, newSet]);
 
-      if (session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+      if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
         if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
         setRestPromptSetId(newSet.id);
         didSetRestPrompt = true;
@@ -1349,7 +1354,7 @@ export default function WorkoutDetailPage({
         }
       }
 
-      if (newStatus && session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+      if (newStatus && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
         if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
         setRestPromptSetId(setId);
         didSetRestPrompt = true;
@@ -1435,7 +1440,7 @@ export default function WorkoutDetailPage({
       }));
 
       setSets(reordered);
-      if (session?.target_muscle !== "游泳" && !isRestTimerActiveInStorage()) {
+      if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
         if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
         setRestPromptSetId(newSet.id);
         didSetRestPrompt = true;
@@ -1477,7 +1482,7 @@ export default function WorkoutDetailPage({
     let updatedBlocks = reorderedBlocks;
     let deletedSetIds: string[] = [];
 
-    if (firstIndexChanged && session?.target_muscle !== "游泳") {
+    if (firstIndexChanged && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧") {
       const newFirstBlock = reorderedBlocks[0];
       const newFirstEx = exercises.find((e) => e.id === newFirstBlock.exercise_id);
       let histFirstSets: SetItem[] | undefined;
@@ -1604,7 +1609,7 @@ export default function WorkoutDetailPage({
     }
     try {
       const emptySets = sets.filter(
-        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
+        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
       );
       if (emptySets.length > 0) {
         await deleteCloudSets(emptySets.map((s) => s.id));
@@ -1687,7 +1692,7 @@ export default function WorkoutDetailPage({
     try {
       const uncompletedSets = sets.filter((s) => !isSetCompleted(s, session.date));
       const emptySets = sets.filter(
-        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
+        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
       );
 
       const idsToDelete = Array.from(new Set([...uncompletedSets.map((s) => s.id), ...emptySets.map((s) => s.id)]));
@@ -1804,14 +1809,14 @@ export default function WorkoutDetailPage({
 
     try {
       const emptySets = sets.filter(
-        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳"
+        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
       );
       if (emptySets.length > 0) {
         await deleteCloudSets(emptySets.map((s) => s.id));
       }
 
       const validSets = sets.filter(
-        (s) => !(s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳")
+        (s) => !(s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧")
       );
 
       const allCompletedSets = validSets.map((s) => ({
@@ -1930,6 +1935,52 @@ export default function WorkoutDetailPage({
       setSets((prev) => [...prev, newSet]);
     } catch (err: any) {
       alert(`雲端記錄游泳失敗：${err?.message || err}`);
+    }
+  }
+
+  // 記錄有氧 (操場跑步 / 路跑 / 馬拉松 / 自訂距離備註)
+  async function handleLogCardio(cardioLabel: string) {
+    try {
+      let cardioEx = exercises.find((e) => e.id === "ex-cardio" || e.name === "有氧運動");
+      if (!cardioEx) {
+        cardioEx = {
+          id: "ex-cardio",
+          name: "有氧運動",
+          muscle_group: "有氧",
+          weight_type: "bodyweight",
+          is_favorite: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          sync_status: "synced",
+        };
+        await upsertCloudExercise(cardioEx);
+        setExercises((prev) => [...prev, cardioEx!]);
+      }
+      const maxOrder = sets.reduce((max, s) => Math.max(max, s.set_order), 0);
+      const newOrder = maxOrder + 1;
+      const noteDetail = cardioNoteInput.trim();
+      const locLabel = session?.location ? ` (${session.location})` : "";
+      const rawText = noteDetail ? `${cardioLabel}${locLabel} - ${noteDetail}` : `${cardioLabel}${locLabel}`;
+      const newSet: SetItem = {
+        id: generateSetId(newOrder),
+        session_id: id,
+        exercise_id: cardioEx ? cardioEx.id : "ex-cardio",
+        set_order: newOrder,
+        set_type: "normal",
+        weight_kg: 0,
+        reps: 1,
+        raw_text: rawText,
+        notes: noteDetail ? `${cardioLabel} · ${noteDetail}` : cardioLabel,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
+
+      await upsertCloudSets([newSet]);
+      setSets((prev) => [...prev, newSet]);
+      setCardioNoteInput("");
+    } catch (err: any) {
+      alert(`雲端記錄有氧失敗：${err?.message || err}`);
     }
   }
 
@@ -2382,9 +2433,9 @@ export default function WorkoutDetailPage({
                 <ChevronDown className="w-3 h-3 opacity-60" />
               </button>
 
-              {/* 切換場地下拉 */}
+              {/* 切換場地下拉 + 其他自訂場地輸入 */}
               {showLocationQuickPicker && (
-                <div className="absolute top-7 left-12 z-30 bg-[#12141c] border border-emerald-500/40 rounded-xl p-1.5 shadow-2xl space-y-1 text-xs min-w-[130px]">
+                <div className="absolute top-7 left-12 z-30 bg-[#12141c] border border-emerald-500/40 rounded-xl p-2 shadow-2xl space-y-1.5 text-xs min-w-[210px]">
                   {LOCATION_OPTIONS.map((loc) => (
                     <button
                       key={loc}
@@ -2399,6 +2450,33 @@ export default function WorkoutDetailPage({
                       {loc}
                     </button>
                   ))}
+                  <div className="pt-1 border-t border-[#262b3d] flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={quickCustomLocation}
+                      onChange={(e) => setQuickCustomLocation(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && quickCustomLocation.trim()) {
+                          e.preventDefault();
+                          void handleQuickUpdateLocation(quickCustomLocation.trim());
+                          setQuickCustomLocation("");
+                        }
+                      }}
+                      placeholder="其他場地（如：操場）..."
+                      className="flex-1 min-w-0 bg-[#181b26] border border-[#262b3d] rounded-lg px-2 py-1 text-xs text-white outline-none focus:border-lime-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!quickCustomLocation.trim()) return;
+                        void handleQuickUpdateLocation(quickCustomLocation.trim());
+                        setQuickCustomLocation("");
+                      }}
+                      className="px-2 py-1 rounded-lg bg-lime-500 text-black font-black text-[11px] shrink-0 cursor-pointer"
+                    >
+                      套用
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -2418,7 +2496,7 @@ export default function WorkoutDetailPage({
           </button>
 
           {/* 頂部極簡手動啟動/查看休息計時按鈕 */}
-          {session.target_muscle !== "游泳" && (
+          {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && (
             <HeaderRestTimerButton
               sessionId={id}
               sessionLocation={session.location}
@@ -2552,6 +2630,8 @@ export default function WorkoutDetailPage({
           <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-6 text-center text-xs text-gray-500">
             {session.target_muscle === "游泳"
               ? "目前已記錄為游泳訓練，可點擊下方時段補充記錄！"
+              : session.target_muscle === "有氧"
+              ? "目前已記錄為有氧訓練，可在下方快速新增跑步 / 路跑 / 馬拉松項目！"
               : "尚未記錄任何組數，請在下方輸入重量次數並按「＋記錄完成」！"}
           </div>
         ) : (
@@ -2593,6 +2673,13 @@ export default function WorkoutDetailPage({
                           return (
                             <span className="text-xs bg-cyan-950/40 text-cyan-300 px-2 py-0.5 rounded border border-cyan-500/30 font-medium">
                               游泳紀錄
+                            </span>
+                          );
+                        }
+                        if (session.target_muscle === "有氧") {
+                          return (
+                            <span className="text-xs bg-lime-950/40 text-lime-300 px-2 py-0.5 rounded border border-lime-500/30 font-medium">
+                              有氧紀錄
                             </span>
                           );
                         }
@@ -2723,6 +2810,8 @@ export default function WorkoutDetailPage({
                           {/* 序號標記 */}
                           {session.target_muscle === "游泳" ? (
                             <span className="text-xs text-cyan-400 shrink-0">🏊</span>
+                          ) : session.target_muscle === "有氧" ? (
+                            <span className="text-xs text-lime-400 shrink-0">🏃</span>
                           ) : isWarmup ? (
                             <span
                               className="font-mono text-[10px] sm:text-[11px] font-black px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/40 shrink-0 whitespace-nowrap"
@@ -2847,7 +2936,7 @@ export default function WorkoutDetailPage({
                     );
                   })}
                   {/* 動作卡片底部：＋ 多做一組快速加組按鈕 */}
-                  {session.target_muscle !== "游泳" && exSets.length > 0 && (
+                  {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && exSets.length > 0 && (
                     <div className="pt-1.5 flex justify-end">
                       <button
                         type="button"
@@ -2867,7 +2956,7 @@ export default function WorkoutDetailPage({
         )}
       </div>
 
-      {/* 游泳專用介面 vs 重訓記組介面 */}
+      {/* 游泳 / 有氧專用介面 vs 重訓記組介面 */}
       {session.target_muscle === "游泳" ? (
         <div className="bg-[#12141c] border border-cyan-500/30 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between text-xs">
@@ -2895,6 +2984,47 @@ export default function WorkoutDetailPage({
               type="button"
               onClick={handleFinishWorkout}
               className="w-full bg-cyan-500 hover:bg-cyan-400 text-black font-black py-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow transition-all active:scale-98 cursor-pointer"
+            >
+              <Check className="w-4 h-4 stroke-[3]" />
+              <span>完成並返回訓練日誌</span>
+            </button>
+          </div>
+        </div>
+      ) : session.target_muscle === "有氧" ? (
+        <div className="bg-[#12141c] border border-lime-500/30 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-black text-lime-400 flex items-center gap-1.5">
+              <span>🏃</span>
+              <span>有氧記錄 (先填距離/配速備註再點項目)</span>
+            </span>
+          </div>
+
+          <input
+            type="text"
+            value={cardioNoteInput}
+            onChange={(e) => setCardioNoteInput(e.target.value)}
+            placeholder="距離 / 時間 / 配速（選填，如：5km 28分、半馬 21K）..."
+            className="w-full bg-[#181b26] border border-[#262b3d] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime-400 placeholder-gray-600"
+          />
+
+          <div className="grid grid-cols-3 gap-2">
+            {["操場跑步", "路跑", "馬拉松", "慢跑", "單車/飛輪", "跳繩"].map((cardioLabel) => (
+              <button
+                key={cardioLabel}
+                type="button"
+                onClick={() => handleLogCardio(cardioLabel)}
+                className="py-2.5 px-2 rounded-xl bg-[#181b26] hover:bg-lime-500 hover:text-black border border-[#262b3d] hover:border-lime-400 text-gray-200 font-black text-xs transition-all active:scale-95 cursor-pointer"
+              >
+                {cardioLabel}
+              </button>
+            ))}
+          </div>
+
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={handleFinishWorkout}
+              className="w-full bg-lime-500 hover:bg-lime-400 text-black font-black py-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow transition-all active:scale-98 cursor-pointer"
             >
               <Check className="w-4 h-4 stroke-[3]" />
               <span>完成並返回訓練日誌</span>
@@ -2947,7 +3077,7 @@ export default function WorkoutDetailPage({
                 >
                   全部
                 </button>
-                {(["胸", "背", "腿", "肩", "手臂", "核心"] as const).map((mg) => (
+                {(["胸", "背", "腿", "肩", "手臂", "核心", "有氧"] as const).map((mg) => (
                   <button
                     key={mg}
                     type="button"
@@ -3858,7 +3988,7 @@ export default function WorkoutDetailPage({
                 >
                   全部
                 </button>
-                {(["胸", "背", "腿", "肩", "手臂", "核心"] as const).map((mg) => (
+                {(["胸", "背", "腿", "肩", "手臂", "核心", "有氧"] as const).map((mg) => (
                   <button
                     key={mg}
                     type="button"
@@ -4323,7 +4453,7 @@ export default function WorkoutDetailPage({
         sessionId={id}
         sessionLocation={session?.location}
         sessionTargetMuscle={session?.target_muscle}
-        hidden={Boolean(editingSet) || session?.target_muscle === "游泳"}
+        hidden={Boolean(editingSet) || session?.target_muscle === "游泳" || session?.target_muscle === "有氧"}
         restPromptSetId={restPromptSetId}
         onDismissRestPrompt={() => setRestPromptSetId(null)}
       />
@@ -4371,8 +4501,8 @@ export default function WorkoutDetailPage({
                 <div>
                   <label className="text-gray-300 font-bold block mb-1">當月場次 (第幾次)</label>
                   <div className="w-full bg-[#181b26]/60 border border-[#262b3d] text-gray-300 text-xs rounded-xl p-2 font-bold text-center select-none">
-                    {editTargetMuscle === "游泳"
-                      ? "游泳場次 (不計入重訓)"
+                    {editTargetMuscle === "游泳" || editTargetMuscle === "有氧"
+                      ? `${editTargetMuscle}場次 (不計入重訓)`
                       : `依日期自動排序：第 ${computedMonthlyIndex ?? editMonthlyIndex} 次`}
                   </div>
                 </div>
@@ -4380,8 +4510,8 @@ export default function WorkoutDetailPage({
 
               <div>
                 <label className="text-gray-300 font-bold block mb-1">訓練部位</label>
-                <div className="grid grid-cols-5 gap-1">
-                  {["胸", "背", "腿", "肩", "游泳"].map((m) => (
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                  {["胸", "背", "腿", "肩", "游泳", "有氧"].map((m) => (
                     <button
                       key={m}
                       type="button"

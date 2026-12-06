@@ -55,7 +55,7 @@ interface ExerciseStat {
 
 type SortMode = "sets" | "pr" | "name";
 
-const MUSCLE_TABS = ["全部", "胸", "背", "腿", "肩", "手臂", "核心", "其他"] as const;
+const MUSCLE_TABS = ["全部", "胸", "背", "腿", "肩", "手臂", "核心", "有氧", "其他"] as const;
 type MuscleTab = (typeof MUSCLE_TABS)[number];
 
 // 預設核心動作清單（不可任意物理刪除，僅自訂動作允許刪除）
@@ -211,6 +211,12 @@ function getMuscleTheme(muscle: string) {
         badge: "bg-sky-500/15 text-sky-300 border-sky-500/30",
         bar: "bg-sky-400",
         activeTab: "bg-sky-500 text-black shadow-md shadow-sky-500/25 border-sky-400",
+      };
+    case "有氧":
+      return {
+        badge: "bg-lime-500/15 text-lime-300 border-lime-500/30",
+        bar: "bg-lime-400",
+        activeTab: "bg-lime-500 text-black shadow-md shadow-lime-500/25 border-lime-400",
       };
     default:
       return {
@@ -374,7 +380,7 @@ export default function ExercisesPage() {
         combinedMap.set(s.id, s);
       }
       const exSets = Array.from(combinedMap.values());
-      const isSwimming = ex.id === "ex-swim" || ex.name.includes("游泳");
+      const isSwimming = ex.id === "ex-swim" || ex.name.includes("游泳") || ex.id === "ex-cardio" || ex.muscle_group === "有氧";
       const isAssisted = isAssistedExercise(ex);
 
       let hasBest = false;
@@ -1099,7 +1105,7 @@ export default function ExercisesPage() {
               <div>
                 <label className="text-xs text-gray-300 block mb-1.5 font-bold">訓練部位</label>
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {(["胸", "背", "腿", "肩", "手臂", "核心", "其他"] as MuscleGroup[]).map((m) => {
+                  {(["胸", "背", "腿", "肩", "手臂", "核心", "有氧", "其他"] as MuscleGroup[]).map((m) => {
                     const isSelected = newMuscle === m;
                     const theme = getMuscleTheme(m);
                     return (
@@ -1234,7 +1240,7 @@ export default function ExercisesPage() {
               <div>
                 <label className="text-xs text-gray-300 block mb-1.5 font-bold">部位分類</label>
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {(["胸", "背", "腿", "肩", "手臂", "核心", "其他"] as MuscleGroup[]).map((m) => {
+                  {(["胸", "背", "腿", "肩", "手臂", "核心", "有氧", "其他"] as MuscleGroup[]).map((m) => {
                     const isSelected = editMuscle === m;
                     const theme = getMuscleTheme(m);
                     return (

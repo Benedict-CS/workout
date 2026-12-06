@@ -1,14 +1,30 @@
 import type { WorkoutSession, SetItem, Exercise } from "./types";
 import { generateWarmupPlan } from "./calc";
 
-export function getPrimaryMuscle(muscle: string): "胸" | "背" | "腿" | "肩" | "游泳" {
+export function getPrimaryMuscle(muscle: string): "胸" | "背" | "腿" | "肩" | "游泳" | "有氧" {
   if (!muscle) return "胸";
   if (muscle.includes("胸")) return "胸";
   if (muscle.includes("背")) return "背";
   if (muscle.includes("腿")) return "腿";
   if (muscle.includes("肩")) return "肩";
   if (muscle.includes("泳")) return "游泳";
+  if (muscle.includes("有氧") || muscle.includes("跑") || muscle.includes("馬拉松")) return "有氧";
   return "胸";
+}
+
+export function isNonWeightSession(
+  s: Pick<WorkoutSession, "target_muscle" | "display_title">
+): boolean {
+  const tm = s.target_muscle || "";
+  const title = s.display_title || "";
+  return (
+    tm === "游泳" ||
+    tm.includes("泳") ||
+    title.includes("泳") ||
+    tm === "有氧" ||
+    tm.includes("有氧") ||
+    title.includes("(有氧)")
+  );
 }
 
 export function getMuscleBadgeColor(muscle: string): string {
@@ -24,6 +40,8 @@ export function getMuscleBadgeColor(muscle: string): string {
       return "bg-purple-500/20 text-purple-300 border-purple-500/40";
     case "游泳":
       return "bg-cyan-500/20 text-cyan-300 border-cyan-500/40";
+    case "有氧":
+      return "bg-lime-500/20 text-lime-300 border-lime-500/40";
     default:
       return "bg-gray-500/20 text-gray-300 border-gray-500/40";
   }
@@ -70,10 +88,8 @@ export function computeMonthlyIndices(sessions: WorkoutSession[]): Map<string, n
   }
 
   for (const [, list] of byMonth) {
-    // 排除游泳，純重訓場次
-    const weightSessions = list.filter(
-      (s) => s.target_muscle !== "游泳" && !s.target_muscle.includes("泳") && !s.display_title.includes("泳")
-    );
+    // 排除游泳與有氧，純重訓場次
+    const weightSessions = list.filter((s) => !isNonWeightSession(s));
 
     // 嚴格依日期正序、建立時間正序排序
     weightSessions.sort(compareSessionsChronological);
@@ -104,7 +120,7 @@ export function collectReconciledMonthSessions(
     if (s.deleted_at) continue;
     const mk = s.month_key || s.date.slice(0, 7);
     if (!targetMonths.has(mk)) continue;
-    if (s.target_muscle === "游泳" || s.target_muscle.includes("泳") || s.display_title.includes("泳")) {
+    if (isNonWeightSession(s)) {
       continue;
     }
 
@@ -142,7 +158,7 @@ export function cleanSessionTitle(title: string, targetMuscle?: string, monthlyI
   if (monthlyIndex !== undefined && monthlyIndex > 0) {
     if (/第\s*\d+\s*次/.test(res)) {
       res = res.replace(/第\s*\d+\s*次/, `第 ${monthlyIndex} 次`);
-    } else if (!res.includes("泳") && targetMuscle !== "游泳") {
+    } else if (!res.includes("泳") && !res.includes("(有氧)") && targetMuscle !== "游泳" && targetMuscle !== "有氧") {
       res = `${res} - 第 ${monthlyIndex} 次`;
     }
   }
@@ -664,6 +680,7 @@ export interface MuscleSessionCounts {
   手臂: number;
   核心: number;
   游泳: number;
+  有氧: number;
   total: number;
 }
 
@@ -679,6 +696,7 @@ export function countSessionsByMuscle(sessions: WorkoutSession[]): MuscleSession
     手臂: 0,
     核心: 0,
     游泳: 0,
+    有氧: 0,
     total: 0,
   };
   for (const s of sessions) {
@@ -692,6 +710,7 @@ export function countSessionsByMuscle(sessions: WorkoutSession[]): MuscleSession
     else if (muscle.includes("臂") || muscle.includes("二頭") || muscle.includes("三頭")) counts["手臂"]++;
     else if (muscle.includes("核") || muscle.includes("腹")) counts["核心"]++;
     else if (muscle.includes("泳")) counts["游泳"]++;
+    else if (muscle.includes("有氧") || muscle.includes("跑") || muscle.includes("馬拉松")) counts["有氧"]++;
   }
   return counts;
 }
