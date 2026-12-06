@@ -95,9 +95,9 @@ export interface InBodyRecord {
   time: string;               // HH:MM
   weight_kg: number;          // 現場實測體重
   skeletal_muscle_kg: number; // 骨骼肌重 SMM (kg)
-  body_fat_mass_kg: number;   // 體脂肪重 (kg)
-  body_fat_pct: number;       // 體脂率 PBF (%)
-  inbody_score: number;       // InBody 身體評分
+  body_fat_mass_kg?: number;  // 體脂肪重 (kg)
+  body_fat_pct?: number;      // 體脂率 PBF (%)
+  inbody_score?: number;      // InBody 身體評分
   timing: "morning_fasting" | "before_lunch" | "after_lunch" | "morning" | "noon"; // 早晨空腹 (未吃早餐) / 午餐前 (僅吃早餐) / 午餐後 (已吃午餐)
   condition_label: string;    // "早晨空腹 (未吃早餐)" | "午餐前 (僅吃早餐)" | "午餐後 (已吃午餐)"
   estimated_net_weight_kg?: number;

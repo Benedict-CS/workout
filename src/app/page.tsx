@@ -117,6 +117,16 @@ export default function HomePage() {
     ? monthGroups[selectedMonthIndex]
     : monthGroups[monthGroups.length - 1];
 
+  useEffect(() => {
+    if (!currentGroup || selectedMuscleFilter === "all") return;
+    const hasMatch = currentGroup.sessions.some((s) =>
+      s.target_muscle.includes(selectedMuscleFilter)
+    );
+    if (!hasMatch) {
+      setSelectedMuscleFilter("all");
+    }
+  }, [currentGroup, selectedMuscleFilter]);
+
   // 動態依日期精確計算所有重訓場次的「第 X 次」序號
   const monthlyIndicesMap = computeMonthlyIndices(
     monthGroups.flatMap((g) => g.sessions)

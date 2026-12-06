@@ -2,6 +2,7 @@ import type { WorkoutSession, SetItem, Exercise, BigThreeRecord } from "./types"
 import {
   cleanSessionTitle,
   computeMonthlyIndices,
+  countSessionsByMuscle,
   getExerciseDisplayName,
   groupSetsIntoExerciseBlocks,
   isWarmupOrActivationSet,
@@ -284,32 +285,16 @@ export function exportAllSessionsToMarkdown(
     const monthNum = parseInt(mk.split("-")[1], 10);
 
     // 統計當月部位次數
-    let chestCount = 0;
-    let backCount = 0;
-    let legCount = 0;
-    let shoulderCount = 0;
-    let armCount = 0;
-    let coreCount = 0;
-    let swimCount = 0;
-
-    for (const s of mSessions) {
-      if (s.target_muscle.includes("胸")) chestCount++;
-      else if (s.target_muscle.includes("背")) backCount++;
-      else if (s.target_muscle.includes("腿")) legCount++;
-      else if (s.target_muscle.includes("肩")) shoulderCount++;
-      else if (s.target_muscle.includes("臂") || s.target_muscle.includes("二頭") || s.target_muscle.includes("三頭")) armCount++;
-      else if (s.target_muscle.includes("核") || s.target_muscle.includes("腹")) coreCount++;
-      else if (s.target_muscle.includes("游泳") || s.target_muscle.includes("泳")) swimCount++;
-    }
-
+    const mCounts = countSessionsByMuscle(mSessions);
     const countsDesc = [];
-    if (chestCount > 0) countsDesc.push(`胸: ${chestCount}`);
-    if (backCount > 0) countsDesc.push(`背: ${backCount}`);
-    if (legCount > 0) countsDesc.push(`腿: ${legCount}`);
-    if (shoulderCount > 0) countsDesc.push(`肩: ${shoulderCount}`);
-    if (armCount > 0) countsDesc.push(`手臂: ${armCount}`);
-    if (coreCount > 0) countsDesc.push(`核心: ${coreCount}`);
-    if (swimCount > 0) countsDesc.push(`游泳: ${swimCount}`);
+    if (mCounts["胸"] > 0) countsDesc.push(`胸: ${mCounts["胸"]}`);
+    if (mCounts["背"] > 0) countsDesc.push(`背: ${mCounts["背"]}`);
+    if (mCounts["腿"] > 0) countsDesc.push(`腿: ${mCounts["腿"]}`);
+    if (mCounts["肩"] > 0) countsDesc.push(`肩: ${mCounts["肩"]}`);
+    if (mCounts["手臂"] > 0) countsDesc.push(`手臂: ${mCounts["手臂"]}`);
+    if (mCounts["核心"] > 0) countsDesc.push(`核心: ${mCounts["核心"]}`);
+    if (mCounts["游泳"] > 0) countsDesc.push(`游泳: ${mCounts["游泳"]}`);
+    if (mCounts["有氧"] > 0) countsDesc.push(`有氧: ${mCounts["有氧"]}`);
 
     lines.push(`# ${monthNum} 月份 (${countsDesc.join(", ")})`);
     lines.push("");

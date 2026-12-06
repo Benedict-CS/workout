@@ -63,8 +63,9 @@ const CANONICAL_EXERCISES: Record<string, { id: string; muscle: MuscleGroup; typ
   "繩索面拉": { id: "ex-cable-face-pull", muscle: "肩", type: "machine_stack" },
   "反向蝴蝶機 (後三角)": { id: "ex-reverse-pec-fly", muscle: "肩", type: "machine_stack" },
 
-  // 游泳
+  // 游泳 / 有氧
   "游泳": { id: "ex-swim", muscle: "游泳", type: "bodyweight" },
+  "有氧運動": { id: "ex-cardio", muscle: "有氧", type: "bodyweight" },
 };
 
 function mapExerciseName(rawName: string): string {
@@ -150,6 +151,7 @@ function mapExerciseName(rawName: string): string {
   if (clean.includes("繩索夾胸")) return "繩索夾胸";
   if (clean.includes("上斜機器")) return "上斜機器臥推";
   if (clean.includes("游泳")) return "游泳";
+  if (clean.includes("有氧")) return "有氧運動";
 
   return clean;
 }
@@ -250,17 +252,42 @@ export function parseWorkoutMarkdown(
       if (rawTarget.includes("胸")) targetMuscle = "胸";
       else if (rawTarget.includes("背")) targetMuscle = "背";
       else if (rawTarget.includes("腿")) targetMuscle = "腿";
-      else if (rawTarget.includes("肩")) targetMuscle = "肩" as any;
+      else if (rawTarget.includes("肩")) targetMuscle = "肩";
+      else if (rawTarget.includes("臂") || rawTarget.includes("二頭") || rawTarget.includes("三頭")) targetMuscle = "手臂";
+      else if (rawTarget.includes("核") || rawTarget.includes("腹")) targetMuscle = "核心";
       else if (rawTarget.includes("泳")) targetMuscle = "游泳";
+      else if (rawTarget.includes("有氧") || rawTarget.includes("跑") || rawTarget.includes("馬拉松")) targetMuscle = "有氧";
 
-      let location = currentYear === 2026 ? (m >= 9 ? "三健客" : "交大健身房") : "三健客";
-      if (restPart.includes("交大游泳池") || targetMuscle === "游泳") location = "交大游泳池";
-      if (restPart.includes("zyx家游泳池")) location = "zyx家游泳池";
-      if (restPart.includes("清大游泳池")) location = "清大游泳池";
-      if (restPart.includes("永和國民運動中心")) location = "永和國民運動中心";
-      if (restPart.includes("四號公園")) location = "四號公園";
-      if (restPart.includes("三健客")) location = "三健客";
-      if (restPart.includes("交大健身房")) location = "交大健身房";
+      let location =
+        targetMuscle === "游泳"
+          ? "交大游泳池"
+          : targetMuscle === "有氧"
+          ? "其他"
+          : currentYear === 2026
+          ? m >= 9
+            ? "三健客"
+            : "交大健身房"
+          : "三健客";
+
+      const locMatch = restPart.match(/^-\s*([^\(\[\n]+?)(?:\s*-\s*第\s*\d+\s*次|\s*\(|\s*\[|$)/);
+      const candidateLoc = locMatch?.[1]?.trim();
+      if (candidateLoc && !/^第\s*\d+\s*次$/.test(candidateLoc)) {
+        location = candidateLoc;
+      } else if (restPart.includes("交大游泳池") || targetMuscle === "游泳") {
+        location = "交大游泳池";
+      } else if (restPart.includes("zyx家游泳池")) {
+        location = "zyx家游泳池";
+      } else if (restPart.includes("清大游泳池")) {
+        location = "清大游泳池";
+      } else if (restPart.includes("永和國民運動中心")) {
+        location = "永和國民運動中心";
+      } else if (restPart.includes("四號公園")) {
+        location = "四號公園";
+      } else if (restPart.includes("三健客")) {
+        location = "三健客";
+      } else if (restPart.includes("交大健身房")) {
+        location = "交大健身房";
+      }
 
       const idxMatch = restPart.match(/第\s*(\d+)\s*次/);
       const monthlyIndex = idxMatch ? parseInt(idxMatch[1], 10) : 1;
@@ -275,8 +302,12 @@ export function parseWorkoutMarkdown(
       const sessionId = idxMatch ? `session-${dateStr}-${monthlyIndex}` : `session-${dateStr}-${sessNum}`;
 
       let displayTitle = `${m}/${d} (${rawTarget})`;
-      if (location) displayTitle += ` - ${location}`;
-      if (idxMatch) displayTitle += ` - 第 ${monthlyIndex} 次`;
+      if (restPart && (targetMuscle === "游泳" || targetMuscle === "有氧")) {
+        displayTitle = `${m}/${d} (${rawTarget}) ${restPart}`.trim();
+      } else {
+        if (location) displayTitle += ` - ${location}`;
+        if (idxMatch) displayTitle += ` - 第 ${monthlyIndex} 次`;
+      }
 
       currentSession = {
         id: sessionId,
@@ -298,13 +329,15 @@ export function parseWorkoutMarkdown(
     }
 
     // 4. 抓取動作標題
+    const isNonWeightSess = currentSession?.target_muscle === "游泳" || currentSession?.target_muscle === "有氧";
     const isExHeader =
       line.startsWith("- ") &&
       (line.includes("：") || line.includes(":")) &&
       !line.startsWith("- set") &&
       !line.includes("Kg x") &&
       !line.includes("新機器 set") &&
-      !line.includes("舊機器 set");
+      !line.includes("舊機器 set") &&
+      (!isNonWeightSess || line.endsWith("：") || line.endsWith(":"));
 
     if (isExHeader && currentSession) {
       let rawEx = line.replace(/^-\s*/, "").split(/[：:]/)[0].trim();
@@ -337,13 +370,15 @@ export function parseWorkoutMarkdown(
     }
 
     // 5. 抓取組數 (Sets)
-    const isSwimSetLine =
-      currentSession?.target_muscle === "游泳" &&
+    const isSwimOrCardioSetLine =
+      isNonWeightSess &&
       line.startsWith("- ") &&
-      (line.includes("游泳") || line.includes("泳"));
+      !isExHeader &&
+      !line.startsWith("- set") &&
+      !line.includes("Kg x");
 
     const isSetLine =
-      isSwimSetLine ||
+      isSwimOrCardioSetLine ||
       line.startsWith("- set") ||
       line.startsWith("set ") ||
       line.includes("Kg x") ||
@@ -354,22 +389,26 @@ export function parseWorkoutMarkdown(
       line.includes("自身體重");
 
     if (currentSession && isSetLine) {
-      if (isSwimSetLine) {
-        const swimEx = exerciseMap.get("游泳");
-        if (swimEx) {
+      if (isSwimOrCardioSetLine) {
+        const actEx =
+          currentSession.target_muscle === "游泳"
+            ? exerciseMap.get("游泳")
+            : exerciseMap.get("有氧運動");
+        if (actEx) {
           currentSessionSetOrder++;
-          const cleanSwimLine = line.replace(/^-\s*/, "").trim();
+          const cleanActLine = line.replace(/^-\s*/, "").trim();
           sets.push({
             id: `set-${currentSession.id}-${currentSessionSetOrder}`,
             session_id: currentSession.id,
-            exercise_id: swimEx.id,
+            exercise_id: actEx.id,
             set_order: currentSessionSetOrder,
             set_type: "normal",
             weight_kg: 0,
             reps: 1,
             is_completed: true,
-            notes: cleanSwimLine,
-            raw_text: cleanSwimLine,
+            feedback: "completed",
+            notes: cleanActLine,
+            raw_text: cleanActLine,
             created_at: currentSession.created_at,
             updated_at: currentSession.updated_at,
             sync_status: "synced",

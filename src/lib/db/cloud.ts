@@ -1,7 +1,7 @@
 import Dexie from "dexie";
 import bwSeedData from "./bodyweight-data.json";
 import inbodySeedData from "./inbody-data.json";
-import { compareSessionsChronological } from "@/lib/workout-utils";
+import { compareInBodyChronological, compareSessionsChronological } from "@/lib/workout-utils";
 import type {
   BigThreeRecord,
   BodyWeightRecord,
@@ -747,7 +747,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
 
     // Deduplicate bodyWeights by date (prefer newer updated_at, breaking ties by okok/body_fat_pct)
     const dedupedBodyWeights = dedupeBodyWeightsByDate(bodyWeights);
-    inbodyRecords.sort((a, b) => a.date.localeCompare(b.date));
+    inbodyRecords.sort(compareInBodyChronological);
 
     const sessions = rawSessions
       .filter((rs) => rs?.id && !rs.id.startsWith("session-swim-"))
@@ -973,7 +973,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     const exercises = Array.from(exMap.values());
     const sets = Array.from(setMap.values()).sort((a, b) => a.set_order - b.set_order);
     const bodyWeights = dedupeBodyWeightsByDate(Array.from(bwMap.values()));
-    const inbodyRecords = Array.from(ibMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const inbodyRecords = Array.from(ibMap.values()).sort(compareInBodyChronological);
 
     const fingerprint = computeSnapshotFingerprint(
       sessions,
@@ -1052,7 +1052,7 @@ export async function upsertCloudSession(session: WorkoutSession): Promise<Worko
     const sessions = exists
       ? snap.sessions.map((s) => (s.id === synced.id ? synced : s))
       : [...snap.sessions, synced];
-    sessions.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    sessions.sort(compareSessionsChronological);
     return { ...snap, sessions };
   }, true);
   return synced;
@@ -1072,7 +1072,7 @@ export async function bulkUpsertCloudSessions(sessions: WorkoutSession[]): Promi
     for (const s of syncedList) {
       if (!merged.some((m) => m.id === s.id)) merged.push(s);
     }
-    merged.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    merged.sort(compareSessionsChronological);
     return { ...snap, sessions: merged };
   }, true);
 }
@@ -1221,7 +1221,7 @@ export async function upsertCloudInBody(record: InBodyRecord): Promise<InBodyRec
     const inbodyRecords = exists
       ? snap.inbodyRecords.map((ib) => (ib.id === synced.id ? synced : ib))
       : [...snap.inbodyRecords, synced];
-    inbodyRecords.sort((a, b) => a.date.localeCompare(b.date));
+    inbodyRecords.sort(compareInBodyChronological);
     return { ...snap, inbodyRecords };
   });
   return synced;

@@ -1,12 +1,16 @@
-import type { WorkoutSession, SetItem, Exercise } from "./types";
+import type { WorkoutSession, SetItem, Exercise, InBodyRecord } from "./types";
 import { generateWarmupPlan } from "./calc";
 
-export function getPrimaryMuscle(muscle: string): "胸" | "背" | "腿" | "肩" | "游泳" | "有氧" {
+export function getPrimaryMuscle(
+  muscle: string
+): "胸" | "背" | "腿" | "肩" | "手臂" | "核心" | "游泳" | "有氧" {
   if (!muscle) return "胸";
   if (muscle.includes("胸")) return "胸";
   if (muscle.includes("背")) return "背";
   if (muscle.includes("腿")) return "腿";
   if (muscle.includes("肩")) return "肩";
+  if (muscle.includes("臂") || muscle.includes("二頭") || muscle.includes("三頭")) return "手臂";
+  if (muscle.includes("核") || muscle.includes("腹")) return "核心";
   if (muscle.includes("泳")) return "游泳";
   if (muscle.includes("有氧") || muscle.includes("跑") || muscle.includes("馬拉松")) return "有氧";
   return "胸";
@@ -38,6 +42,10 @@ export function getMuscleBadgeColor(muscle: string): string {
       return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
     case "肩":
       return "bg-purple-500/20 text-purple-300 border-purple-500/40";
+    case "手臂":
+      return "bg-pink-500/20 text-pink-300 border-pink-500/40";
+    case "核心":
+      return "bg-orange-500/20 text-orange-300 border-orange-500/40";
     case "游泳":
       return "bg-cyan-500/20 text-cyan-300 border-cyan-500/40";
     case "有氧":
@@ -45,6 +53,23 @@ export function getMuscleBadgeColor(muscle: string): string {
     default:
       return "bg-gray-500/20 text-gray-300 border-gray-500/40";
   }
+}
+
+function normalizeTimeHHMM(time?: string): string {
+  if (!time || !time.includes(":")) return "00:00";
+  const [hRaw, mRaw] = time.trim().split(":");
+  const h = Math.min(23, Math.max(0, parseInt(hRaw, 10) || 0));
+  const m = Math.min(59, Math.max(0, parseInt(mRaw, 10) || 0));
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export function compareInBodyChronological(
+  a: Pick<InBodyRecord, "date" | "time">,
+  b: Pick<InBodyRecord, "date" | "time">
+): number {
+  const keyA = `${a.date || ""} ${normalizeTimeHHMM(a.time)}`;
+  const keyB = `${b.date || ""} ${normalizeTimeHHMM(b.time)}`;
+  return keyA.localeCompare(keyB);
 }
 
 export function compareSessionsChronological(a: WorkoutSession, b: WorkoutSession): number {
@@ -55,15 +80,17 @@ export function compareSessionsChronological(a: WorkoutSession, b: WorkoutSessio
 
 export function isWarmupOrActivationSet(st: SetItem): boolean {
   if (st.set_type === "warmup") return true;
-  const r = st.raw_text || "";
-  const n = st.notes || "";
+  if (st.set_type === "drop") return false;
+  const noteStr = (st.notes || "").trim();
+  let r = st.raw_text || "";
+  if (noteStr && r.endsWith(noteStr)) {
+    r = r.slice(0, r.length - noteStr.length).trim();
+  }
   return (
     r.includes("熱身") ||
     r.includes("激發") ||
     r.includes("試重") ||
-    n.includes("熱身") ||
-    n.includes("激發") ||
-    n.includes("試重")
+    /^(?:神經激發|激發|試重|熱身)$/.test(noteStr)
   );
 }
 
@@ -449,15 +476,31 @@ export function buildWarmupSetsForFirstBlock(
     sync_status: "synced",
   });
 
+  const firstFormalSet = blockSets.find((s) => !isWarmupOrActivationSet(s) && s.weight_kg > 0);
+  const todayFirstWorkWeight = firstFormalSet?.weight_kg || 0;
+
   if (historicalFirstBlockSets && historicalFirstBlockSets.length > 0) {
     const histWarmups = historicalFirstBlockSets.filter((s) => isWarmupOrActivationSet(s));
     if (histWarmups.length > 0) {
-      return histWarmups.map((hw, idx) => {
-        const cleanRaw = hw.raw_text
-          ? normalizeSetBodyText(hw.raw_text)
-          : `${hw.weight_kg}Kg x${hw.reps} 熱身`;
-        return makeWarmupItem(idx, hw.weight_kg, hw.reps, cleanRaw, sanitizeSetNotes(hw.notes));
-      });
+      const isAssisted = exercise?.weight_type === "assisted_inverse";
+      const filteredHistWarmups =
+        todayFirstWorkWeight > 0
+          ? histWarmups.filter((hw) =>
+              isAssisted ? hw.weight_kg > todayFirstWorkWeight : hw.weight_kg < todayFirstWorkWeight
+            )
+          : histWarmups;
+      if (filteredHistWarmups.length > 0) {
+        return filteredHistWarmups.map((hw, idx) => {
+          const hwNote = sanitizeSetNotes(hw.notes);
+          let cleanRaw = hw.raw_text
+            ? normalizeSetBodyText(hw.raw_text)
+            : `${hw.weight_kg}Kg x${hw.reps} 熱身`;
+          if (hwNote && cleanRaw.endsWith(hwNote)) {
+            cleanRaw = cleanRaw.slice(0, cleanRaw.length - hwNote.length).trim();
+          }
+          return makeWarmupItem(idx, hw.weight_kg, hw.reps, cleanRaw, undefined);
+        });
+      }
     }
   }
 

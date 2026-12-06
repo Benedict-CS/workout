@@ -43,6 +43,8 @@ import {
   countSessionsByMuscle,
   isWarmupOrActivationSet,
   normalizeSessionSets,
+  normalizeSetBodyText,
+  sanitizeSetNotes,
   getExerciseDisplayName,
   groupSetsIntoExerciseBlocks,
   getLocalDateString,
@@ -246,7 +248,7 @@ export default function HistoryPage() {
     setCalendarMonth(newMonth);
 
     // 智慧預選：若該月有訓練紀錄，自動選中該月份最新一天的訓練；否則選該月 1 號
-    const monthSessions = sessions.filter((s) => s.month_key === newMonth);
+    const monthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === newMonth);
     if (monthSessions.length > 0) {
       const sorted = [...monthSessions].sort((a, b) => b.date.localeCompare(a.date));
       setSelectedCalDate(sorted[0].date);
@@ -266,7 +268,7 @@ export default function HistoryPage() {
     const newMonth = `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
     setCalendarMonth(newMonth);
 
-    const monthSessions = sessions.filter((s) => s.month_key === newMonth);
+    const monthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === newMonth);
     if (monthSessions.length > 0) {
       const sorted = [...monthSessions].sort((a, b) => b.date.localeCompare(a.date));
       setSelectedCalDate(sorted[0].date);
@@ -368,13 +370,22 @@ export default function HistoryPage() {
     const mk = s.month_key || s.date.slice(0, 7);
     if (selectedMonth !== "all" && mk !== selectedMonth) return false;
     if (selectedLocation !== "all" && (!s.location || !s.location.includes(selectedLocation))) return false;
-    if (
-      searchQuery &&
-      !s.display_title.toLowerCase().includes(searchQuery.toLowerCase()) &&
-      !s.target_muscle.toLowerCase().includes(searchQuery.toLowerCase()) &&
-      !(s.location && s.location.toLowerCase().includes(searchQuery.toLowerCase()))
-    ) {
-      return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      const matchTitle = s.display_title.toLowerCase().includes(q);
+      const matchMuscle = s.target_muscle.toLowerCase().includes(q);
+      const matchLoc = Boolean(s.location && s.location.toLowerCase().includes(q));
+      const matchNotes = Boolean(s.notes && s.notes.toLowerCase().includes(q));
+      const sessSets = sets.filter((st) => st.session_id === s.id);
+      const matchExerciseOrSet = sessSets.some((st) => {
+        const exName = getExerciseDisplayName(st.exercise_id, exMap).toLowerCase();
+        const raw = (st.raw_text || "").toLowerCase();
+        const stNotes = (st.notes || "").toLowerCase();
+        return exName.includes(q) || raw.includes(q) || stNotes.includes(q);
+      });
+      if (!matchTitle && !matchMuscle && !matchLoc && !matchNotes && !matchExerciseOrSet) {
+        return false;
+      }
     }
     return true;
   });
@@ -548,7 +559,7 @@ export default function HistoryPage() {
                   <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 bg-[#181b26] border border-[#262b3d] rounded-2xl p-2 shadow-2xl min-w-[160px] max-h-56 overflow-y-auto space-y-1">
                     {monthKeys.map((mk) => {
                       const [y, m] = mk.split("-");
-                      const count = sessions.filter((s) => s.month_key === mk).length;
+                      const count = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk).length;
                       const isCur = mk === calendarMonth;
                       return (
                         <button
@@ -556,7 +567,7 @@ export default function HistoryPage() {
                           type="button"
                           onClick={() => {
                             setCalendarMonth(mk);
-                            const monthSessions = sessions.filter((s) => s.month_key === mk);
+                            const monthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk);
                             if (monthSessions.length > 0) {
                               const sorted = [...monthSessions].sort((a, b) => b.date.localeCompare(a.date));
                               setSelectedCalDate(sorted[0].date);
@@ -819,8 +830,27 @@ export default function HistoryPage() {
                         </div>
                       </div>
 
-                      {/* 動作精華列表 */}
-                      {blockSummaries.length > 0 && (
+                      {/* 動作精華列表 / 游泳與有氧明細 */}
+                      {(s.target_muscle === "游泳" || s.target_muscle === "有氧") ? (
+                        normalizedSessSets.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#262b3d]/60">
+                            {normalizedSessSets.map((st, idx) => {
+                              const detail =
+                                sanitizeSetNotes(st.notes) ||
+                                (st.raw_text ? normalizeSetBodyText(st.raw_text) : "") ||
+                                s.target_muscle;
+                              return (
+                                <span
+                                  key={st.id || idx}
+                                  className="text-[11px] bg-[#12141c] border border-[#262b3d] px-2 py-0.5 rounded-lg text-gray-200"
+                                >
+                                  {s.target_muscle === "游泳" ? "🏊" : "🏃"} {detail}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )
+                      ) : blockSummaries.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#262b3d]/60">
                           {blockSummaries.map((data) => (
                             <span
@@ -829,9 +859,7 @@ export default function HistoryPage() {
                             >
                               <strong className="text-white">{data.name}</strong>
                               {data.maxWeight > 0 ? ` ${data.maxWeight}Kg` : ""}
-                              {s.target_muscle !== "游泳" && s.target_muscle !== "有氧" && (
-                                <span className="text-gray-500 ml-1">({data.setCount > 0 ? `${data.setCount}組` : "熱身"})</span>
-                              )}
+                              <span className="text-gray-500 ml-1">({data.setCount > 0 ? `${data.setCount}組` : "熱身"})</span>
                             </span>
                           ))}
                         </div>
@@ -886,7 +914,7 @@ export default function HistoryPage() {
             >
               <option value="all">全部月份 ({sessions.length})</option>
               {monthKeys.map((mk) => {
-                const count = sessions.filter((s) => s.month_key === mk).length;
+                const count = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk).length;
                 return (
                   <option key={mk} value={mk}>
                     {mk} ({count}次)

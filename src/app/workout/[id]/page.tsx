@@ -68,6 +68,7 @@ import {
   isAssistedExercise,
   isWarmupOrActivationSet,
   makeBlockCompareKey,
+  normalizeSessionSets,
   normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
   sanitizeSetNotes,
@@ -149,6 +150,8 @@ export default function WorkoutDetailPage({
   const [showLocationQuickPicker, setShowLocationQuickPicker] = useState(false);
   const [quickCustomLocation, setQuickCustomLocation] = useState("");
   const [cardioNoteInput, setCardioNoteInput] = useState("");
+  const [showCustomCardioInput, setShowCustomCardioInput] = useState(false);
+  const [customCardioLabel, setCustomCardioLabel] = useState("");
 
   // Markdown Modal
   const [showMarkdownModal, setShowMarkdownModal] = useState(false);
@@ -383,9 +386,10 @@ export default function WorkoutDetailPage({
         );
         setExercises(allEx);
 
-        const currentSets = snap.sets
+        const rawCurrentSets = snap.sets
           .filter((s) => s.session_id === id && !s.deleted_at)
           .sort((a, b) => a.set_order - b.set_order);
+        const currentSets = normalizeSessionSets(rawCurrentSets, sess.target_muscle, sess.display_title);
         setSets(currentSets);
 
         // 讀取上次同順位對照 ghost 與同順位歷史 PR (排除本次 session，優先匹配同場地且必須「同動作順位」才比較)
@@ -532,11 +536,11 @@ export default function WorkoutDetailPage({
       const parts = finalDate.split("-");
       const m = parseInt(parts[1], 10);
       const d = parseInt(parts[2], 10);
-      if (finalMuscle === "游泳") {
-        return `${m}/${d} (游泳) - ${finalLoc}`;
-      }
-      if (finalMuscle === "有氧") {
-        return `${m}/${d} (有氧) - ${finalLoc}`;
+      if (finalMuscle === "游泳" || finalMuscle === "有氧") {
+        const oldRest = session.display_title.replace(/^\d{1,2}\/\d{1,2}\s*\([^)]+\)\s*(?:-\s*)?/, "");
+        const suffixMatch = oldRest.match(/(\s*\((?:早上|下午|晚上|全天)\))?(\s*\[[^\]]*\])?$/);
+        const suffix = suffixMatch ? `${suffixMatch[1] || ""}${suffixMatch[2] || ""}` : "";
+        return `${m}/${d} (${finalMuscle}) - ${finalLoc}${suffix}`;
       }
       return `${m}/${d} (${finalMuscle}) - ${finalLoc} - 第 ${idx} 次`;
     };
@@ -837,12 +841,34 @@ export default function WorkoutDetailPage({
       }
     } catch {}
 
-    const updatedSets: SetItem[] = targetSets.map((s, idx) => {
-      // 若新動作有做組歷史，帶入新動作的對應組數重量；若無歷史，重量歸零防誤測 PR！
-      const ghostForThis = newExGhostSets[idx] || newExGhostSets[newExGhostSets.length - 1];
-      const newWeight = ghostForThis ? ghostForThis.weight_kg : 0;
+    const orderedTargetSets = [...targetSets].sort((a, b) => {
+      const aW = isWarmupOrActivation(a);
+      const bW = isWarmupOrActivation(b);
+      if (aW && !bW) return -1;
+      if (!aW && bW) return 1;
+      return a.set_order - b.set_order;
+    });
+    const ghostWarmups = newExGhostSets.filter((g) => isWarmupOrActivation(g));
+    const ghostFormals = newExGhostSets.filter((g) => !isWarmupOrActivation(g));
+    let warmupIdx = 0;
+    let formalIdx = 0;
+
+    const updatedSets: SetItem[] = orderedTargetSets.map((s) => {
+      const isWarmup = isWarmupOrActivation(s);
+      let ghostForThis: SetItem | undefined;
+      let nextFormalIndex = 0;
+      if (isWarmup) {
+        ghostForThis = ghostWarmups[warmupIdx] || ghostWarmups[ghostWarmups.length - 1];
+        warmupIdx += 1;
+      } else {
+        ghostForThis = ghostFormals[formalIdx] || ghostFormals[ghostFormals.length - 1];
+        formalIdx += 1;
+        nextFormalIndex = formalIdx;
+      }
+
+      const newWeight = newEx.weight_type === "bodyweight" ? 0 : ghostForThis ? ghostForThis.weight_kg : 0;
       const newReps = ghostForThis ? ghostForThis.reps : s.reps;
-      const raw = formatSetRawText(idx + 1, s.set_type, newWeight, newReps, [], sanitizeSetNotes(s.notes) || "");
+      const raw = formatSetRawText(nextFormalIndex, s.set_type, newWeight, newReps, [], "");
 
       return {
         ...s,
@@ -850,6 +876,7 @@ export default function WorkoutDetailPage({
         weight_kg: newWeight,
         reps: newReps,
         raw_text: raw,
+        notes: undefined,
         sub_fields: undefined, // 清除上一動作的特殊加減組欄位
         rest_pause_detail: undefined,
         is_completed: false, // 換動作後組數重設為未打勾，等待現場重新輸入打勾
@@ -897,9 +924,10 @@ export default function WorkoutDetailPage({
     // 若底欄正選中該動作，同步更新預設重量
     if (selectedExId === oldExId) {
       setSelectedExId(newEx.id);
-      if (updatedSets.length > 0) {
-        setInputWeight(updatedSets[0].weight_kg > 0 ? updatedSets[0].weight_kg.toString() : "");
-        setInputReps(updatedSets[0].reps > 0 ? updatedSets[0].reps.toString() : "");
+      const firstFormal = updatedSets.find((s) => !isWarmupOrActivation(s)) || updatedSets[0];
+      if (firstFormal) {
+        setInputWeight(firstFormal.weight_kg > 0 ? firstFormal.weight_kg.toString() : "");
+        setInputReps(firstFormal.reps > 0 ? firstFormal.reps.toString() : "");
       }
     }
 
@@ -973,6 +1001,36 @@ export default function WorkoutDetailPage({
       return { isPR: false, type: null, diffText: "", prevText: "" };
     }
 
+    const beatsTarget = (w: number, r: number, targetW: number, targetR: number) =>
+      isAssisted
+        ? w < targetW || (w === targetW && r > targetR)
+        : w > targetW || (w === targetW && r > targetR);
+
+    if (!beatsTarget(s.weight_kg, s.reps, historyPR.bestWeight, historyPR.bestReps)) {
+      return { isPR: false, type: null, diffText: "", prevText: "" };
+    }
+
+    // 同段落內若前面已有更佳或同等級的已完成組，不得重複觸發 PR 慶祝/徽章
+    const currentBlocks = groupSetsIntoExerciseBlocks(sets);
+    const currentBlock = currentBlocks[resolvedIdx];
+    const earlierSetsInBlock = currentBlock
+      ? currentBlock.sets
+      : findContiguousBlockSets(sets, s.id);
+    for (const st of earlierSetsInBlock) {
+      if (
+        st.id !== s.id &&
+        st.set_order < s.set_order &&
+        !isWarmupOrActivation(st) &&
+        isSetCompleted(st, session?.date) &&
+        st.reps > 0 &&
+        (isAssisted ? st.weight_kg >= 0 : st.weight_kg > 0)
+      ) {
+        if (!beatsTarget(s.weight_kg, s.reps, st.weight_kg, st.reps)) {
+          return { isPR: false, type: null, diffText: "", prevText: "" };
+        }
+      }
+    }
+
     if (isAssisted) {
       if (s.weight_kg < historyPR.bestWeight) {
         const diff = Math.round((historyPR.bestWeight - s.weight_kg) * 10) / 10;
@@ -983,16 +1041,13 @@ export default function WorkoutDetailPage({
           prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
         };
       }
-      if (s.weight_kg === historyPR.bestWeight && s.reps > historyPR.bestReps) {
-        const diff = s.reps - historyPR.bestReps;
-        return {
-          isPR: true,
-          type: "reps",
-          diffText: `+${diff}下`,
-          prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
-        };
-      }
-      return { isPR: false, type: null, diffText: "", prevText: "" };
+      const diff = s.reps - historyPR.bestReps;
+      return {
+        isPR: true,
+        type: "reps",
+        diffText: `+${diff}下`,
+        prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
+      };
     }
 
     // 1. 重量直接突破歷史最高
@@ -1007,17 +1062,13 @@ export default function WorkoutDetailPage({
     }
 
     // 2. 重量同歷史最高，但次數超越歷史最高次數
-    if (s.weight_kg === historyPR.bestWeight && s.reps > historyPR.bestReps) {
-      const diff = s.reps - historyPR.bestReps;
-      return {
-        isPR: true,
-        type: "reps",
-        diffText: `+${diff}下`,
-        prevText: `${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
-      };
-    }
-
-    return { isPR: false, type: null, diffText: "", prevText: "" };
+    const diff = s.reps - historyPR.bestReps;
+    return {
+      isPR: true,
+      type: "reps",
+      diffText: `+${diff}下`,
+      prevText: `${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
+    };
   }
 
   // 判斷某組是否突破同順位個人歷史紀錄 (新 PR)
@@ -1241,7 +1292,7 @@ export default function WorkoutDetailPage({
         last.weight_kg,
         last.reps,
         last.sub_fields,
-        last.notes || ""
+        ""
       );
 
       const newSet: SetItem = {
@@ -1254,7 +1305,7 @@ export default function WorkoutDetailPage({
         reps: last.reps,
         raw_text: raw,
         sub_fields: last.sub_fields,
-        notes: last.notes,
+        notes: undefined,
         is_completed: true,
         feedback: "completed",
         created_at: new Date().toISOString(),
@@ -1272,7 +1323,8 @@ export default function WorkoutDetailPage({
         didSetRestPrompt = true;
       }
 
-      const prDetails = getSetPRDetails(newSet, isContinuingLast ? blocks.length - 1 : blocks.length);
+      const targetBlockIdx = isContinuingLast ? blocks.length - 1 : blocks.length;
+      const prDetails = getSetPRDetails(newSet, targetBlockIdx);
       if (prDetails.isPR) {
         const exObj = exercises.find((e) => e.id === newSet.exercise_id);
         triggerPRCelebration(
@@ -1286,6 +1338,7 @@ export default function WorkoutDetailPage({
       }
 
       await upsertCloudSets([newSet]);
+      void ensureExercisePRLoaded(newSet.exercise_id, targetBlockIdx);
     } catch (err: any) {
       setSets(prevSets);
       if (didSetRestPrompt) {
@@ -1304,6 +1357,15 @@ export default function WorkoutDetailPage({
     if (s.is_completed === true) return true;
     if (s.is_completed === false) return false;
     if (s.feedback && s.feedback.includes("completed")) return true;
+    if (
+      s.exercise_id === "ex-swim" ||
+      s.exercise_id === "ex-cardio" ||
+      session?.target_muscle === "游泳" ||
+      session?.target_muscle === "有氧"
+    ) {
+      return true;
+    }
+    if (session?.status === "completed") return true;
     const today = getLocalDateString();
     if (sessionDate && sessionDate < today) return true;
     return false;
@@ -1664,6 +1726,11 @@ export default function WorkoutDetailPage({
       return;
     }
 
+    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") {
+      router.push("/");
+      return;
+    }
+
     const uncompleted = sets.filter((s) => !isSetCompleted(s, session.date));
 
     // 若歷史紀錄本身已完成，且現場沒有遺留未做的草稿組數，直接返回首頁
@@ -1672,13 +1739,7 @@ export default function WorkoutDetailPage({
       return;
     }
 
-    // 若全部組數皆已完成打勾
-    if (sets.length > 0 && uncompleted.length === 0) {
-      handleCompleteSessionQuick();
-      return;
-    }
-
-    // 0 組完成，或有未做完組數 -> 開啟離開確認對話框
+    // 進行中場次（包含全勾完或未做完）一律開啟離開確認對話框，讓使用者選擇「完成訓練」或「先離開（保留進行中）」
     setShowExitModal(true);
   }
 
@@ -1686,6 +1747,11 @@ export default function WorkoutDetailPage({
   async function handlePruneAndFinish() {
     if (!session) {
       router.push("/");
+      return;
+    }
+
+    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") {
+      await handleCompleteSessionQuick();
       return;
     }
 
@@ -1884,6 +1950,11 @@ export default function WorkoutDetailPage({
       return;
     }
 
+    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") {
+      await handleCompleteSessionQuick();
+      return;
+    }
+
     const uncompleted = sets.filter((s) => !isSetCompleted(s, session.date));
 
     // 若還有未完成組數，詢問使用者如何處理
@@ -1893,7 +1964,7 @@ export default function WorkoutDetailPage({
     }
 
     // 全部皆已完成，直接完成並結算
-    await handlePruneAndFinish();
+    await handleCompleteSessionQuick();
   }
 
   // 記錄游泳 (3 個快選：早上游、下午游、晚上游)
@@ -1924,6 +1995,8 @@ export default function WorkoutDetailPage({
         set_type: "normal",
         weight_kg: 0,
         reps: 1,
+        is_completed: true,
+        feedback: "completed",
         raw_text: `${swimTimeLabel} (${session?.location || "交大游泳池"})`,
         notes: swimTimeLabel,
         created_at: new Date().toISOString(),
@@ -1969,6 +2042,8 @@ export default function WorkoutDetailPage({
         set_type: "normal",
         weight_kg: 0,
         reps: 1,
+        is_completed: true,
+        feedback: "completed",
         raw_text: rawText,
         notes: noteDetail ? `${cardioLabel} · ${noteDetail}` : cardioLabel,
         created_at: new Date().toISOString(),
@@ -2008,6 +2083,7 @@ export default function WorkoutDetailPage({
       if (changedSets.length > 0) {
         await upsertCloudSets(changedSets);
       }
+      void refreshComparisonForCurrentBlocks(reordered, session?.location, exercises);
     } catch (err: any) {
       setSets(prevSets);
       alert(`雲端刪除組數失敗：${err?.message || err}`);
@@ -2041,6 +2117,7 @@ export default function WorkoutDetailPage({
         await upsertCloudSets(reordered);
       }
       setSets(reordered);
+      void refreshComparisonForCurrentBlocks(reordered, session?.location, exercises);
     } catch (err: any) {
       alert(`雲端刪除動作組失敗：${err?.message || err}`);
     }
@@ -2061,6 +2138,11 @@ export default function WorkoutDetailPage({
     if (!editingSet) return;
     const w = parseFloat(editSetWeight) || 0;
     const r = parseInt(editSetReps, 10) || 0;
+    const isNonWeight = session?.target_muscle === "游泳" || session?.target_muscle === "有氧";
+    if (!isNonWeight && r < 1) {
+      alert("次數至少需為 1 下");
+      return;
+    }
 
     const blockSets = findContiguousBlockSets(sets, editingSet.id);
     const exSets =
@@ -2073,6 +2155,7 @@ export default function WorkoutDetailPage({
     const previewUpdated: SetItem = {
       ...editingSet,
       set_type: editSetType,
+      raw_text: undefined,
       notes: editSetNotes || undefined,
     };
     const formalIndex =
@@ -2247,6 +2330,7 @@ export default function WorkoutDetailPage({
       await upsertCloudSets(changedSets);
       setSets(finalOrdered);
       setEditingSet(null);
+      void refreshComparisonForCurrentBlocks(finalOrdered, session?.location, exercises);
     } catch (err: any) {
       alert(`移動組數至最後失敗：${err?.message || err}`);
     }
@@ -2833,11 +2917,14 @@ export default function WorkoutDetailPage({
                             <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
                               {displayStr}
                             </span>
-                            {cleanNotesText && !displayStr.includes(cleanNotesText) && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
-                                💬 {cleanNotesText}
-                              </span>
-                            )}
+                            {session.target_muscle !== "游泳" &&
+                              session.target_muscle !== "有氧" &&
+                              cleanNotesText &&
+                              !displayStr.includes(cleanNotesText) && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
+                                  💬 {cleanNotesText}
+                                </span>
+                              )}
                           </div>
 
                           {/* 右側：完成標記（桌機） + 上下微調 + 編輯 + 刪除 */}
@@ -3007,7 +3094,7 @@ export default function WorkoutDetailPage({
             className="w-full bg-[#181b26] border border-[#262b3d] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime-400 placeholder-gray-600"
           />
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
             {["操場跑步", "路跑", "馬拉松", "慢跑", "單車/飛輪", "跳繩"].map((cardioLabel) => (
               <button
                 key={cardioLabel}
@@ -3018,7 +3105,52 @@ export default function WorkoutDetailPage({
                 {cardioLabel}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setShowCustomCardioInput((v) => !v)}
+              className={`py-2.5 px-2 rounded-xl border font-black text-xs transition-all active:scale-95 cursor-pointer ${
+                showCustomCardioInput
+                  ? "bg-lime-500 text-black border-lime-400"
+                  : "bg-[#181b26] hover:bg-lime-500/20 border-dashed border-lime-500/50 text-lime-300"
+              }`}
+            >
+              自訂
+            </button>
           </div>
+
+          {showCustomCardioInput && (
+            <div className="flex items-center gap-2 pt-0.5 animate-in fade-in duration-150">
+              <input
+                type="text"
+                value={customCardioLabel}
+                onChange={(e) => setCustomCardioLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && customCardioLabel.trim()) {
+                    e.preventDefault();
+                    void handleLogCardio(customCardioLabel.trim());
+                    setCustomCardioLabel("");
+                    setShowCustomCardioInput(false);
+                  }
+                }}
+                placeholder="輸入自訂有氧項目（如：登山、划船機、間歇跑...）"
+                className="flex-1 min-w-0 bg-[#181b26] border border-lime-500/40 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime-400 placeholder-gray-500"
+                autoFocus
+              />
+              <button
+                type="button"
+                disabled={!customCardioLabel.trim()}
+                onClick={() => {
+                  if (!customCardioLabel.trim()) return;
+                  void handleLogCardio(customCardioLabel.trim());
+                  setCustomCardioLabel("");
+                  setShowCustomCardioInput(false);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-lime-500 hover:bg-lime-400 disabled:opacity-40 text-black font-black text-xs shrink-0 cursor-pointer disabled:cursor-not-allowed"
+              >
+                新增
+              </button>
+            </div>
+          )}
 
           <div className="pt-2">
             <button
@@ -3043,7 +3175,8 @@ export default function WorkoutDetailPage({
             <button
               type="button"
               onClick={handleRepeatLastSet}
-              className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-emerald-400 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95 shrink-0 whitespace-nowrap"
+              disabled={!selectedExId || sets.filter((s) => s.exercise_id === selectedExId).length === 0}
+              className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-emerald-400 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95 shrink-0 whitespace-nowrap disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
               title="重複上一組"
             >
               <Repeat className="w-3 h-3 shrink-0" />
@@ -3139,7 +3272,7 @@ export default function WorkoutDetailPage({
                     dockMuscleFilter !== "default" && dockMuscleFilter !== "all"
                       ? dockMuscleFilter
                       : primary;
-                  const validM: MuscleGroup = (["胸", "背", "腿", "肩", "手臂", "核心"].includes(m as any) ? m : "胸") as MuscleGroup;
+                  const validM: MuscleGroup = (["胸", "背", "腿", "肩", "手臂", "核心", "有氧"].includes(m as any) ? m : "胸") as MuscleGroup;
                   setNewExMuscle(validM);
                   setShowNewExerciseModal(true);
                 }}
@@ -4081,14 +4214,20 @@ export default function WorkoutDetailPage({
         </div>
       )}
       {/* 退出確認 Modal */}
-      {showExitModal && (
+      {showExitModal && (() => {
+        const allSetsChecked = sets.length > 0 && sets.every((s) => isSetCompleted(s, session.date));
+        return (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
           <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between border-b border-[#262b3d] pb-3">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
                 <h3 className="font-bold text-white text-base">
-                  {completedSetsCount === 0 ? "尚未開始訓練" : "訓練尚未全部完成"}
+                  {allSetsChecked
+                    ? "是否完成並結束訓練？"
+                    : completedSetsCount === 0
+                    ? "尚未開始訓練"
+                    : "訓練尚未全部完成"}
                 </h3>
               </div>
               <button
@@ -4101,7 +4240,11 @@ export default function WorkoutDetailPage({
             </div>
 
             <div className="text-xs text-gray-300 space-y-2">
-              {completedSetsCount === 0 ? (
+              {allSetsChecked ? (
+                <p>
+                  本次訓練所有組數皆已打勾完成！您可以直接「完成訓練」結算戰報，或「先離開（保留進行中）」稍後繼續加練。
+                </p>
+              ) : completedSetsCount === 0 ? (
                 <p>
                   本次訓練尚未完成任何組數。若現在退出，您可以選擇直接放棄刪除，或保留為待辦草稿。
                 </p>
@@ -4115,7 +4258,41 @@ export default function WorkoutDetailPage({
             </div>
 
             <div className="space-y-2 pt-1">
-              {completedSetsCount === 0 ? (
+              {allSetsChecked ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleCompleteSessionQuick}
+                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
+                  >
+                    <div>
+                      <span className="text-xs font-black text-emerald-300 block">
+                        完成訓練
+                      </span>
+                      <span className="text-[11px] text-gray-300">
+                        正式結算本次訓練並產生戰報，標記為已完成
+                      </span>
+                    </div>
+                    <span className="text-xs text-emerald-400 font-bold shrink-0 ml-2">完成結算 ➔</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveAsDraftAndExit}
+                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
+                  >
+                    <div>
+                      <span className="text-xs font-bold text-amber-300 block">
+                        先離開（保留進行中）
+                      </span>
+                      <span className="text-[11px] text-gray-400">
+                        維持「進行中」狀態返回首頁，方便稍後回來繼續加組
+                      </span>
+                    </div>
+                    <span className="text-xs text-amber-400 font-bold shrink-0 ml-2">保留進行中 ➔</span>
+                  </button>
+                </>
+              ) : completedSetsCount === 0 ? (
                 <>
                   <button
                     type="button"
@@ -4191,7 +4368,8 @@ export default function WorkoutDetailPage({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 完成訓練確認 Modal (有未完成組數時) */}
       {showFinishModal && (
@@ -4620,6 +4798,7 @@ export default function WorkoutDetailPage({
                   <option value="肩">肩部</option>
                   <option value="手臂">手臂 (二頭 / 三頭)</option>
                   <option value="核心">核心 (腹肌 / 下背)</option>
+                  <option value="有氧">有氧 (跑步 / 心肺)</option>
                   <option value="其他">其他 / 全身綜合</option>
                 </select>
               </div>
