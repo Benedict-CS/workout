@@ -51,6 +51,7 @@ interface ExerciseStat {
   bestSetDetail?: string;
   isAssisted: boolean;
   isSwimming: boolean;
+  isCardio: boolean;
 }
 
 type SortMode = "sets" | "pr" | "name";
@@ -100,6 +101,7 @@ const CANONICAL_IDS = new Set([
   "ex-cable-face-pull",
   "ex-reverse-pec-fly",
   "ex-swim",
+  "ex-cardio",
 ]);
 
 function isCustomExercise(ex: Exercise): boolean {
@@ -263,6 +265,7 @@ export default function ExercisesPage() {
     sessionId: string;
     date: string;
     title: string;
+    location?: string;
     sets: SetItem[];
     rank?: number;
   }[]>([]);
@@ -301,6 +304,7 @@ export default function ExercisesPage() {
             sessionId: sess.id,
             date: sess.date,
             title: sess.display_title,
+            location: sess.location,
             sets: sSets,
             rank: rankIdx >= 0 ? rankIdx + 1 : undefined,
           };
@@ -380,7 +384,12 @@ export default function ExercisesPage() {
         combinedMap.set(s.id, s);
       }
       const exSets = Array.from(combinedMap.values());
-      const isSwimming = ex.id === "ex-swim" || ex.name.includes("游泳") || ex.id === "ex-cardio" || ex.muscle_group === "有氧";
+      const completedExSets = exSets.filter((s) => {
+        const parentSess = sessionMap.get(s.session_id);
+        return parentSess && !parentSess.deleted_at && s.is_completed !== false;
+      });
+      const isSwimming = ex.id === "ex-swim" || ex.name.includes("游泳") || ex.muscle_group === "游泳";
+      const isCardio = !isSwimming && (ex.id === "ex-cardio" || ex.muscle_group === "有氧");
       const isAssisted = isAssistedExercise(ex);
 
       let hasBest = false;
@@ -389,10 +398,10 @@ export default function ExercisesPage() {
       let bestSet = "";
       let bestSetDetail = "";
 
-      for (const s of exSets) {
+      for (const s of completedExSets) {
         const parentSess = sessionMap.get(s.session_id);
-        if (parentSess?.deleted_at) continue;
-        if (s.is_completed === false || isWarmupOrActivationSet(s)) continue;
+        if (!parentSess || parentSess.deleted_at) continue;
+        if (isWarmupOrActivationSet(s)) continue;
         if (s.weight_kg < 0 || !s.reps || s.reps <= 0) continue;
 
         let isBetter = false;
@@ -426,13 +435,14 @@ export default function ExercisesPage() {
 
       return {
         exercise: ex,
-        totalSets: exSets.length,
+        totalSets: completedExSets.length,
         maxWeight,
         maxWeightReps,
         bestSet: bestSet || "尚未開始記錄",
         bestSetDetail,
         isAssisted,
         isSwimming,
+        isCardio,
       };
     });
 
@@ -466,11 +476,12 @@ export default function ExercisesPage() {
       肩: 0,
       手臂: 0,
       核心: 0,
+      有氧: 0,
       其他: 0,
     };
     for (const item of stats) {
       const m = item.exercise.muscle_group;
-      if (m === "胸" || m === "背" || m === "腿" || m === "肩" || m === "手臂" || m === "核心") {
+      if (m === "胸" || m === "背" || m === "腿" || m === "肩" || m === "手臂" || m === "核心" || m === "有氧") {
         counts[m]++;
       } else {
         counts["其他"]++;
@@ -584,7 +595,7 @@ export default function ExercisesPage() {
 
       if (selectedMuscle !== "全部") {
         if (selectedMuscle === "其他") {
-          const standardGroups = ["胸", "背", "腿", "肩", "手臂", "核心"];
+          const standardGroups = ["胸", "背", "腿", "肩", "手臂", "核心", "有氧"];
           if (standardGroups.includes(st.exercise.muscle_group)) return false;
         } else {
           if (st.exercise.muscle_group !== selectedMuscle) return false;
@@ -941,6 +952,10 @@ export default function ExercisesPage() {
                         <>
                           完成 <strong className="text-white font-bold">{item.totalSets}</strong> 場泳訓
                         </>
+                      ) : item.isCardio ? (
+                        <>
+                          完成 <strong className="text-white font-bold">{item.totalSets}</strong> 次有氧
+                        </>
                       ) : (
                         <>
                           累積訓練 <strong className="text-white font-bold">{item.totalSets}</strong> 組
@@ -954,6 +969,11 @@ export default function ExercisesPage() {
                     <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300">
                       <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                       <span>專項有氧心肺訓練</span>
+                    </div>
+                  ) : item.isCardio ? (
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-lime-500/10 border border-lime-500/30 text-xs text-lime-300">
+                      <Sparkles className="w-3.5 h-3.5 text-lime-400 shrink-0" />
+                      <span>專項有氧耐力訓練</span>
                     </div>
                   ) : item.isAssisted && item.maxWeightReps > 0 ? (
                     <div
@@ -1042,7 +1062,11 @@ export default function ExercisesPage() {
                       className="text-[11px] font-bold text-gray-400 hover:text-emerald-400 flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
                     >
                       <History className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>查看歷史做組軌跡 ({item.totalSets} 組) ➔</span>
+                      <span>
+                        {item.isCardio
+                          ? `查看歷史有氧紀錄 (${item.totalSets} 次) ➔`
+                          : `查看歷史做組軌跡 (${item.totalSets} 組) ➔`}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -1706,7 +1730,7 @@ export default function ExercisesPage() {
                       <div className="flex items-center gap-1.5 font-bold text-gray-200 flex-wrap">
                         <Calendar className="w-3.5 h-3.5 text-emerald-400" />
                         <span>{item.date}</span>
-                        <span className="text-gray-400 font-normal">({item.title.split(" - ")[1] || "訓練"})</span>
+                        <span className="text-gray-400 font-normal">({item.location || item.title.split(" - ")[1] || "訓練"})</span>
                         {item.rank && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-black">
                             第{item.rank}順位
@@ -1725,8 +1749,27 @@ export default function ExercisesPage() {
                     {/* 當日做組一覽 */}
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {item.sets.map((s, idx) => {
-                        const isWarmup = isWarmupOrActivationSet(s);
+                        const isCardioOrSwimEx =
+                          viewingHistoryEx.id === "ex-cardio" ||
+                          viewingHistoryEx.muscle_group === "有氧" ||
+                          viewingHistoryEx.id === "ex-swim" ||
+                          viewingHistoryEx.muscle_group === "游泳";
                         const cleanNotes = sanitizeSetNotes(s.notes);
+                        if (isCardioOrSwimEx && s.weight_kg === 0) {
+                          const label =
+                            cleanNotes ||
+                            (s.raw_text ? normalizeSetBodyText(s.raw_text) : "") ||
+                            "完成";
+                          return (
+                            <div
+                              key={s.id || idx}
+                              className="text-xs px-2.5 py-1 rounded-lg border bg-lime-500/10 border-lime-500/30 text-lime-200 font-bold"
+                            >
+                              🏃 {label}
+                            </div>
+                          );
+                        }
+                        const isWarmup = isWarmupOrActivationSet(s);
                         const subText = s.sub_fields?.length
                           ? " " +
                             s.sub_fields

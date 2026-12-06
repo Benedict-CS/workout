@@ -1,21 +1,25 @@
 import assert from "node:assert/strict";
 import type { Exercise, SetItem, WorkoutSession } from "./types";
 import {
+  buildWarmupSetsForFirstBlock,
   cleanSessionTitle,
+  compareInBodyChronological,
   computeBigThreeMaxFromSets,
   computeMonthlyIndices,
   computeOrderMatchedExercisePR,
   countSessionsByMuscle,
   findContiguousBlockSets,
   findLastRankMatchedBlock,
+  getMuscleBadgeColor,
   getPrimaryMuscle,
   groupSetsIntoExerciseBlocks,
   isNonWeightSession,
+  isWarmupOrActivationSet,
   normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
   sanitizeSetNotes,
 } from "./workout-utils";
-import { formatSessionToMarkdown, formatSessionToPlainText } from "./markdown-generator";
+import { exportAllSessionsToMarkdown, formatSessionToMarkdown, formatSessionToPlainText } from "./markdown-generator";
 import { parseWorkoutMarkdown } from "./parser/markdown-parser";
 
 const exercises: Exercise[] = [
@@ -415,5 +419,90 @@ const cardioMd = formatSessionToMarkdown(
 assert.ok(cardioMd.includes("12/6 (有氧) - 交大操場"));
 assert.ok(cardioMd.includes("操場跑步 · 5km"));
 assert.ok(!cardioMd.includes("0Kg"));
+
+// 11. Full Markdown export + round-trip parse for 有氧 + custom location
+const allExportedMd = exportAllSessionsToMarkdown(
+  [cardioSess, gymSessDec],
+  [
+    {
+      ...mkSet("c1", "ex-cardio", 1, 0, 1),
+      session_id: cardioSess.id,
+      raw_text: "下午操場跑步 (交大操場) - 5km",
+      notes: "操場跑步 · 5km",
+    },
+    { ...mkSet("g1", "ex-bench", 1, 60, 8), session_id: gymSessDec.id },
+  ],
+  exercises,
+  null
+);
+assert.ok(allExportedMd.includes("# 12 月份 (胸: 1, 有氧: 1)"));
+const roundTripCardio = parseWorkoutMarkdown(allExportedMd, 2026);
+const parsedCardioSess = roundTripCardio.sessions.find((s) => s.target_muscle === "有氧");
+const parsedGymSess = roundTripCardio.sessions.find((s) => s.target_muscle === "胸");
+assert.ok(parsedCardioSess);
+assert.equal(parsedCardioSess.location, "交大操場");
+assert.ok(parsedCardioSess.display_title.includes("(下午) [操場跑步 · 5km]"));
+assert.ok(parsedGymSess);
+assert.equal(parsedGymSess.location, "World Gym");
+const parsedCardioSets = roundTripCardio.sets.filter((st) => st.session_id === parsedCardioSess.id);
+assert.equal(parsedCardioSets.length, 1);
+assert.equal(parsedCardioSets[0].exercise_id, "ex-cardio");
+assert.equal(parsedCardioSets[0].is_completed, true);
+assert.ok(parsedCardioSets[0].notes?.includes("操場跑步 · 5km"));
+
+// 12. 手臂 / 核心 primary muscle & badge color distinct from 胸
+assert.equal(getPrimaryMuscle("手臂"), "手臂");
+assert.equal(getPrimaryMuscle("二頭肌"), "手臂");
+assert.equal(getPrimaryMuscle("核心"), "核心");
+assert.equal(getPrimaryMuscle("腹肌"), "核心");
+assert.notEqual(getMuscleBadgeColor("手臂"), getMuscleBadgeColor("胸"));
+assert.notEqual(getMuscleBadgeColor("核心"), getMuscleBadgeColor("胸"));
+
+// 13. Chronological InBody sort (same-day morning vs afternoon)
+const ibSorted = [
+  { date: "2026-12-01", time: "14:30" },
+  { date: "2026-12-01", time: "9:00" },
+  { date: "2026-11-30", time: "18:00" },
+].sort(compareInBodyChronological);
+assert.deepEqual(
+  ibSorted.map((x) => `${x.date} ${x.time}`),
+  ["2026-11-30 18:00", "2026-12-01 9:00", "2026-12-01 14:30"]
+);
+
+// 14. Warmup transfer cap & no transient injury note copying
+const heavyHistWarmups: SetItem[] = [
+  mkSet("hw1", "ex-bench", 1, 20, 10, { set_type: "warmup", raw_text: "20Kg x10 熱身", notes: "左肩微痠" }),
+  mkSet("hw2", "ex-bench", 2, 50, 5, { set_type: "warmup", raw_text: "50Kg x5 熱身", notes: "手腕不適" }),
+];
+const cappedWarmups = buildWarmupSetsForFirstBlock(
+  exercises[0],
+  [mkSet("tf1", "ex-bench", 1, 45, 8, { is_completed: false })],
+  "sess-cap",
+  heavyHistWarmups
+);
+assert.equal(cappedWarmups.length, 1);
+assert.equal(cappedWarmups[0].weight_kg, 20);
+assert.equal(cappedWarmups[0].notes, undefined);
+
+// 15. Normal set with user note mentioning 熱身 stays formal, while legacy raw_text activation stays warmup
+assert.equal(
+  isWarmupOrActivationSet(
+    mkSet("n-note", "ex-bench", 1, 60, 8, {
+      set_type: "normal",
+      raw_text: "set 1: 60Kg x8 熱身充足很順",
+      notes: "熱身充足很順",
+    })
+  ),
+  false
+);
+assert.equal(
+  isWarmupOrActivationSet(
+    mkSet("legacy-act", "ex-bench", 1, 50, 1, {
+      set_type: "normal",
+      raw_text: "50Kg x1 神經激發",
+    })
+  ),
+  true
+);
 
 console.log("workout-blocks tests passed");

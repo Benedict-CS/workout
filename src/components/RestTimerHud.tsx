@@ -170,9 +170,6 @@ export function RestTimerHud({
 
   function playRestTimerBeep() {
     try {
-      if (typeof window !== "undefined" && localStorage.getItem("workout_timer_sound") !== "true") {
-        return;
-      }
       const ctx = getAudioContext();
       if (!ctx) return;
       if (ctx.state === "suspended") {
@@ -253,25 +250,16 @@ export function RestTimerHud({
         localStorage.removeItem("workout_timer_end");
 
         if (now - endMs < 8000) {
-          const soundEnabled =
-            typeof window !== "undefined" && localStorage.getItem("workout_timer_sound") === "true";
-          if (soundEnabled) {
-            playRestTimerBeepRef.current();
-            if ("vibrate" in navigator) {
-              try {
-                navigator.vibrate([200, 100, 200]);
-              } catch {}
-            }
+          playRestTimerBeepRef.current();
+          if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+            try {
+              navigator.vibrate([200, 100, 200]);
+            } catch {}
           }
         }
 
-        setTimerFinished(true);
         clearFinishTimeout();
-        finishTimeoutRef.current = setTimeout(() => {
-          setTimerFinished(false);
-          setTimerSeconds(null);
-          finishTimeoutRef.current = null;
-        }, 3500);
+        setTimerFinished(true);
       } else {
         clearFinishTimeout();
         targetEndTimeRef.current = endMs;

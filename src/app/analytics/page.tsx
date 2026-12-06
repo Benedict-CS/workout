@@ -13,6 +13,7 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
+  Pencil,
 } from "lucide-react";
 import {
   MonthlyTrendSvgChart,
@@ -29,6 +30,7 @@ import {
 } from "@/lib/db/cloud";
 import { getStrengthStandard } from "@/lib/calc";
 import {
+  compareInBodyChronological,
   computeBigThreeMaxFromSets,
   countSessionsByMuscle,
   getBigThreeExerciseIdSets,
@@ -148,6 +150,7 @@ export default function AnalyticsPage() {
   const [newIbWater, setNewIbWater] = useState("");
   const [newIbScore, setNewIbScore] = useState("");
   const [newIbTiming, setNewIbTiming] = useState<"morning_fasting" | "before_lunch" | "after_lunch">("morning_fasting");
+  const [editingInbodyId, setEditingInbodyId] = useState<string | null>(null);
   const [prReps, setPrReps] = useState({ bench: 5, squat: 8, deadlift: 2 });
 
   useEffect(() => {
@@ -164,7 +167,7 @@ export default function AnalyticsPage() {
         setBodyWeights(bwList);
 
         // 讀取 InBody 里程碑檢測紀錄 (直接來自雲端)
-        const ibList = [...snap.inbodyRecords].sort((a, b) => a.date.localeCompare(b.date));
+        const ibList = [...snap.inbodyRecords].sort(compareInBodyChronological);
         setInbodyList(ibList);
 
         const sessions = [...snap.sessions]
@@ -337,14 +340,13 @@ export default function AnalyticsPage() {
 
       await upsertCloudBodyWeight(newRec);
 
-      const snap = await fetchCloudSnapshot(false);
-      if (snap.bigThree) {
-        const curB3 = snap.bigThree;
-        const b = curB3.bench_press_kg;
-        const s = curB3.squat_kg;
-        const d = curB3.deadlift_kg;
+      const baseB3 = bigThree || (await fetchCloudSnapshot(false)).bigThree;
+      if (baseB3) {
+        const b = baseB3.bench_press_kg;
+        const s = baseB3.squat_kg;
+        const d = baseB3.deadlift_kg;
         const updatedB3: BigThreeRecord = {
-          ...curB3,
+          ...baseB3,
           body_weight_kg: w,
           bench_ratio: b > 0 ? Math.round((b / w) * 100) / 100 : undefined,
           squat_ratio: s > 0 ? Math.round((s / w) * 100) / 100 : undefined,
@@ -356,7 +358,6 @@ export default function AnalyticsPage() {
         setBigThree(updatedB3);
       }
 
-      setBodyWeights([...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date)));
       setNewWeightValue("");
       setNewFatValue("");
       setNewMuscleValue("");
@@ -371,11 +372,32 @@ export default function AnalyticsPage() {
     if (!confirm("確定刪除此筆體重紀錄？")) return;
     try {
       await deleteCloudBodyWeight(id);
-      const snap = await fetchCloudSnapshot(false);
-      setBodyWeights([...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date)));
     } catch (err: any) {
       alert(`雲端刪除體重失敗：${err?.message || err}`);
     }
+  }
+
+  function normalizeTimeInput(raw: string): string | null {
+    const trimmed = raw.trim();
+    const match = /^(\d{1,2}):(\d{1,2})$/.exec(trimmed);
+    if (!match) return null;
+    const h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  }
+
+  function handleStartEditInbody(ib: InBodyRecord) {
+    setEditingInbodyId(ib.id);
+    setNewIbDate(ib.date);
+    setNewIbTime(normalizeTimeInput(ib.time || "09:00") || "09:00");
+    setNewIbWeight(String(ib.weight_kg));
+    setNewIbSmm(String(ib.skeletal_muscle_kg));
+    setNewIbFatPct(typeof ib.body_fat_pct === "number" ? String(ib.body_fat_pct) : "");
+    setNewIbWater(typeof ib.body_water_l === "number" ? String(ib.body_water_l) : "");
+    setNewIbScore(typeof ib.inbody_score === "number" ? String(ib.inbody_score) : "");
+    setNewIbTiming(getInBodyTimingInfo(ib.timing, ib.time).timing);
+    setShowInbodyForm(true);
   }
 
   async function handleAddInbody() {
@@ -383,34 +405,60 @@ export default function AnalyticsPage() {
     const smm = parseFloat(newIbSmm);
     if (!w || !smm || !newIbDate) return;
 
+    const normalizedTime = normalizeTimeInput(newIbTime || "09:00");
+    if (!normalizedTime) {
+      alert("請輸入正確的 24 小時制時間 (HH:MM)");
+      return;
+    }
+
+    const candidateId = editingInbodyId || `inbody-${newIbDate}-${normalizedTime.replace(":", "")}`;
+    if (!editingInbodyId && inbodyList.some((ib) => ib.id === candidateId)) {
+      if (!window.confirm(`${newIbDate} ${normalizedTime} 已有 InBody 紀錄，確定要覆蓋更新嗎？`)) {
+        return;
+      }
+    }
+
     setInbodySaving(true);
     try {
-      const fatPct = newIbFatPct ? parseFloat(newIbFatPct) : 17.0;
-      const score = newIbScore ? parseInt(newIbScore) : 78;
-      const fatMass = Math.round(((w * fatPct) / 100) * 10) / 10;
-      const timingInfo = getInBodyTimingInfo(newIbTiming, newIbTime);
+      const parsedFatPct = newIbFatPct.trim() ? parseFloat(newIbFatPct) : undefined;
+      const fatPct =
+        parsedFatPct !== undefined && isFinite(parsedFatPct) && parsedFatPct > 0
+          ? parsedFatPct
+          : undefined;
+      const parsedScore = newIbScore.trim() ? parseInt(newIbScore, 10) : undefined;
+      const score =
+        parsedScore !== undefined && isFinite(parsedScore) && parsedScore > 0
+          ? parsedScore
+          : undefined;
+      const parsedWater = newIbWater.trim() ? parseFloat(newIbWater) : undefined;
+      const water =
+        parsedWater !== undefined && isFinite(parsedWater) && parsedWater > 0
+          ? parsedWater
+          : undefined;
+      const fatMass = fatPct !== undefined ? Math.round(((w * fatPct) / 100) * 10) / 10 : undefined;
+      const timingInfo = getInBodyTimingInfo(newIbTiming, normalizedTime);
+      const existingRec = editingInbodyId ? inbodyList.find((ib) => ib.id === editingInbodyId) : undefined;
 
       const newRec: InBodyRecord = {
-        id: `inbody-${newIbDate}-${(newIbTime || "1200").replace(":", "")}`,
+        id: candidateId,
         date: newIbDate,
-        time: newIbTime || "12:00",
+        time: normalizedTime,
         weight_kg: w,
         skeletal_muscle_kg: smm,
         body_fat_mass_kg: fatMass,
         body_fat_pct: fatPct,
-        body_water_l: newIbWater ? parseFloat(newIbWater) : undefined,
+        body_water_l: water,
         inbody_score: score,
         timing: timingInfo.timing,
         condition_label: timingInfo.fullLabel,
         estimated_net_weight_kg: w,
-        created_at: new Date().toISOString(),
+        created_at: existingRec?.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString(),
         sync_status: "synced",
       };
 
       await upsertCloudInBody(newRec);
-      const snap = await fetchCloudSnapshot(false);
-      setInbodyList([...snap.inbodyRecords].sort((a, b) => a.date.localeCompare(b.date)));
+      setEditingInbodyId(null);
       setNewIbWeight("");
       setNewIbSmm("");
       setNewIbFatPct("");
@@ -428,8 +476,6 @@ export default function AnalyticsPage() {
     if (!confirm("確定刪除此筆 InBody 檢測紀錄？")) return;
     try {
       await deleteCloudInBody(id);
-      const snap = await fetchCloudSnapshot(false);
-      setInbodyList([...snap.inbodyRecords].sort((a, b) => a.date.localeCompare(b.date)));
     } catch (err: any) {
       alert(`雲端刪除 InBody 失敗：${err?.message || err}`);
     }
@@ -472,7 +518,7 @@ export default function AnalyticsPage() {
   if (bwRange === "30d") filteredBwChartData = filteredBwChartData.slice(-30);
   else if (bwRange === "90d") filteredBwChartData = filteredBwChartData.slice(-90);
 
-  // InBody 里程碑計算
+  // InBody 里程碑計算 (隨時段基準線篩選同步更新)
   const validInbody = inbodyList.filter(
     (ib) =>
       ib &&
@@ -480,9 +526,13 @@ export default function AnalyticsPage() {
       typeof ib.skeletal_muscle_kg === "number" &&
       isFinite(ib.weight_kg)
   );
-  const latestInbody = validInbody.length > 0 ? validInbody[validInbody.length - 1] : null;
-  const firstInbody = validInbody.length > 0 ? validInbody[0] : null;
-  const prevInbody = validInbody.length >= 2 ? validInbody[validInbody.length - 2] : null;
+  const heroInbodyList = validInbody.filter((ib) => {
+    if (inbodyTimingFilter === "all") return true;
+    return getInBodyTimingInfo(ib.timing, ib.time).timing === inbodyTimingFilter;
+  });
+  const latestInbody = heroInbodyList.length > 0 ? heroInbodyList[heroInbodyList.length - 1] : null;
+  const firstInbody = heroInbodyList.length > 0 ? heroInbodyList[0] : null;
+  const prevInbody = heroInbodyList.length >= 2 ? heroInbodyList[heroInbodyList.length - 2] : null;
 
   const smmDiff =
     latestInbody &&
@@ -508,7 +558,7 @@ export default function AnalyticsPage() {
     isFinite(latestInbody.body_fat_pct) &&
     isFinite(firstInbody.body_fat_pct)
       ? Math.round((latestInbody.body_fat_pct - firstInbody.body_fat_pct) * 10) / 10
-      : 0;
+      : null;
 
   const waterDiff =
     latestInbody &&
@@ -518,7 +568,7 @@ export default function AnalyticsPage() {
     isFinite(latestInbody.body_water_l) &&
     isFinite(firstInbody.body_water_l)
       ? Math.round((latestInbody.body_water_l - firstInbody.body_water_l) * 10) / 10
-      : 0;
+      : null;
 
   // 相較前次實測短期差異
   const prevSmmDiff =
@@ -1054,7 +1104,22 @@ export default function AnalyticsPage() {
             </span>
             <button
               type="button"
-              onClick={() => setShowInbodyForm(!showInbodyForm)}
+              onClick={() => {
+                if (showInbodyForm && !editingInbodyId) {
+                  setShowInbodyForm(false);
+                } else {
+                  setEditingInbodyId(null);
+                  setNewIbDate(getLocalDateString());
+                  setNewIbTime("09:00");
+                  setNewIbWeight("");
+                  setNewIbSmm("");
+                  setNewIbFatPct("");
+                  setNewIbWater("");
+                  setNewIbScore("");
+                  setNewIbTiming("morning_fasting");
+                  setShowInbodyForm(true);
+                }
+              }}
               className="text-[10px] text-emerald-300 hover:text-white bg-[#181b26] hover:bg-emerald-500/20 px-2 py-0.5 rounded border border-[#262b3d] flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-2.5 h-2.5 stroke-[3]" />
@@ -1083,9 +1148,9 @@ export default function AnalyticsPage() {
               <span className="text-[11px] text-gray-400 whitespace-nowrap">
                 身體總評分：
                 <span className="text-emerald-400 font-black text-sm">
-                  {latestInbody.inbody_score || 78}
+                  {typeof latestInbody.inbody_score === "number" ? latestInbody.inbody_score : "--"}
                 </span>{" "}
-                分
+                {typeof latestInbody.inbody_score === "number" ? "分" : ""}
               </span>
             </div>
 
@@ -1095,7 +1160,7 @@ export default function AnalyticsPage() {
                 <span className="text-[10px] text-gray-400 block mb-0.5">實測體重</span>
                 <span className="text-base font-black text-white">{latestInbody.weight_kg}</span>
                 <span className="text-[10px] text-gray-400 block mt-0.5">
-                  kg (首測 {firstInbody?.weight_kg || 60.3} → {latestInbody.weight_kg}kg)
+                  kg (首測 {firstInbody?.weight_kg ?? "--"} → {latestInbody.weight_kg}kg)
                 </span>
               </div>
 
@@ -1103,23 +1168,29 @@ export default function AnalyticsPage() {
                 <span className="text-[10px] text-emerald-400 block mb-0.5 font-bold">骨骼肌重 (SMM)</span>
                 <span className="text-base font-black text-emerald-300">{latestInbody.skeletal_muscle_kg}</span>
                 <span className="text-[10px] text-emerald-400 font-bold block mt-0.5">
-                  {smmDiff > 0 ? `+${smmDiff} kg` : `${smmDiff} kg`} (首測 {firstInbody?.skeletal_muscle_kg || 29.6} → {latestInbody.skeletal_muscle_kg}kg)
+                  {smmDiff > 0 ? `+${smmDiff} kg` : `${smmDiff} kg`} (首測 {firstInbody?.skeletal_muscle_kg ?? "--"} → {latestInbody.skeletal_muscle_kg}kg)
                 </span>
               </div>
 
               <div className="bg-[#0f1118] p-2.5 rounded-lg border border-amber-500/30">
                 <span className="text-[10px] text-amber-400 block mb-0.5 font-bold">體脂肪率 (PBF)</span>
-                <span className="text-base font-black text-amber-300">{latestInbody.body_fat_pct}%</span>
+                <span className="text-base font-black text-amber-300">
+                  {typeof latestInbody.body_fat_pct === "number" ? `${latestInbody.body_fat_pct}%` : "--"}
+                </span>
                 <span className="text-[10px] text-amber-400/90 font-bold block mt-0.5">
-                  {pbfDiff > 0 ? `+${pbfDiff}%` : `${pbfDiff}%`} (首測 {firstInbody?.body_fat_pct || 12.9}% → {latestInbody.body_fat_pct}%)
+                  {pbfDiff !== null
+                    ? `${pbfDiff > 0 ? `+${pbfDiff}%` : `${pbfDiff}%`} (首測 ${firstInbody?.body_fat_pct ?? "--"}% → ${latestInbody.body_fat_pct}%)`
+                    : "未填寫體脂率"}
                 </span>
               </div>
 
               <div className="bg-[#0f1118] p-2.5 rounded-lg border border-sky-500/30">
                 <span className="text-[10px] text-sky-400 block mb-0.5 font-bold">總水重 (TBW)</span>
-                <span className="text-base font-black text-sky-300">{latestInbody.body_water_l ? `${latestInbody.body_water_l}` : "--"}</span>
+                <span className="text-base font-black text-sky-300">
+                  {typeof latestInbody.body_water_l === "number" ? `${latestInbody.body_water_l}` : "--"}
+                </span>
                 <span className="text-[10px] text-sky-400/90 font-bold block mt-0.5">
-                  L ({waterDiff > 0 ? `+${waterDiff} L` : `${waterDiff} L`})
+                  {waterDiff !== null ? `L (${waterDiff > 0 ? `+${waterDiff} L` : `${waterDiff} L`})` : "未填寫水重"}
                 </span>
               </div>
 
@@ -1129,7 +1200,7 @@ export default function AnalyticsPage() {
                   {inbodyWeightDiff > 0 ? `+${inbodyWeightDiff}` : inbodyWeightDiff}
                 </span>
                 <span className="text-[10px] text-cyan-400/80 block mt-0.5">
-                  kg (首測 {firstInbody?.weight_kg || 60.3}kg)
+                  kg (首測 {firstInbody?.weight_kg ?? "--"}kg)
                 </span>
               </div>
             </div>
@@ -1310,31 +1381,43 @@ export default function AnalyticsPage() {
         <div className="pt-1">
           {inbodyMetricTab === "relation" ? (
             <TriMetricCorrelationSvgChart
-              data={filteredInbodyData.map((ib) => ({
-                date: ib.date,
-                fullDate: ib.fullDate,
-                smm: ib.smm,
-                water: ib.water || 0,
-                pbf: ib.bodyFatPct,
-                weight: ib.weight,
-                extra: ib.condition,
-              }))}
+              data={filteredInbodyData
+                .filter((ib) => typeof ib.bodyFatPct === "number" && isFinite(ib.bodyFatPct) && ib.bodyFatPct > 0)
+                .map((ib) => ({
+                  date: ib.date,
+                  fullDate: ib.fullDate,
+                  smm: ib.smm,
+                  water: ib.water || 0,
+                  pbf: ib.bodyFatPct!,
+                  weight: ib.weight,
+                  extra: ib.condition,
+                }))}
             />
           ) : (
             <SingleMetricSvgChart
-              data={filteredInbodyData.map((ib) => ({
-                date: ib.date,
-                fullDate: ib.fullDate,
-                value:
-                  inbodyMetricTab === "smm"
-                    ? ib.smm
-                    : inbodyMetricTab === "pbf"
-                    ? ib.bodyFatPct
-                    : inbodyMetricTab === "water"
-                    ? (ib.water || 0)
-                    : ib.weight,
-                extra: ib.condition,
-              }))}
+              data={filteredInbodyData
+                .filter((ib) => {
+                  if (inbodyMetricTab === "water") {
+                    return typeof ib.water === "number" && isFinite(ib.water) && ib.water > 0;
+                  }
+                  if (inbodyMetricTab === "pbf") {
+                    return typeof ib.bodyFatPct === "number" && isFinite(ib.bodyFatPct) && ib.bodyFatPct > 0;
+                  }
+                  return true;
+                })
+                .map((ib) => ({
+                  date: ib.date,
+                  fullDate: ib.fullDate,
+                  value:
+                    inbodyMetricTab === "smm"
+                      ? ib.smm
+                      : inbodyMetricTab === "pbf"
+                      ? ib.bodyFatPct!
+                      : inbodyMetricTab === "water"
+                      ? ib.water!
+                      : ib.weight,
+                  extra: ib.condition,
+                }))}
               color={
                 inbodyMetricTab === "smm"
                   ? "#10b981"
@@ -1402,14 +1485,19 @@ export default function AnalyticsPage() {
           </div>
         </div>
 
-        {/* 新增 InBody 檢測表單 (可收合) */}
+        {/* 新增 / 編輯 InBody 檢測表單 (可收合) */}
         {showInbodyForm && (
           <div className="bg-[#181b26] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-2">
-              <span className="text-xs font-bold text-emerald-400">登錄新 InBody 檢測結果</span>
+              <span className="text-xs font-bold text-emerald-400">
+                {editingInbodyId ? "編輯 InBody 檢測結果" : "登錄新 InBody 檢測結果"}
+              </span>
               <button
                 type="button"
-                onClick={() => setShowInbodyForm(false)}
+                onClick={() => {
+                  setEditingInbodyId(null);
+                  setShowInbodyForm(false);
+                }}
                 className="text-gray-400 hover:text-white text-xs cursor-pointer"
               >
                 取消
@@ -1428,22 +1516,23 @@ export default function AnalyticsPage() {
               </div>
 
               <div>
-                <label className="text-[10px] text-gray-400 block mb-1">時間 (時:分)</label>
+                <label className="text-[10px] text-gray-400 block mb-1">時間 (24h HH:MM)</label>
                 <input
-                  type="text"
-                  placeholder="09:00"
+                  type="time"
                   value={newIbTime}
                   onChange={(e) => {
                     const val = e.target.value;
                     setNewIbTime(val);
                     const [h, m] = val.split(":").map(Number);
-                    const totalM = (h || 0) * 60 + (m || 0);
-                    if (totalM < 10 * 60) {
-                      setNewIbTiming("morning_fasting");
-                    } else if (totalM < 13 * 60) {
-                      setNewIbTiming("before_lunch");
-                    } else {
-                      setNewIbTiming("after_lunch");
+                    if (!isNaN(h) && !isNaN(m)) {
+                      const totalM = h * 60 + m;
+                      if (totalM < 10 * 60) {
+                        setNewIbTiming("morning_fasting");
+                      } else if (totalM < 13 * 60) {
+                        setNewIbTiming("before_lunch");
+                      } else {
+                        setNewIbTiming("after_lunch");
+                      }
                     }
                   }}
                   className="w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-emerald-500"
@@ -1475,11 +1564,11 @@ export default function AnalyticsPage() {
               </div>
 
               <div>
-                <label className="text-[10px] text-amber-400 block mb-1">體脂率 PBF (%)</label>
+                <label className="text-[10px] text-amber-400 block mb-1">體脂率 PBF (% 選填)</label>
                 <input
                   type="number"
                   step="0.1"
-                  placeholder="如 17.0"
+                  placeholder="未填不預設"
                   value={newIbFatPct}
                   onChange={(e) => setNewIbFatPct(e.target.value)}
                   className="w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-amber-500"
@@ -1487,7 +1576,7 @@ export default function AnalyticsPage() {
               </div>
 
               <div>
-                <label className="text-[10px] text-sky-400 block mb-1">總水重 TBW (L)</label>
+                <label className="text-[10px] text-sky-400 block mb-1">總水重 TBW (L 選填)</label>
                 <input
                   type="number"
                   step="0.1"
@@ -1499,10 +1588,10 @@ export default function AnalyticsPage() {
               </div>
 
               <div>
-                <label className="text-[10px] text-gray-400 block mb-1">InBody 評分</label>
+                <label className="text-[10px] text-gray-400 block mb-1">InBody 評分 (選填)</label>
                 <input
                   type="number"
-                  placeholder="如 78"
+                  placeholder="未填顯示 --"
                   value={newIbScore}
                   onChange={(e) => setNewIbScore(e.target.value)}
                   className="w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-gray-500"
@@ -1557,7 +1646,7 @@ export default function AnalyticsPage() {
                 className="bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black font-black px-4 py-2 rounded-xl text-xs transition-all flex items-center gap-1 shadow cursor-pointer active:scale-95"
               >
                 <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                <span>儲存 InBody 紀錄</span>
+                <span>{editingInbodyId ? "更新 InBody 紀錄" : "儲存 InBody 紀錄"}</span>
               </button>
             </div>
           </div>
@@ -1610,21 +1699,34 @@ export default function AnalyticsPage() {
                     <span className="text-emerald-400 font-bold whitespace-nowrap">
                       骨骼肌 {ib.skeletal_muscle_kg}kg
                     </span>
-                    <span className="text-amber-400 font-medium whitespace-nowrap">
-                      體脂 {ib.body_fat_pct}%
-                    </span>
+                    {typeof ib.body_fat_pct === "number" && (
+                      <span className="text-amber-400 font-medium whitespace-nowrap">
+                        體脂 {ib.body_fat_pct}%
+                      </span>
+                    )}
                     {ib.body_water_l ? (
                       <span className="text-sky-400 font-medium whitespace-nowrap">
                         水重 {ib.body_water_l}L
                       </span>
                     ) : null}
-                    <span className="text-gray-400 bg-[#12141c] px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap">
-                      {ib.inbody_score || 78} 分
-                    </span>
+                    {typeof ib.inbody_score === "number" && (
+                      <span className="text-gray-400 bg-[#12141c] px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap">
+                        {ib.inbody_score} 分
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditInbody(ib)}
+                      className="text-gray-500 hover:text-amber-400 transition-colors cursor-pointer pl-1 shrink-0"
+                      title="編輯此筆紀錄"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleDeleteInbody(ib.id)}
                       className="text-gray-500 hover:text-red-400 transition-colors cursor-pointer pl-1 shrink-0"
+                      title="刪除此筆紀錄"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

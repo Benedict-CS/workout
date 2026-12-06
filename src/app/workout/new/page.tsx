@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -110,6 +110,7 @@ function NewWorkoutForm() {
   const [exercisesMap, setExercisesMap] = useState<Record<string, Exercise>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingActiveSession, setExistingActiveSession] = useState<WorkoutSession | null>(null);
+  const autoOtherForCardioRef = useRef(false);
 
   // 檢查是否有正在進行中的未完成訓練 (直接從雲端讀取，並監聽背景跨裝置異動)
   useEffect(() => {
@@ -192,6 +193,7 @@ function NewWorkoutForm() {
 
   // 地點膠囊點擊切換邏輯
   function handleLocationSelect(locId: string) {
+    autoOtherForCardioRef.current = false;
     setLocation(locId);
     if (locId === "交大游泳池" && targetMuscle !== "游泳") {
       setTargetMuscle("游泳");
@@ -202,14 +204,25 @@ function NewWorkoutForm() {
 
   // 部位膠囊點擊切換邏輯
   function handleMuscleSelect(muscleId: string) {
+    const prevMuscle = targetMuscle;
     setTargetMuscle(muscleId);
     if (muscleId === "游泳") {
+      autoOtherForCardioRef.current = false;
       setLocation("交大游泳池");
     } else if (muscleId === "有氧") {
       if (location === "三健客" || location === "交大健身房" || location === "交大游泳池") {
+        autoOtherForCardioRef.current = true;
         setLocation("其他");
       }
-    } else if (location === "交大游泳池") {
+    } else if (
+      location === "交大游泳池" ||
+      (prevMuscle === "有氧" &&
+        location === "其他" &&
+        (autoOtherForCardioRef.current ||
+          !customLocation.trim() ||
+          (CARDIO_LOCATION_QUICK_CHIPS as readonly string[]).includes(customLocation.trim())))
+    ) {
+      autoOtherForCardioRef.current = false;
       setLocation("三健客");
     }
   }
@@ -258,6 +271,11 @@ function NewWorkoutForm() {
       sets: idx === 0 ? block.sets : block.sets.filter((s) => !isWarmupOrActivationSet(s)),
     }));
   }, [prevTemplate, exercisesMap]);
+
+  const totalClonedSetsCount = useMemo(
+    () => groupedTemplateExercises.reduce((sum, g) => sum + g.sets.length, 0),
+    [groupedTemplateExercises]
+  );
 
   async function handleCreate() {
     if (isSubmitting) return;
@@ -440,6 +458,8 @@ function NewWorkoutForm() {
           set_type: "normal",
           weight_kg: 0,
           reps: 1,
+          is_completed: true,
+          feedback: "completed",
           raw_text: swimNotes.trim() ? `${baseLabel} - ${swimNotes.trim()}` : baseLabel,
           notes: swimNotes.trim() ? `${finalMuscle === "有氧" ? `${finalCardioName} · ` : ""}${swimNotes.trim()}` : baseLabel,
           created_at: new Date().toISOString(),
@@ -899,7 +919,7 @@ function NewWorkoutForm() {
                   <p className="text-[11px] text-gray-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                     <span className="text-cyan-400 font-bold">📍 {prevTemplate.session.location || location}</span>
                     <span>• {prevTemplate.session.date}</span>
-                    <span>• 共 {groupedTemplateExercises.length} 個動作、{prevTemplate.sets.length} 組</span>
+                    <span>• 共 {groupedTemplateExercises.length} 個動作、{totalClonedSetsCount} 組</span>
                   </p>
                 </div>
               </div>
@@ -921,7 +941,7 @@ function NewWorkoutForm() {
                     <span>即將複製的動作與目標負重：</span>
                   </span>
                   <span className="text-emerald-400 font-bold">
-                    {groupedTemplateExercises.length} 動作 / {prevTemplate.sets.length} 組
+                    {groupedTemplateExercises.length} 動作 / {totalClonedSetsCount} 組
                   </span>
                 </div>
 
