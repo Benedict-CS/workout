@@ -23,7 +23,7 @@ export function BottomNav() {
   const isNew = pathname === "/workout/new";
   const isAnalytics = pathname === "/analytics";
   const isExercises = pathname.startsWith("/exercises");
-  const isSettings = pathname === "/settings";
+  const isSettings = pathname === "/settings" || isExercises;
   const isCurrentWorkout = pathname.startsWith("/workout/") && pathname !== "/workout/new";
 
   useEffect(() => {
@@ -67,14 +67,14 @@ export function BottomNav() {
   const hasOngoingWorkout = !isCurrentWorkout && !!activeSessionId;
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0b0d14]/90 backdrop-blur-xl border-t border-[#262b3d]/80 px-1.5 sm:px-4 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] select-none shadow-[0_-8px_30px_rgba(0,0,0,0.6)]">
-      <div className="max-w-2xl mx-auto flex items-center justify-around gap-0.5 sm:gap-1.5 text-xs font-semibold">
+    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0b0d14]/90 backdrop-blur-xl border-t border-[#262b3d]/80 px-2 sm:px-4 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] select-none shadow-[0_-8px_30px_rgba(0,0,0,0.6)]">
+      <div className="max-w-2xl mx-auto grid grid-cols-5 items-center gap-1 text-xs font-semibold">
         {/* 1. 訓練日誌 */}
         <Link
           href="/"
-          className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
+          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
             isHome
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)] scale-[1.03]"
+              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
               : "text-gray-400 hover:text-gray-200 border border-transparent"
           }`}
         >
@@ -85,9 +85,9 @@ export function BottomNav() {
         {/* 2. 歷史月曆 */}
         <Link
           href="/history"
-          className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
+          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
             isHistory
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)] scale-[1.03]"
+              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
               : "text-gray-400 hover:text-gray-200 border border-transparent"
           }`}
         >
@@ -96,7 +96,7 @@ export function BottomNav() {
         </Link>
 
         {/* 3. 中軸核心訓練鈕：有訓練時呈現琥珀金/柔綠脈衝光暈與「正在訓練」標籤 */}
-        <div className="flex flex-col items-center -mt-5 shrink-0 mx-0.5">
+        <div className="flex flex-col items-center justify-self-center -mt-5 shrink-0">
           <Link
             href={centerHref}
             className={`relative flex items-center justify-center w-12 h-12 rounded-full shadow-2xl active:scale-90 transition-all cursor-pointer ${
@@ -151,9 +151,9 @@ export function BottomNav() {
         {/* 4. 訓練分析 */}
         <Link
           href="/analytics"
-          className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
+          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
             isAnalytics
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)] scale-[1.03]"
+              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
               : "text-gray-400 hover:text-gray-200 border border-transparent"
           }`}
         >
@@ -161,32 +161,18 @@ export function BottomNav() {
           <span className="text-[10px] sm:text-xs">訓練分析</span>
         </Link>
 
-        {/* 5. 動作庫 */}
-        <Link
-          href="/exercises"
-          className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
-            isExercises
-              ? "text-cyan-400 font-black bg-cyan-500/10 border border-cyan-500/25 shadow-[0_0_12px_rgba(6,182,212,0.2)] scale-[1.03]"
-              : "text-gray-400 hover:text-gray-200 border border-transparent"
-          }`}
-          title="動作庫管理"
-        >
-          <Dumbbell className={`w-[18px] h-[18px] shrink-0 ${isExercises ? "stroke-[2.5]" : ""}`} />
-          <span className="text-[10px] sm:text-xs">動作庫</span>
-        </Link>
-
-        {/* 6. 系統設定 (獨立可點按鈕，避免與動作庫誤觸) */}
+        {/* 5. 系統設定 (內含動作庫管理與備份還原，保持左右對稱 2-1-2 佈局) */}
         <Link
           href="/settings"
-          className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
+          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
             isSettings
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)] scale-[1.03]"
+              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
               : "text-gray-400 hover:text-gray-200 border border-transparent"
           }`}
-          title="系統設定與備份"
+          title="設定、動作庫管理與備份"
         >
           <Settings className={`w-[18px] h-[18px] shrink-0 ${isSettings ? "stroke-[2.5]" : ""}`} />
-          <span className="text-[10px] sm:text-xs">設定</span>
+          <span className="text-[10px] sm:text-xs">{isExercises ? "動作庫" : "設定"}</span>
         </Link>
       </div>
     </nav>
