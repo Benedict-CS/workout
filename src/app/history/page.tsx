@@ -23,11 +23,9 @@ import {
   Clock,
   MessageSquare,
 } from "lucide-react";
-import {
-  fetchCloudSnapshot,
-  importBackupToCloud,
-} from "@/lib/db/cloud";
+import { fetchCloudSnapshot, importBackupToCloud } from "@/lib/db/cloud";
 import { deleteSessionAndReconcile } from "@/lib/db/crud";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   formatSessionToMarkdown,
   formatSessionToPlainText,
@@ -85,6 +83,7 @@ export default function HistoryPage() {
   const [selectedLocation, setSelectedLocation] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [copyToast, setCopyToast] = useState<string | null>(null);
 
   // 動態依日期精確計算所有重訓場次的「第 X 次」序號
@@ -96,9 +95,13 @@ export default function HistoryPage() {
   const [importing, setImporting] = useState(false);
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
 
+  const loadDataRef = useRef<() => Promise<void>>(async () => {});
+
   async function loadData() {
     try {
+      setLoadError(null);
       const snap = await fetchCloudSnapshot();
+      const curMonthStr = getLocalDateString().slice(0, 7);
 
       const allSessions = [...snap.sessions]
         .filter((s) => !s.deleted_at)
@@ -115,30 +118,33 @@ export default function HistoryPage() {
       if (snap.bigThree) setBigThree(snap.bigThree);
 
       const monthsSet = new Set(allSessions.map((s) => s.month_key || s.date.slice(0, 7)));
-      monthsSet.add(todayStr.slice(0, 7));
+      monthsSet.add(curMonthStr);
       const distinctMonths = Array.from(monthsSet).sort().reverse();
       setMonthKeys(distinctMonths);
 
       if (!hasInitializedMonthRef.current && distinctMonths.length > 0) {
         hasInitializedMonthRef.current = true;
-        if (distinctMonths.includes(todayStr.slice(0, 7))) {
-          setCalendarMonth(todayStr.slice(0, 7));
+        if (distinctMonths.includes(curMonthStr)) {
+          setCalendarMonth(curMonthStr);
         } else {
           setCalendarMonth(distinctMonths[0]);
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to load history from cloud:", err);
+      setLoadError(err?.message || "無法連線至雲端歷史紀錄，請檢查網路後重試");
     } finally {
       setLoading(false);
     }
   }
 
+  loadDataRef.current = loadData;
+
   useEffect(() => {
-    loadData();
+    void loadDataRef.current();
 
     const handleDataChanged = () => {
-      loadData();
+      void loadDataRef.current();
     };
     window.addEventListener("workout:data_changed", handleDataChanged);
     return () => {
@@ -164,7 +170,7 @@ export default function HistoryPage() {
     }
   }
 
-  function handleCopySessionMarkdown(e: React.MouseEvent, session: WorkoutSession) {
+  async function handleCopySessionMarkdown(e: React.MouseEvent, session: WorkoutSession) {
     e.preventDefault();
     e.stopPropagation();
     const sessionSets = sets.filter((s) => s.session_id === session.id);
@@ -175,12 +181,12 @@ export default function HistoryPage() {
       monthly_index: computedIdx,
     };
     const md = formatSessionToMarkdown(sessionWithCleanTitle, sessionSets, exercises);
-    navigator.clipboard.writeText(md);
-    setCopyToast(`已複製【${sessionWithCleanTitle.display_title}】Markdown！`);
+    const ok = await copyTextToClipboard(md);
+    setCopyToast(ok ? `已複製【${sessionWithCleanTitle.display_title}】Markdown！` : "複製失敗，請進入訓練頁面複製");
     setTimeout(() => setCopyToast(null), 2500);
   }
 
-  function handleCopySessionPlainText(e: React.MouseEvent, session: WorkoutSession) {
+  async function handleCopySessionPlainText(e: React.MouseEvent, session: WorkoutSession) {
     e.preventDefault();
     e.stopPropagation();
     const sessionSets = sets.filter((s) => s.session_id === session.id);
@@ -191,8 +197,8 @@ export default function HistoryPage() {
       monthly_index: computedIdx,
     };
     const text = formatSessionToPlainText(sessionWithCleanTitle, sessionSets, exercises);
-    navigator.clipboard.writeText(text);
-    setCopyToast(`已複製【${sessionWithCleanTitle.display_title}】簡潔純文字！`);
+    const ok = await copyTextToClipboard(text);
+    setCopyToast(ok ? `已複製【${sessionWithCleanTitle.display_title}】簡潔純文字！` : "複製失敗，請進入訓練頁面複製");
     setTimeout(() => setCopyToast(null), 2500);
   }
 
@@ -218,8 +224,8 @@ export default function HistoryPage() {
       } catch {}
     }
 
-    navigator.clipboard.writeText(text);
-    setCopyToast("已複製訓練文字至剪貼簿！");
+    const ok = await copyTextToClipboard(text);
+    setCopyToast(ok ? "已複製訓練文字至剪貼簿！" : "複製失敗，請手動複製");
     setTimeout(() => setCopyToast(null), 2500);
   }
 
@@ -236,15 +242,18 @@ export default function HistoryPage() {
     URL.revokeObjectURL(url);
   }
 
-  function handlePrevMonth() {
+  function stepMonth(delta: number) {
     const [y, m] = (calendarMonth || todayStr.slice(0, 7)).split("-").map(Number);
-    let prevYear = y;
-    let prevMonth = m - 1;
-    if (prevMonth < 1) {
-      prevMonth = 12;
-      prevYear -= 1;
+    let nextYear = y;
+    let nextMonth = m + delta;
+    if (nextMonth < 1) {
+      nextMonth = 12;
+      nextYear -= 1;
+    } else if (nextMonth > 12) {
+      nextMonth = 1;
+      nextYear += 1;
     }
-    const newMonth = `${prevYear}-${String(prevMonth).padStart(2, "0")}`;
+    const newMonth = `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
     setCalendarMonth(newMonth);
 
     // 智慧預選：若該月有訓練紀錄，自動選中該月份最新一天的訓練；否則選該月 1 號
@@ -257,25 +266,16 @@ export default function HistoryPage() {
     }
   }
 
-  function handleNextMonth() {
-    const [y, m] = (calendarMonth || todayStr.slice(0, 7)).split("-").map(Number);
-    let nextYear = y;
-    let nextMonth = m + 1;
-    if (nextMonth > 12) {
-      nextMonth = 1;
-      nextYear += 1;
-    }
-    const newMonth = `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
-    setCalendarMonth(newMonth);
-
-    const monthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === newMonth);
-    if (monthSessions.length > 0) {
-      const sorted = [...monthSessions].sort((a, b) => b.date.localeCompare(a.date));
-      setSelectedCalDate(sorted[0].date);
-    } else {
-      setSelectedCalDate(`${newMonth}-01`);
-    }
+  function handlePrevMonth() {
+    stepMonth(-1);
   }
+
+  function handleNextMonth() {
+    stepMonth(1);
+  }
+
+  const keyNavRef = useRef({ viewMode, stepMonth });
+  keyNavRef.current = { viewMode, stepMonth };
 
   // 鍵盤 ← / → 左右鍵切換月份 (防在輸入框中誤觸)
   useEffect(() => {
@@ -289,20 +289,20 @@ export default function HistoryPage() {
       ) {
         return;
       }
-      if (viewMode !== "calendar") return;
+      if (keyNavRef.current.viewMode !== "calendar") return;
 
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        handlePrevMonth();
+        keyNavRef.current.stepMonth(-1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        handleNextMonth();
+        keyNavRef.current.stepMonth(1);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [calendarMonth, sessions, viewMode]);
+  }, []);
 
   async function handleImportMarkdown() {
     if (!importText.trim()) return;
@@ -391,7 +391,7 @@ export default function HistoryPage() {
   });
 
   return (
-    <div className="space-y-4 pb-24">
+    <div className="space-y-4 pb-16 max-w-3xl mx-auto">
       {/* 頂部導航與工具按鈕 */}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -451,10 +451,30 @@ export default function HistoryPage() {
         </div>
       )}
 
+      {/* 載入錯誤提示橫幅 */}
+      {loadError && (
+        <div className="bg-red-500/15 border border-red-500/40 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs text-red-300">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 font-bold shrink-0 cursor-pointer"
+          >
+            重試
+          </button>
+        </div>
+      )}
+
       {/* 貼上 Markdown 匯入彈窗 */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-lg w-full p-5 space-y-3.5 shadow-2xl animate-in zoom-in-95 duration-150">
+        <div
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setShowImportModal(false)}
+        >
+          <div
+            className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-3.5 shadow-2xl animate-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
               <h3 className="font-bold text-white text-sm flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-400" />
@@ -556,42 +576,48 @@ export default function HistoryPage() {
 
                 {/* 快速切換月份下拉 */}
                 {showMonthDropdown && (
-                  <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 bg-[#181b26] border border-[#262b3d] rounded-2xl p-2 shadow-2xl min-w-[160px] max-h-56 overflow-y-auto space-y-1">
-                    {monthKeys.map((mk) => {
-                      const [y, m] = mk.split("-");
-                      const count = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk).length;
-                      const isCur = mk === calendarMonth;
-                      return (
-                        <button
-                          key={mk}
-                          type="button"
-                          onClick={() => {
-                            setCalendarMonth(mk);
-                            const monthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk);
-                            if (monthSessions.length > 0) {
-                              const sorted = [...monthSessions].sort((a, b) => b.date.localeCompare(a.date));
-                              setSelectedCalDate(sorted[0].date);
-                            } else {
-                              setSelectedCalDate(`${mk}-01`);
-                            }
-                            setShowMonthDropdown(false);
-                          }}
-                          className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between cursor-pointer transition-colors ${
-                            isCur
-                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                              : "text-gray-300 hover:bg-[#202533]"
-                          }`}
-                        >
-                          <span>
-                            {y} 年 {parseInt(m, 10)} 月
-                          </span>
-                          <span className="text-[10px] text-gray-400 font-normal">
-                            {count} 場
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setShowMonthDropdown(false)}
+                    />
+                    <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 bg-[#181b26] border border-[#262b3d] rounded-2xl p-2 shadow-2xl min-w-[170px] max-h-60 overflow-y-auto space-y-1">
+                      {monthKeys.map((mk) => {
+                        const [y, m] = mk.split("-");
+                        const count = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk).length;
+                        const isCur = mk === calendarMonth;
+                        return (
+                          <button
+                            key={mk}
+                            type="button"
+                            onClick={() => {
+                              setCalendarMonth(mk);
+                              const monthSessions = sessions.filter((s) => (s.month_key || s.date.slice(0, 7)) === mk);
+                              if (monthSessions.length > 0) {
+                                const sorted = [...monthSessions].sort((a, b) => b.date.localeCompare(a.date));
+                                setSelectedCalDate(sorted[0].date);
+                              } else {
+                                setSelectedCalDate(`${mk}-01`);
+                              }
+                              setShowMonthDropdown(false);
+                            }}
+                            className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between cursor-pointer transition-colors ${
+                              isCur
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                : "text-gray-300 hover:bg-[#202533]"
+                            }`}
+                          >
+                            <span>
+                              {y} 年 {parseInt(m, 10)} 月
+                            </span>
+                            <span className="text-[10px] text-gray-400 font-normal">
+                              {count} 場
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -896,9 +922,9 @@ export default function HistoryPage() {
         /* 清單搜尋檢視模式 */
         <div className="space-y-3">
           {/* 搜尋與月份篩選列 */}
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 placeholder="搜尋部位、動作、場地(交大/三健客)..."
@@ -910,7 +936,7 @@ export default function HistoryPage() {
             <select
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
-              className="bg-[#12141c] border border-[#262b3d] text-xs text-emerald-400 font-bold rounded-xl px-3 outline-none"
+              className="bg-[#12141c] border border-[#262b3d] text-xs text-emerald-400 font-bold rounded-xl px-3 py-2.5 outline-none sm:w-auto"
             >
               <option value="all">全部月份 ({sessions.length})</option>
               {monthKeys.map((mk) => {

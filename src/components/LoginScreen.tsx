@@ -41,12 +41,12 @@ export function LoginScreen() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#090a0f] p-4 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center bg-[#090a0f] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto">
       {/* 背景柔和光暈效果 */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-1/4 right-1/4 w-80 h-80 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
 
-      <div className="relative w-full max-w-sm sm:max-w-md bg-[#121520]/95 backdrop-blur-xl border border-[#262b3d] rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6 animate-in fade-in zoom-in-95 duration-200">
+      <div className="relative w-full max-w-sm sm:max-w-md my-auto bg-[#121520]/95 backdrop-blur-xl border border-[#262b3d] rounded-2xl p-5 sm:p-8 shadow-2xl space-y-5 sm:space-y-6 animate-in fade-in zoom-in-95 duration-200">
         {/* 標誌與標題區 */}
         <div className="flex flex-col items-center text-center space-y-3">
           <div className="relative flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-500/20 to-teal-500/10 border border-emerald-500/30 text-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.25)]">
@@ -89,7 +89,6 @@ export function LoginScreen() {
                 }}
                 placeholder="請輸入帳號 (Benedict)"
                 autoComplete="username"
-                autoFocus
                 className="w-full bg-[#181b26] border border-[#262b3d] hover:border-gray-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/50 rounded-xl py-2.5 pl-10 pr-3.5 text-sm text-gray-100 placeholder-gray-500 outline-none transition-all"
               />
             </div>

@@ -55,6 +55,7 @@ import {
   getPreviousSessionTemplate,
 } from "@/lib/db/crud";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   cleanSessionTitle,
   collectReconciledMonthSessions,
@@ -77,16 +78,12 @@ import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubFiel
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
 
-function generateSetId(suffix: string | number): string {
-  return `set-${Date.now()}-${suffix}`;
-}
-
 function generateRandomSetId(): string {
   return `set-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function generateCustomExerciseId(): string {
-  return `custom-ex-${Date.now()}`;
+  return `custom-ex-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
 }
 
 interface ExercisePRTarget {
@@ -133,6 +130,7 @@ export default function WorkoutDetailPage({
   const { id } = use(params);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [session, setSession] = useState<WorkoutSession | null>(null);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [sets, setSets] = useState<SetItem[]>([]);
@@ -179,6 +177,8 @@ export default function WorkoutDetailPage({
 
   // 新增組數表單狀態
   const [selectedExId, setSelectedExId] = useState<string>("");
+  const selectedExIdRef = useRef<string>("");
+  const loadSeqRef = useRef<number>(0);
   const [inputWeight, setInputWeight] = useState<string>("");
   const [inputReps, setInputReps] = useState<string>("");
   const [inputType, setInputType] = useState<SetType>("normal"); // 正式, 熱身, 遞減
@@ -206,9 +206,11 @@ export default function WorkoutDetailPage({
   const [swapMuscleFilter, setSwapMuscleFilter] = useState<string>("default");
   const [sessionNotFound, setSessionNotFound] = useState(false);
 
-  // 防連續快點重送 (防重複記組) Lock Refs
+  // 防連續快點重送 (防重複記組 / 防連點結算) Lock Refs
   const isSavingSetRef = useRef(false);
   const isTogglingSetRef = useRef<Record<string, boolean>>({});
+  const isFinishingRef = useRef(false);
+  const [isFinishing, setIsFinishing] = useState(false);
 
   // ＋ 自訂新動作 Modal (現場隨時自訂新器材或新動作)
   const [showNewExerciseModal, setShowNewExerciseModal] = useState(false);
@@ -234,8 +236,14 @@ export default function WorkoutDetailPage({
 
   // 場次整體備註 (例如當天感受度、狀態、疲勞度等)
   const [sessionNotes, setSessionNotes] = useState<string>("");
+  const latestSessionNotesRef = useRef<string>("");
   const sessionNotesDirtyRef = useRef<boolean>(false);
   const [showSessionNotesCard, setShowSessionNotesCard] = useState<boolean>(false);
+  const [sessionNotesSavedToast, setSessionNotesSavedToast] = useState(false);
+
+  useEffect(() => {
+    selectedExIdRef.current = selectedExId;
+  }, [selectedExId]);
 
   useEffect(() => {
     showEditSessionModalRef.current = showEditSessionModal;
@@ -332,32 +340,35 @@ export default function WorkoutDetailPage({
     let isCancelled = false;
 
     async function load(forceFull = false) {
+      const seq = ++loadSeqRef.current;
       try {
+        setLoadError(null);
         let snap = await fetchCloudSnapshot(forceFull);
-        if (isCancelled) return;
+        if (isCancelled || loadSeqRef.current !== seq) return;
 
         let sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
         if (!sess && !forceFull) {
           const refreshed = await refreshFromCloud(false);
-          if (isCancelled) return;
+          if (isCancelled || loadSeqRef.current !== seq) return;
           snap = refreshed.snapshot;
           sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
         }
 
         if (!sess) {
-          if (!isCancelled) {
+          if (!isCancelled && loadSeqRef.current === seq) {
             setSessionNotFound(true);
             setLoading(false);
           }
           return;
         }
 
-        if (isCancelled) return;
+        if (isCancelled || loadSeqRef.current !== seq) return;
         setSessionNotFound(false);
         setSession(sess);
         setComputedMonthlyIndex(computeMonthlyIndices(snap.sessions).get(id));
         if (!sessionNotesDirtyRef.current) {
           setSessionNotes(sess.notes || "");
+          latestSessionNotesRef.current = sess.notes || "";
           if (sess.notes?.trim()) {
             setShowSessionNotesCard(true);
           }
@@ -405,6 +416,7 @@ export default function WorkoutDetailPage({
           const compareKey = makeBlockCompareKey(exId, bIdx);
           queriedCompareKeysRef.current.add(`${compareKey}::${sessLoc || ""}`);
           const res = await getLastExerciseSets(exId, id, sessLoc, bIdx, sess);
+          if (isCancelled || loadSeqRef.current !== seq) return;
           if (res) {
             ghostRecord[compareKey] = res.sets;
             ghostSessionRecord[compareKey] = res.session;
@@ -419,9 +431,9 @@ export default function WorkoutDetailPage({
         setGhostSessionMap(ghostSessionRecord);
         setPrMap(prRecord);
 
-        // 智慧保留目前選取的動作（避免鎖屏喚醒或背景同步時洗掉使用者正在記錄的動作與數值，杜絕跳頁與假性閃退感）
+        // 智慧保留目前選取的動作（使用 Ref 讀取最新選取動作，絕不因背景同步而跳回第一個動作）
         const distinctExIds = Array.from(new Set(currentSets.map((s) => s.exercise_id)));
-        let initialSelectedId = selectedExId;
+        let initialSelectedId = selectedExIdRef.current;
         if (!initialSelectedId || (!distinctExIds.includes(initialSelectedId) && !allEx.some((e) => e.id === initialSelectedId))) {
           if (distinctExIds.length > 0) {
             initialSelectedId = distinctExIds[0];
@@ -439,6 +451,7 @@ export default function WorkoutDetailPage({
               const initCompareKey = makeBlockCompareKey(initial.id, 0);
               queriedCompareKeysRef.current.add(`${initCompareKey}::${sessLoc || ""}`);
               const res = await getLastExerciseSets(initial.id, id, sessLoc, 0, sess);
+              if (isCancelled || loadSeqRef.current !== seq) return;
               if (res && res.sets.length > 0) {
                 const normalSet = res.sets.find((s) => !isWarmupOrActivation(s)) || res.sets[0];
                 setInputWeight((prevW) => prevW || (normalSet.weight_kg > 0 ? normalSet.weight_kg.toString() : ""));
@@ -449,13 +462,17 @@ export default function WorkoutDetailPage({
             }
           }
         }
-        if (initialSelectedId) {
+        if (initialSelectedId && initialSelectedId !== selectedExIdRef.current) {
+          selectedExIdRef.current = initialSelectedId;
           setSelectedExId(initialSelectedId);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error("Failed to load workout:", err);
+        if (!isCancelled && loadSeqRef.current === seq) {
+          setLoadError(err?.message || "無法連線至雲端資料庫，請檢查網路連線後重試");
+        }
       } finally {
-        if (!isCancelled) setLoading(false);
+        if (!isCancelled && loadSeqRef.current === seq) setLoading(false);
       }
     }
 
@@ -490,10 +507,13 @@ export default function WorkoutDetailPage({
 
   // 儲存整場訓練備註 (直接寫入雲端)
   async function handleSaveSessionNotes(newNotes: string) {
+    latestSessionNotesRef.current = newNotes;
     setSessionNotes(newNotes);
-    sessionNotesDirtyRef.current = false;
     if (!session) return;
-    if (newNotes === (session.notes || "")) return;
+    if (newNotes === (session.notes || "")) {
+      sessionNotesDirtyRef.current = false;
+      return;
+    }
     const updated: WorkoutSession = {
       ...session,
       notes: newNotes,
@@ -503,6 +523,11 @@ export default function WorkoutDetailPage({
     setSession(updated);
     try {
       await upsertCloudSession(updated);
+      if (latestSessionNotesRef.current === newNotes) {
+        sessionNotesDirtyRef.current = false;
+      }
+      setSessionNotesSavedToast(true);
+      setTimeout(() => setSessionNotesSavedToast(false), 1800);
     } catch (err: any) {
       alert(`雲端儲存備註失敗：${err?.message || err}`);
     }
@@ -955,7 +980,12 @@ export default function WorkoutDetailPage({
       await upsertCloudExercise(newEx);
       const nextExercises = [...exercises, newEx];
       setExercises(nextExercises);
+      selectedExIdRef.current = newEx.id;
       setSelectedExId(newEx.id);
+      setDockExerciseSearch("");
+      if (dockMuscleFilter !== "all" && dockMuscleFilter !== newEx.muscle_group) {
+        setDockMuscleFilter("all");
+      }
       setInputWeight("");
       setInputReps("");
       setShowNewExerciseModal(false);
@@ -969,14 +999,15 @@ export default function WorkoutDetailPage({
   // 取得某組 PR 突破詳情 (嚴格比較「同順位」歷史最高紀錄；反向輔助機則以降低輔助重量為突破)
   function getSetPRDetails(
     s: SetItem,
-    blockIdx?: number
+    blockIdx?: number,
+    setsSnapshot: SetItem[] = sets
   ): { isPR: boolean; type: "weight" | "reps" | null; diffText: string; prevText: string } {
     const resolvedIdx =
       blockIdx !== undefined
         ? blockIdx
         : Math.max(
             0,
-            groupSetsIntoExerciseBlocks(sets).findIndex((b) => b.sets.some((x) => x.id === s.id))
+            groupSetsIntoExerciseBlocks(setsSnapshot).findIndex((b) => b.sets.some((x) => x.id === s.id))
           );
     const canonicalExId = resolveCanonicalExerciseId(s.exercise_id);
     const exObj =
@@ -1011,17 +1042,17 @@ export default function WorkoutDetailPage({
     }
 
     // 同段落內若前面已有更佳或同等級的已完成組，不得重複觸發 PR 慶祝/徽章
-    const currentBlocks = groupSetsIntoExerciseBlocks(sets);
+    const currentBlocks = groupSetsIntoExerciseBlocks(setsSnapshot);
     const currentBlock = currentBlocks[resolvedIdx];
     const earlierSetsInBlock = currentBlock
       ? currentBlock.sets
-      : findContiguousBlockSets(sets, s.id);
+      : findContiguousBlockSets(setsSnapshot, s.id);
     for (const st of earlierSetsInBlock) {
       if (
         st.id !== s.id &&
         st.set_order < s.set_order &&
         !isWarmupOrActivation(st) &&
-        isSetCompleted(st, session?.date) &&
+        (st.is_completed === true || isSetCompleted(st, session?.date)) &&
         st.reps > 0 &&
         (isAssisted ? st.weight_kg >= 0 : st.weight_kg > 0)
       ) {
@@ -1196,7 +1227,7 @@ export default function WorkoutDetailPage({
       );
 
       const newSet: SetItem = {
-        id: generateSetId(targetOrder),
+        id: generateRandomSetId(),
         session_id: id,
         exercise_id: selectedExId,
         set_order: targetOrder,
@@ -1296,7 +1327,7 @@ export default function WorkoutDetailPage({
       );
 
       const newSet: SetItem = {
-        id: generateSetId(newOrder),
+        id: generateRandomSetId(),
         session_id: id,
         exercise_id: selectedExId,
         set_order: newOrder,
@@ -1644,6 +1675,7 @@ export default function WorkoutDetailPage({
           return s;
         }).sort((a, b) => a.set_order - b.set_order)
       );
+      setEditingSet((cur) => (cur && cur.id === updatedTarget.id ? updatedTarget : cur));
     } catch (err: any) {
       alert(`雲端調整組數順序失敗：${err?.message || err}`);
     }
@@ -1663,12 +1695,39 @@ export default function WorkoutDetailPage({
     return `${wPart} x${s.reps}`;
   }
 
+  function buildSessionSummaryReport(finalSets: SetItem[]) {
+    const prList: { exName: string; weight: number; reps: number }[] = [];
+    const blocks = groupSetsIntoExerciseBlocks(finalSets);
+    blocks.forEach((block, bIdx) => {
+      const exObj = exercises.find((e) => e.id === block.exercise_id);
+      for (const s of block.sets) {
+        if (getSetPRDetails(s, bIdx, finalSets).isPR) {
+          prList.push({
+            exName: exObj?.name || "未知動作",
+            weight: s.weight_kg,
+            reps: s.reps,
+          });
+          break;
+        }
+      }
+    });
+    return {
+      completedSetsCount: finalSets.length,
+      formalSetsCount: finalSets.filter((s) => !isWarmupOrActivation(s)).length,
+      exercisesCount: new Set(finalSets.map((s) => s.exercise_id)).size,
+      prList,
+    };
+  }
+
   // 快捷結算整場為已完成 (無未做組數時)
   async function handleCompleteSessionQuick() {
     if (!session) {
       router.push("/");
       return;
     }
+    if (isFinishingRef.current) return;
+    isFinishingRef.current = true;
+    setIsFinishing(true);
     try {
       const emptySets = sets.filter(
         (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
@@ -1691,31 +1750,13 @@ export default function WorkoutDetailPage({
       setShowFinishModal(false);
       setShowExitModal(false);
 
-      const prList: { exName: string; weight: number; reps: number }[] = [];
-      const blocks = groupSetsIntoExerciseBlocks(remainingSets);
-      blocks.forEach((block, bIdx) => {
-        const exObj = exercises.find((e) => e.id === block.exercise_id);
-        for (const s of block.sets) {
-          if (getSetPRDetails(s, bIdx).isPR) {
-            prList.push({
-              exName: exObj?.name || "未知動作",
-              weight: s.weight_kg,
-              reps: s.reps,
-            });
-            break;
-          }
-        }
-      });
-
-      setSummaryReportData({
-        completedSetsCount: remainingSets.length,
-        formalSetsCount: remainingSets.filter((s) => !isWarmupOrActivation(s)).length,
-        exercisesCount: new Set(remainingSets.map((s) => s.exercise_id)).size,
-        prList,
-      });
+      setSummaryReportData(buildSessionSummaryReport(remainingSets));
       setShowCelebrationSummaryModal(true);
     } catch (err: any) {
       alert(`雲端完成訓練失敗：${err?.message || err}`);
+    } finally {
+      isFinishingRef.current = false;
+      setIsFinishing(false);
     }
   }
 
@@ -1755,6 +1796,9 @@ export default function WorkoutDetailPage({
       return;
     }
 
+    if (isFinishingRef.current) return;
+    isFinishingRef.current = true;
+    setIsFinishing(true);
     try {
       const uncompletedSets = sets.filter((s) => !isSetCompleted(s, session.date));
       const emptySets = sets.filter(
@@ -1794,32 +1838,13 @@ export default function WorkoutDetailPage({
       setShowFinishModal(false);
       setShowExitModal(false);
 
-      // 收集打破同順位 PR 的動作名單
-      const prList: { exName: string; weight: number; reps: number }[] = [];
-      const blocks = groupSetsIntoExerciseBlocks(reordered);
-      blocks.forEach((block, bIdx) => {
-        const exObj = exercises.find((e) => e.id === block.exercise_id);
-        for (const s of block.sets) {
-          if (getSetPRDetails(s, bIdx).isPR) {
-            prList.push({
-              exName: exObj?.name || "未知動作",
-              weight: s.weight_kg,
-              reps: s.reps,
-            });
-            break;
-          }
-        }
-      });
-
-      setSummaryReportData({
-        completedSetsCount: reordered.length,
-        formalSetsCount: reordered.filter((s) => !isWarmupOrActivation(s)).length,
-        exercisesCount: new Set(reordered.map((s) => s.exercise_id)).size,
-        prList,
-      });
+      setSummaryReportData(buildSessionSummaryReport(reordered));
       setShowCelebrationSummaryModal(true);
     } catch (err: any) {
       alert(`雲端儲存結束訓練失敗：${err?.message || err}`);
+    } finally {
+      isFinishingRef.current = false;
+      setIsFinishing(false);
     }
   }
 
@@ -1829,17 +1854,23 @@ export default function WorkoutDetailPage({
       router.push("/");
       return;
     }
+    if (isFinishingRef.current) return;
 
     if (!window.confirm("確定要放棄並徹底刪除本次訓練嗎？所有組數資料將被清除且無法復原。")) {
       return;
     }
 
+    isFinishingRef.current = true;
+    setIsFinishing(true);
     try {
       await deleteSessionAndReconcile(id);
       updateActiveSessionStorage();
       router.push("/");
     } catch (err: any) {
       alert(`雲端刪除訓練失敗：${err?.message || err}`);
+    } finally {
+      isFinishingRef.current = false;
+      setIsFinishing(false);
     }
   }
 
@@ -1849,6 +1880,9 @@ export default function WorkoutDetailPage({
       router.push("/");
       return;
     }
+    if (isFinishingRef.current) return;
+    isFinishingRef.current = true;
+    setIsFinishing(true);
 
     const updatedSession: WorkoutSession = {
       ...session,
@@ -1863,6 +1897,9 @@ export default function WorkoutDetailPage({
       router.push("/");
     } catch (err: any) {
       alert(`雲端儲存草稿失敗：${err?.message || err}`);
+    } finally {
+      isFinishingRef.current = false;
+      setIsFinishing(false);
     }
   }
 
@@ -1872,6 +1909,9 @@ export default function WorkoutDetailPage({
       router.push("/");
       return;
     }
+    if (isFinishingRef.current) return;
+    isFinishingRef.current = true;
+    setIsFinishing(true);
 
     try {
       const emptySets = sets.filter(
@@ -1914,32 +1954,13 @@ export default function WorkoutDetailPage({
       setShowFinishModal(false);
       setShowExitModal(false);
 
-      // 收集打破同順位 PR 的動作名單
-      const prList: { exName: string; weight: number; reps: number }[] = [];
-      const blocks = groupSetsIntoExerciseBlocks(allCompletedSets);
-      blocks.forEach((block, bIdx) => {
-        const exObj = exercises.find((e) => e.id === block.exercise_id);
-        for (const s of block.sets) {
-          if (getSetPRDetails(s, bIdx).isPR) {
-            prList.push({
-              exName: exObj?.name || "未知動作",
-              weight: s.weight_kg,
-              reps: s.reps,
-            });
-            break;
-          }
-        }
-      });
-
-      setSummaryReportData({
-        completedSetsCount: allCompletedSets.length,
-        formalSetsCount: allCompletedSets.filter((s) => !isWarmupOrActivation(s)).length,
-        exercisesCount: new Set(allCompletedSets.map((s) => s.exercise_id)).size,
-        prList,
-      });
+      setSummaryReportData(buildSessionSummaryReport(allCompletedSets));
       setShowCelebrationSummaryModal(true);
     } catch (err: any) {
       alert(`雲端儲存完成訓練失敗：${err?.message || err}`);
+    } finally {
+      isFinishingRef.current = false;
+      setIsFinishing(false);
     }
   }
 
@@ -1988,7 +2009,7 @@ export default function WorkoutDetailPage({
       const maxOrder = sets.reduce((max, s) => Math.max(max, s.set_order), 0);
       const newOrder = maxOrder + 1;
       const newSet: SetItem = {
-        id: generateSetId(newOrder),
+        id: generateRandomSetId(),
         session_id: id,
         exercise_id: swimEx ? swimEx.id : "ex-swim",
         set_order: newOrder,
@@ -2035,7 +2056,7 @@ export default function WorkoutDetailPage({
       const locLabel = session?.location ? ` (${session.location})` : "";
       const rawText = noteDetail ? `${cardioLabel}${locLabel} - ${noteDetail}` : `${cardioLabel}${locLabel}`;
       const newSet: SetItem = {
-        id: generateSetId(newOrder),
+        id: generateRandomSetId(),
         session_id: id,
         exercise_id: cardioEx ? cardioEx.id : "ex-cardio",
         set_order: newOrder,
@@ -2373,7 +2394,7 @@ export default function WorkoutDetailPage({
   }
 
   // 一鍵複製 Markdown
-  function handleCopyMarkdown() {
+  async function handleCopyMarkdown() {
     if (!session) return;
     const md = formatSessionToMarkdown(
       session,
@@ -2381,9 +2402,13 @@ export default function WorkoutDetailPage({
       exercises,
       computedMonthlyIndex ?? session.monthly_index
     );
-    navigator.clipboard.writeText(md);
-    setCopyToast(true);
-    setTimeout(() => setCopyToast(false), 2000);
+    const copied = await copyTextToClipboard(md);
+    if (copied) {
+      setCopyToast(true);
+      setTimeout(() => setCopyToast(false), 2000);
+    } else {
+      setShowMarkdownModal(true);
+    }
   }
 
   // 刪除整場
@@ -2403,6 +2428,35 @@ export default function WorkoutDetailPage({
       <div className="flex flex-col items-center justify-center min-h-[50vh] text-gray-400 gap-2">
         <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
         <span className="text-xs">正在載入訓練紀錄...</span>
+      </div>
+    );
+  }
+
+  if (loadError && !session) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4 px-4 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400">
+          <AlertTriangle className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h3 className="font-black text-white text-base">雲端載入失敗</h3>
+          <p className="text-xs text-gray-400 max-w-xs">{loadError}</p>
+        </div>
+        <div className="flex items-center gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-xs font-black cursor-pointer"
+          >
+            重新載入
+          </button>
+          <Link
+            href="/"
+            className="px-4 py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-white rounded-xl text-xs font-bold"
+          >
+            返回首頁
+          </Link>
+        </div>
       </div>
     );
   }
@@ -2472,7 +2526,7 @@ export default function WorkoutDetailPage({
   });
 
   return (
-    <div className="space-y-4 pb-28">
+    <div className="space-y-4 pb-24 max-w-3xl mx-auto">
       {/* 頂部導覽列 — 手機版改為上下兩列佈局避免擠壓 */}
       <div className="space-y-2">
         {/* 第一列：返回 + 標題 */}
@@ -2519,49 +2573,55 @@ export default function WorkoutDetailPage({
 
               {/* 切換場地下拉 + 其他自訂場地輸入 */}
               {showLocationQuickPicker && (
-                <div className="absolute top-7 left-12 z-30 bg-[#12141c] border border-emerald-500/40 rounded-xl p-2 shadow-2xl space-y-1.5 text-xs min-w-[210px]">
-                  {LOCATION_OPTIONS.map((loc) => (
-                    <button
-                      key={loc}
-                      type="button"
-                      onClick={() => handleQuickUpdateLocation(loc)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs ${
-                        session.location === loc
-                          ? "bg-emerald-500 text-black font-black"
-                          : "text-gray-300 hover:bg-[#181b26]"
-                      }`}
-                    >
-                      {loc}
-                    </button>
-                  ))}
-                  <div className="pt-1 border-t border-[#262b3d] flex items-center gap-1">
-                    <input
-                      type="text"
-                      value={quickCustomLocation}
-                      onChange={(e) => setQuickCustomLocation(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && quickCustomLocation.trim()) {
-                          e.preventDefault();
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => setShowLocationQuickPicker(false)}
+                  />
+                  <div className="absolute top-7 left-0 sm:left-12 z-30 bg-[#12141c] border border-emerald-500/40 rounded-xl p-2 shadow-2xl space-y-1.5 text-xs min-w-[220px] max-w-[calc(100vw-2rem)]">
+                    {LOCATION_OPTIONS.map((loc) => (
+                      <button
+                        key={loc}
+                        type="button"
+                        onClick={() => handleQuickUpdateLocation(loc)}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs cursor-pointer ${
+                          session.location === loc
+                            ? "bg-emerald-500 text-black font-black"
+                            : "text-gray-300 hover:bg-[#181b26]"
+                        }`}
+                      >
+                        {loc}
+                      </button>
+                    ))}
+                    <div className="pt-1 border-t border-[#262b3d] flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={quickCustomLocation}
+                        onChange={(e) => setQuickCustomLocation(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && quickCustomLocation.trim()) {
+                            e.preventDefault();
+                            void handleQuickUpdateLocation(quickCustomLocation.trim());
+                            setQuickCustomLocation("");
+                          }
+                        }}
+                        placeholder="其他場地（如：操場）..."
+                        className="flex-1 min-w-0 bg-[#181b26] border border-[#262b3d] rounded-lg px-2 py-1 text-xs text-white outline-none focus:border-lime-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!quickCustomLocation.trim()) return;
                           void handleQuickUpdateLocation(quickCustomLocation.trim());
                           setQuickCustomLocation("");
-                        }
-                      }}
-                      placeholder="其他場地（如：操場）..."
-                      className="flex-1 min-w-0 bg-[#181b26] border border-[#262b3d] rounded-lg px-2 py-1 text-xs text-white outline-none focus:border-lime-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!quickCustomLocation.trim()) return;
-                        void handleQuickUpdateLocation(quickCustomLocation.trim());
-                        setQuickCustomLocation("");
-                      }}
-                      className="px-2 py-1 rounded-lg bg-lime-500 text-black font-black text-[11px] shrink-0 cursor-pointer"
-                    >
-                      套用
-                    </button>
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-lime-500 text-black font-black text-[11px] shrink-0 cursor-pointer"
+                      >
+                        套用
+                      </button>
+                    </div>
                   </div>
-                </div>
+                </>
               )}
             </div>
           </div>
@@ -2571,12 +2631,13 @@ export default function WorkoutDetailPage({
         <div className="flex items-center gap-1.5 pt-0.5">
           <button
             type="button"
+            disabled={isFinishing}
             onClick={handleFinishWorkout}
-            className="flex-1 px-3 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shadow active:scale-95 cursor-pointer"
+            className="flex-1 px-3 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shadow active:scale-95 cursor-pointer"
             title="完成本次訓練並返回首頁"
           >
             <Check className="w-4 h-4 stroke-[3] shrink-0" />
-            <span className="whitespace-nowrap">完成訓練</span>
+            <span className="whitespace-nowrap">{isFinishing ? "處理中..." : "完成訓練"}</span>
           </button>
 
           {/* 頂部極簡手動啟動/查看休息計時按鈕 */}
@@ -2655,6 +2716,7 @@ export default function WorkoutDetailPage({
               value={sessionNotes}
               onChange={(e) => {
                 sessionNotesDirtyRef.current = true;
+                latestSessionNotesRef.current = e.target.value;
                 setSessionNotes(e.target.value);
               }}
               onBlur={() => handleSaveSessionNotes(sessionNotes)}
@@ -2692,9 +2754,9 @@ export default function WorkoutDetailPage({
               <button
                 type="button"
                 onClick={() => handleSaveSessionNotes(sessionNotes)}
-                className="text-[11px] font-bold text-amber-400 hover:text-amber-300 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer"
+                className="text-[11px] font-bold text-amber-400 hover:text-amber-300 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer"
               >
-                儲存備註
+                {sessionNotesSavedToast ? "已儲存 ✓" : "儲存備註"}
               </button>
             </div>
           </div>
@@ -2786,14 +2848,14 @@ export default function WorkoutDetailPage({
                       })()}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
                       {/* 換順序按鈕：當健身器材有人使用時可彈性調換 */}
                       <div className="flex items-center gap-0.5 bg-[#181b26] p-0.5 rounded-lg border border-[#262b3d]">
                         <button
                           type="button"
                           disabled={exIdx === 0}
                           onClick={() => handleMoveExercise(exIdx, "up")}
-                          className="p-1 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
+                          className="p-1.5 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
                           title="動作順序上移"
                         >
                           <ChevronUp className="w-3.5 h-3.5" />
@@ -2802,7 +2864,7 @@ export default function WorkoutDetailPage({
                           type="button"
                           disabled={exIdx === setsByExercise.length - 1}
                           onClick={() => handleMoveExercise(exIdx, "down")}
-                          className="p-1 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
+                          className="p-1.5 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
                           title="動作順序下移"
                         >
                           <ChevronDown className="w-3.5 h-3.5" />
@@ -2813,7 +2875,7 @@ export default function WorkoutDetailPage({
                       <button
                         type="button"
                         onClick={() => handleOpenSwapModal(exercise, exSets.map((s) => s.id), exSets[0]?.exercise_id)}
-                        className="p-1.5 bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
+                        className="p-1.5 sm:p-2 bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
                         title={`替換動作【${exercise?.name || "此動作"}】(保留已排組數)`}
                       >
                         <Repeat className="w-3.5 h-3.5" />
@@ -2828,7 +2890,7 @@ export default function WorkoutDetailPage({
                             exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : undefined)
                           )
                         }
-                        className="p-1.5 bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
+                        className="p-1.5 sm:p-2 bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
                         title={`刪除整個動作段落【${exercise?.name || "此動作"}】及所有組數`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -2874,12 +2936,12 @@ export default function WorkoutDetailPage({
                         } ${isRecentPR ? "animate-pulse ring-2 ring-amber-400 shadow-[0_0_28px_rgba(245,158,11,0.55)] scale-[1.01]" : ""}`}
                       >
                         {/* 主行：勾 + 序號 + 重量文字 + 右側按鈕 */}
-                        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
-                          {/* 打勾按鈕 — 加大為 w-7 h-7 提升健身房單手點擊體驗 */}
+                        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+                          {/* 打勾按鈕 — w-8 h-8 提升健身房單手點擊體驗 */}
                           <button
                             type="button"
                             onClick={() => handleToggleSetCompleted(s.id)}
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all cursor-pointer ${
                               isDone
                                 ? "bg-emerald-500 text-black border border-emerald-400 shadow"
                                 : isCurrent
@@ -2927,46 +2989,50 @@ export default function WorkoutDetailPage({
                               )}
                           </div>
 
-                          {/* 右側：完成標記（桌機） + 上下微調 + 編輯 + 刪除 */}
-                          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                          {/* 右側：完成標記（桌機/平板） + 上下微調（平板以上直接顯示，手機移入編輯避免誤刪） + 編輯 + 刪除 */}
+                          <div className="flex items-center gap-1.5 shrink-0">
                             {isCurrent && (
                               <button
                                 type="button"
                                 onClick={() => handleToggleSetCompleted(s.id)}
-                                className="hidden sm:flex bg-emerald-500 hover:bg-emerald-400 text-black px-2 py-0.5 rounded-lg text-xs font-black items-center gap-1 cursor-pointer active:scale-95 transition-all shadow"
+                                className="hidden sm:flex bg-emerald-500 hover:bg-emerald-400 text-black px-2 py-1 rounded-lg text-xs font-black items-center gap-1 cursor-pointer active:scale-95 transition-all shadow"
                               >
                                 <Check className="w-3 h-3 stroke-[3]" />
                                 <span>完成</span>
                               </button>
                             )}
+                            <div className="hidden sm:flex items-center gap-0.5 border-r border-[#262b3d] pr-1.5">
+                              <button
+                                type="button"
+                                disabled={!canMoveUp}
+                                onClick={() => handleMoveSet(s.id, "up")}
+                                className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
+                                title="此組上移"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canMoveDown}
+                                onClick={() => handleMoveSet(s.id, "down")}
+                                className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
+                                title="此組下移"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                             <button
                               type="button"
-                              disabled={!canMoveUp}
-                              onClick={() => handleMoveSet(s.id, "up")}
-                              className="text-gray-500 hover:text-white disabled:opacity-20 p-0.5 sm:p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
-                              title="此組上移"
-                            >
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!canMoveDown}
-                              onClick={() => handleMoveSet(s.id, "down")}
-                              className="text-gray-500 hover:text-white disabled:opacity-20 p-0.5 sm:p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed"
-                              title="此組下移"
-                            >
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
                               onClick={() => handleStartEditSet(s)}
-                              className="text-gray-400 hover:text-amber-400 p-1 sm:p-1.5 rounded-lg hover:bg-[#202533] transition-colors"
+                              className="text-gray-400 hover:text-amber-400 p-1.5 rounded-lg hover:bg-[#202533] transition-colors cursor-pointer"
                               title="修改此組"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleDeleteSet(s.id)}
-                              className="text-gray-400 hover:text-red-400 p-1 sm:p-1.5 rounded-lg hover:bg-red-950/30 transition-colors"
+                              className="text-gray-400 hover:text-red-400 p-1.5 rounded-lg hover:bg-red-950/30 transition-colors cursor-pointer"
                               title="刪除"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -3022,20 +3088,26 @@ export default function WorkoutDetailPage({
                       </div>
                     );
                   })}
-                  {/* 動作卡片底部：＋ 多做一組快速加組按鈕 */}
-                  {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && exSets.length > 0 && (
-                    <div className="pt-1.5 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => handleAddOneMoreSet(exSets[exSets.length - 1], exSets)}
-                        className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-sm"
-                        title="快速複製上一組的重量與次數加做一組"
-                      >
-                        <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                        <span>＋ 多做一組 ({exSets[exSets.length - 1].weight_kg}Kg x {exSets[exSets.length - 1].reps})</span>
-                      </button>
-                    </div>
-                  )}
+                  {/* 動作卡片底部：多做一組快速加組按鈕 */}
+                  {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && exSets.length > 0 && (() => {
+                    const lastSetInBlock = exSets[exSets.length - 1];
+                    const isBwEx = exercise?.weight_type === "bodyweight" || exercise?.name?.includes("自重");
+                    const labelWeight =
+                      isBwEx && lastSetInBlock.weight_kg === 0 ? "自身體重" : `${lastSetInBlock.weight_kg}Kg`;
+                    return (
+                      <div className="pt-1.5 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleAddOneMoreSet(lastSetInBlock, exSets)}
+                          className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-sm"
+                          title="快速複製上一組的重量與次數加做一組"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                          <span>多做一組 ({labelWeight} × {lastSetInBlock.reps})</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             );
@@ -3169,7 +3241,7 @@ export default function WorkoutDetailPage({
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h4 className="text-xs font-black text-gray-300 uppercase tracking-wider flex items-center gap-1.5 min-w-0">
               <Plus className="w-4 h-4 text-emerald-400 stroke-[3] shrink-0" />
-              <span>＋ 新增組數 (加碼或臨時加組)</span>
+              <span>新增組數 (加碼或臨時加組)</span>
             </h4>
 
             <button
@@ -3186,8 +3258,8 @@ export default function WorkoutDetailPage({
 
           {/* 部位篩選標籤 + 搜尋 */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-1.5 flex-wrap">
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0">
                 <button
                   type="button"
                   onClick={() => setDockMuscleFilter("default")}
@@ -3227,21 +3299,21 @@ export default function WorkoutDetailPage({
               </div>
 
               {/* 動作快速搜尋 */}
-              <div className="relative flex-1 sm:flex-initial min-w-[125px] max-w-[180px] sm:max-w-none">
+              <div className="relative w-full sm:w-40 shrink-0">
                 <input
                   type="text"
                   placeholder="搜尋動作..."
                   value={dockExerciseSearch}
                   onChange={(e) => setDockExerciseSearch(e.target.value)}
-                  className="w-full sm:w-32 bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-lg pl-2.5 pr-6 py-1 outline-none focus:border-emerald-500 placeholder-gray-500"
+                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-lg pl-2.5 pr-7 py-1.5 outline-none focus:border-emerald-500 placeholder-gray-500"
                 />
                 {dockExerciseSearch && (
                   <button
                     type="button"
                     onClick={() => setDockExerciseSearch("")}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-white cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
@@ -3654,12 +3726,14 @@ export default function WorkoutDetailPage({
                       <input
                         type="number"
                         step="any"
+                        inputMode="decimal"
                         placeholder="重量"
                         value={field.weight_kg ?? ""}
                         onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0;
+                          const raw = e.target.value;
+                          const val = raw === "" ? undefined : parseFloat(raw);
                           setInputSubFields((prev) =>
-                            prev.map((f, i) => (i === idx ? { ...f, weight_kg: val } : f))
+                            prev.map((f, i) => (i === idx ? { ...f, weight_kg: Number.isNaN(val as number) ? undefined : val } : f))
                           );
                         }}
                         className="w-16 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
@@ -3667,10 +3741,12 @@ export default function WorkoutDetailPage({
                       <span>Kg ×</span>
                       <input
                         type="number"
+                        inputMode="numeric"
                         placeholder="次數"
-                        value={field.reps}
+                        value={field.reps || ""}
                         onChange={(e) => {
-                          const val = parseInt(e.target.value, 10) || 0;
+                          const raw = e.target.value;
+                          const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
                           setInputSubFields((prev) =>
                             prev.map((f, i) => (i === idx ? { ...f, reps: val } : f))
                           );
@@ -3684,10 +3760,12 @@ export default function WorkoutDetailPage({
                       <span>輔助補</span>
                       <input
                         type="number"
+                        inputMode="numeric"
                         placeholder="次數"
-                        value={field.reps}
+                        value={field.reps || ""}
                         onChange={(e) => {
-                          const val = parseInt(e.target.value, 10) || 0;
+                          const raw = e.target.value;
+                          const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
                           setInputSubFields((prev) =>
                             prev.map((f, i) => (i === idx ? { ...f, reps: val } : f))
                           );
@@ -3762,7 +3840,7 @@ export default function WorkoutDetailPage({
               className="sm:col-span-2 bg-[#181b26] hover:bg-[#202533] border border-emerald-500/40 text-emerald-300 disabled:opacity-40 font-bold py-3.5 rounded-xl transition-all active:scale-[0.98] text-sm flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed shadow-sm"
             >
               <Plus className="w-4 h-4 stroke-[3]" />
-              <span>＋ 加入此組至紀錄</span>
+              <span>加入此組至紀錄</span>
             </button>
 
             <button
@@ -3783,11 +3861,12 @@ export default function WorkoutDetailPage({
       <div className="pt-2 pb-8 space-y-2">
         <button
           type="button"
+          disabled={isFinishing}
           onClick={handleFinishWorkout}
-          className="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-black py-4 rounded-2xl shadow-2xl transition-all active:scale-[0.98] text-base sm:text-lg flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black font-black py-4 rounded-2xl shadow-2xl transition-all active:scale-[0.98] text-base sm:text-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <Check className="w-5 h-5 stroke-[3]" />
-          <span>完成本次訓練並儲存 (返回日誌)</span>
+          <span>{isFinishing ? "正在儲存訓練..." : "完成本次訓練並儲存 (返回日誌)"}</span>
         </button>
         <p className="text-center text-xs text-gray-400 font-medium">
           點擊後自動儲存所有組數進度並同步雲端，返回訓練日誌首頁
@@ -3796,8 +3875,14 @@ export default function WorkoutDetailPage({
 
       {/* 修改單組 Modal (包含多欄位編輯，層級拉高至 z-[60] 確保絕不被任何懸浮條遮擋) */}
       {editingSet && (
-        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setEditingSet(null)}
+        >
+          <div
+            className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
               <h3 className="font-bold text-white text-sm">修改第 #{editingSet.set_order} 組紀錄</h3>
               <button onClick={() => setEditingSet(null)} className="text-gray-400 hover:text-white">
@@ -3940,22 +4025,26 @@ export default function WorkoutDetailPage({
                         <input
                           type="number"
                           step="any"
+                          inputMode="decimal"
                           value={field.weight_kg ?? ""}
                           onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, weight_kg: val } : f)));
+                            const raw = e.target.value;
+                            const val = raw === "" ? undefined : parseFloat(raw);
+                            setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, weight_kg: Number.isNaN(val as number) ? undefined : val } : f)));
                           }}
-                          className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
+                          className="w-16 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
                         />
                         <span>Kg ×</span>
                         <input
                           type="number"
-                          value={field.reps}
+                          inputMode="numeric"
+                          value={field.reps || ""}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value, 10) || 0;
+                            const raw = e.target.value;
+                            const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
                             setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, reps: val } : f)));
                           }}
-                          className="w-12 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
+                          className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
                         />
                         <span>下</span>
                       </div>
@@ -3964,12 +4053,14 @@ export default function WorkoutDetailPage({
                         <span>補</span>
                         <input
                           type="number"
-                          value={field.reps}
+                          inputMode="numeric"
+                          value={field.reps || ""}
                           onChange={(e) => {
-                            const val = parseInt(e.target.value, 10) || 0;
+                            const raw = e.target.value;
+                            const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
                             setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, reps: val } : f)));
                           }}
-                          className="w-12 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
+                          className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
                         />
                         <span>下</span>
                       </div>
@@ -3986,6 +4077,39 @@ export default function WorkoutDetailPage({
                 </div>
               ))}
             </div>
+
+            {/* 組數順序調整 (方便手機單手操作，不受主列窄寬擠壓) */}
+            {(() => {
+              const blk = setsByExercise.find((b) => b.sets.some((s) => s.id === editingSet.id));
+              if (!blk || blk.sets.length <= 1) return null;
+              const idxInBlk = blk.sets.findIndex((s) => s.id === editingSet.id);
+              const isW = isWarmupOrActivation(editingSet);
+              const canUp = idxInBlk > 0 && isW === isWarmupOrActivation(blk.sets[idxInBlk - 1]);
+              const canDown = idxInBlk < blk.sets.length - 1 && isW === isWarmupOrActivation(blk.sets[idxInBlk + 1]);
+              if (!canUp && !canDown) return null;
+              return (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={!canUp}
+                    onClick={() => void handleMoveSet(editingSet.id, "up")}
+                    className="py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>上移一組</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canDown}
+                    onClick={() => void handleMoveSet(editingSet.id, "down")}
+                    className="py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>下移一組</span>
+                  </button>
+                </div>
+              );
+            })()}
 
             {sets.length > 1 && editingSet.id !== [...sets].sort((a, b) => a.set_order - b.set_order).pop()?.id && (
               <button
@@ -4017,8 +4141,14 @@ export default function WorkoutDetailPage({
 
       {/* Markdown 檢視 Modal */}
       {showMarkdownModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-lg w-full p-5 space-y-3 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setShowMarkdownModal(false)}
+        >
+          <div
+            className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-2">
               <h3 className="font-bold text-white text-sm">Markdown 格式日誌</h3>
               <button onClick={() => setShowMarkdownModal(false)} className="text-gray-400 hover:text-white">
@@ -4059,8 +4189,18 @@ export default function WorkoutDetailPage({
 
       {/* 替換動作 Modal (現場器材有人在用時一鍵替換) */}
       {showSwapModal && swapSourceExercise && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-md w-full p-5 space-y-3.5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => {
+            setShowSwapModal(false);
+            setSwapSourceExercise(null);
+            setSwapTargetSetIds([]);
+          }}
+        >
+          <div
+            className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
               <div>
                 <h3 className="font-bold text-white text-sm flex items-center gap-1.5">
@@ -4217,8 +4357,14 @@ export default function WorkoutDetailPage({
       {showExitModal && (() => {
         const allSetsChecked = sets.length > 0 && sets.every((s) => isSetCompleted(s, session.date));
         return (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          onClick={() => setShowExitModal(false)}
+        >
+          <div
+            className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between border-b border-[#262b3d] pb-3">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
@@ -4262,8 +4408,9 @@ export default function WorkoutDetailPage({
                 <>
                   <button
                     type="button"
+                    disabled={isFinishing}
                     onClick={handleCompleteSessionQuick}
-                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
+                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 disabled:opacity-50 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
                   >
                     <div>
                       <span className="text-xs font-black text-emerald-300 block">
@@ -4278,8 +4425,9 @@ export default function WorkoutDetailPage({
 
                   <button
                     type="button"
+                    disabled={isFinishing}
                     onClick={handleSaveAsDraftAndExit}
-                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
+                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-50 border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
                   >
                     <div>
                       <span className="text-xs font-bold text-amber-300 block">
@@ -4296,8 +4444,9 @@ export default function WorkoutDetailPage({
                 <>
                   <button
                     type="button"
+                    disabled={isFinishing}
                     onClick={handleSaveAsDraftAndExit}
-                    className="w-full text-left p-3.5 rounded-xl bg-amber-950/40 hover:bg-amber-900/50 border border-amber-500/50 transition-all flex items-center justify-between group cursor-pointer shadow-lg"
+                    className="w-full text-left p-3.5 rounded-xl bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 border border-amber-500/50 transition-all flex items-center justify-between group cursor-pointer shadow-lg"
                   >
                     <div>
                       <span className="text-xs font-black text-amber-300 block">
@@ -4312,8 +4461,9 @@ export default function WorkoutDetailPage({
 
                   <button
                     type="button"
+                    disabled={isFinishing}
                     onClick={handleAbandonSessionAndExit}
-                    className="w-full text-left p-2.5 rounded-xl bg-red-950/20 hover:bg-red-950/50 border border-red-500/30 transition-all flex items-center justify-between group cursor-pointer"
+                    className="w-full text-left p-2.5 rounded-xl bg-red-950/20 hover:bg-red-950/50 disabled:opacity-50 border border-red-500/30 transition-all flex items-center justify-between group cursor-pointer"
                   >
                     <div>
                       <span className="text-[11px] font-bold text-red-400 block">放棄並刪除本次訓練</span>
@@ -4326,8 +4476,9 @@ export default function WorkoutDetailPage({
                 <>
                   <button
                     type="button"
+                    disabled={isFinishing}
                     onClick={handlePruneAndFinish}
-                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
+                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 disabled:opacity-50 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
                   >
                     <div>
                       <span className="text-xs font-black text-emerald-300 block">
@@ -4342,8 +4493,9 @@ export default function WorkoutDetailPage({
 
                   <button
                     type="button"
+                    disabled={isFinishing}
                     onClick={handleSaveAsDraftAndExit}
-                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
+                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-50 border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
                   >
                     <div>
                       <span className="text-xs font-bold text-amber-300 block">
@@ -4373,8 +4525,14 @@ export default function WorkoutDetailPage({
 
       {/* 完成訓練確認 Modal (有未完成組數時) */}
       {showFinishModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          onClick={() => setShowFinishModal(false)}
+        >
+          <div
+            className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between border-b border-[#262b3d] pb-3">
               <div className="flex items-center gap-2">
                 <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
@@ -4403,8 +4561,9 @@ export default function WorkoutDetailPage({
             <div className="space-y-2 pt-1">
               <button
                 type="button"
+                disabled={isFinishing}
                 onClick={handlePruneAndFinish}
-                className="w-full text-left p-3 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer"
+                className="w-full text-left p-3 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 disabled:opacity-50 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer"
               >
                 <div>
                   <div className="flex items-center gap-1.5">
@@ -4424,8 +4583,9 @@ export default function WorkoutDetailPage({
 
               <button
                 type="button"
+                disabled={isFinishing}
                 onClick={handleMarkAllCompletedAndFinish}
-                className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
+                className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-50 border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
               >
                 <div>
                   <span className="text-xs font-bold text-gray-200 block">
@@ -4452,8 +4612,8 @@ export default function WorkoutDetailPage({
 
       {/* 🎉 訓練圓滿完成戰報 Modal */}
       {showCelebrationSummaryModal && summaryReportData && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in zoom-in-95 duration-200">
-          <div className="bg-gradient-to-b from-[#131d17] via-[#10141c] to-[#0c0e14] border-2 border-emerald-500/60 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(16,185,129,0.25)] relative overflow-hidden">
+        <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-gradient-to-b from-[#131d17] via-[#10141c] to-[#0c0e14] border-2 border-emerald-500/60 rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-6 space-y-5 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(16,185,129,0.25)] relative">
             {/* 慶祝綠色光暈 */}
             <div className="absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-64 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
 
@@ -4535,15 +4695,15 @@ export default function WorkoutDetailPage({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     const txt = formatSessionToPlainText(
                       session!,
                       sets,
                       exercises,
                       computedMonthlyIndex ?? session?.monthly_index
                     );
-                    navigator.clipboard.writeText(txt);
-                    setSummaryCopyToast("✅ 已複製純文字戰報！可直接貼上至 LINE 或社群");
+                    const ok = await copyTextToClipboard(txt);
+                    setSummaryCopyToast(ok ? "✅ 已複製純文字戰報！可直接貼上至 LINE 或社群" : "複製失敗，請手動複製");
                     setTimeout(() => setSummaryCopyToast(null), 2500);
                   }}
                   className="py-2.5 px-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
@@ -4554,15 +4714,15 @@ export default function WorkoutDetailPage({
 
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     const md = formatSessionToMarkdown(
                       session!,
                       sets,
                       exercises,
                       computedMonthlyIndex ?? session?.monthly_index
                     );
-                    navigator.clipboard.writeText(md);
-                    setSummaryCopyToast("✅ 已複製 Markdown 日誌！");
+                    const ok = await copyTextToClipboard(md);
+                    setSummaryCopyToast(ok ? "✅ 已複製 Markdown 日誌！" : "複製失敗，請手動複製");
                     setTimeout(() => setSummaryCopyToast(null), 2500);
                   }}
                   className="py-2.5 px-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
@@ -4588,9 +4748,9 @@ export default function WorkoutDetailPage({
         </div>
       )}
 
-      {/* 🏆 PR 突破個人紀錄即時高光慶祝橫幅 (自動浮現 5.5 秒或手動關閉) */}
+      {/* 🏆 PR 突破個人紀錄即時高光慶祝橫幅 (自動浮現 5.5 秒或手動關閉，支援 iOS Safe Area) */}
       {prCelebration && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-sm animate-in zoom-in-95 duration-200">
+        <div className="fixed top-[calc(4.25rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-[55] w-[92%] max-w-sm animate-in zoom-in-95 duration-200">
           <div className="bg-gradient-to-b from-[#241a06] via-[#1a1408] to-[#120e06] border-2 border-amber-400/90 backdrop-blur-md rounded-2xl p-4 shadow-2xl shadow-amber-500/30 space-y-2 text-center relative overflow-hidden">
             {/* 金色光暈背板 */}
             <div className="absolute -top-10 left-1/2 -translate-x-1/2 w-48 h-48 bg-amber-400/15 rounded-full blur-2xl pointer-events-none" />
@@ -4638,8 +4798,14 @@ export default function WorkoutDetailPage({
 
       {/* ✏️ 修改訓練標題與場次資訊 Modal */}
       {showEditSessionModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          onClick={() => setShowEditSessionModal(false)}
+        >
+          <div
+            className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
               <h3 className="font-bold text-white text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-amber-400" />
@@ -4673,7 +4839,7 @@ export default function WorkoutDetailPage({
                     type="date"
                     value={editDate}
                     onChange={(e) => setEditDate(e.target.value)}
-                    className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2 outline-none focus:border-amber-400"
+                    className="w-full min-w-0 max-w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2 outline-none focus:border-amber-400"
                   />
                 </div>
                 <div>
@@ -4756,8 +4922,14 @@ export default function WorkoutDetailPage({
 
       {/* 現場自訂建立新動作 Modal (隨時自訂啞鈴側平舉等新器材/動作) */}
       {showNewExerciseModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          onClick={() => setShowNewExerciseModal(false)}
+        >
+          <div
+            className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-3">
               <div className="flex items-center gap-2">
                 <Plus className="w-5 h-5 text-emerald-400 stroke-[3]" />

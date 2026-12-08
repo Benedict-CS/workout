@@ -113,8 +113,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     })();
 
+    const handleUnauthorized = () => {
+      if (cancelled) return;
+      clearLegacyAuthStorage();
+      clearCloudMemoryCache();
+      setAuthHint(false);
+      startTransition(() => {
+        setUser(null);
+        setIsAuthenticated(false);
+        setIsLoading(false);
+      });
+    };
+    window.addEventListener("workout:unauthorized", handleUnauthorized);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("workout:unauthorized", handleUnauthorized);
     };
   }, []);
 

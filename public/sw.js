@@ -1,4 +1,4 @@
-const CACHE_NAME = "workout-pwa-v19";
+const CACHE_NAME = "workout-pwa-v20";
 const STATIC_CACHE_NAME = "workout-static-v1";
 const PRECACHE_URLS = [
   "/",

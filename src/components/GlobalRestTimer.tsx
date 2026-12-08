@@ -61,6 +61,7 @@ export function GlobalRestTimer() {
 
         clearFinishTimeout();
         finishTimeoutRef.current = setTimeout(() => {
+          localStorage.removeItem("workout_timer_info");
           setIsFinished(false);
           setRemaining(null);
           hasAlertedRef.current = false;
@@ -137,6 +138,7 @@ export function GlobalRestTimer() {
     e.stopPropagation();
     clearFinishTimeout();
     localStorage.removeItem("workout_timer_end");
+    localStorage.removeItem("workout_timer_info");
     setRemaining(null);
     setIsFinished(false);
     hasAlertedRef.current = false;
@@ -152,7 +154,7 @@ export function GlobalRestTimer() {
   return (
     <aside
       aria-label="全域組間休息計時器"
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none"
+      className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none"
     >
       {isFinished ? (
         <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0b1f14]/98 border border-emerald-400 backdrop-blur-md rounded-full px-3.5 py-1.5 shadow-2xl shadow-emerald-500/20 text-white select-none animate-pulse">

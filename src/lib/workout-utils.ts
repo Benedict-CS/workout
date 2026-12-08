@@ -1,4 +1,4 @@
-import type { WorkoutSession, SetItem, Exercise, InBodyRecord } from "./types";
+import type { WorkoutSession, SetItem, Exercise, InBodyRecord, BodyWeightRecord } from "./types";
 import { generateWarmupPlan } from "./calc";
 
 export function getPrimaryMuscle(
@@ -851,5 +851,25 @@ export function getLocalDateString(date: Date = new Date()): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * 依日期正序取得最新一筆有效體重 (kg)，確保補登過去日期體重時不會覆蓋最新基準體重
+ */
+export function getLatestBodyWeightKg(
+  records: Array<Pick<BodyWeightRecord, "date" | "weight_kg">>
+): number | null {
+  const valid = records
+    .filter(
+      (b) =>
+        b &&
+        typeof b.date === "string" &&
+        b.date.length > 0 &&
+        typeof b.weight_kg === "number" &&
+        isFinite(b.weight_kg) &&
+        b.weight_kg > 0
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return valid.length > 0 ? valid[valid.length - 1].weight_kg : null;
 }
 
