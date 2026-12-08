@@ -19,6 +19,17 @@ const INBODY_ID_PREFIX = "__inbody__:";
 const META_BW_GROUP = "__meta_bw__";
 const META_INBODY_GROUP = "__meta_inbody__";
 
+function handleUnauthorizedResponse() {
+  clearCloudMemoryCache();
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.removeItem("workout_auth_ok_v1");
+      localStorage.removeItem("workout_auth_hint_user");
+    } catch {}
+    window.dispatchEvent(new Event("workout:unauthorized"));
+  }
+}
+
 async function cloudGet<T = any>(params: Record<string, string>): Promise<T> {
   const qs = new URLSearchParams(params).toString();
   const res = await fetch(`/api/cloud?${qs}`, {
@@ -27,6 +38,9 @@ async function cloudGet<T = any>(params: Record<string, string>): Promise<T> {
     cache: "no-store",
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    handleUnauthorizedResponse();
+  }
   if (!res.ok) {
     throw new Error(data?.error || `雲端讀取失敗 (HTTP ${res.status})`);
   }
@@ -41,6 +55,9 @@ async function cloudPost<T = any>(body: Record<string, any>): Promise<T> {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    handleUnauthorizedResponse();
+  }
   if (!res.ok) {
     throw new Error(data?.error || `雲端寫入失敗 (HTTP ${res.status})`);
   }

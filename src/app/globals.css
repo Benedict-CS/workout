@@ -28,8 +28,6 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   min-height: 100vh;
   min-height: 100dvh;
-  padding-top: var(--safe-top);
-  padding-bottom: calc(var(--safe-bottom) + 4.5rem);
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
   -webkit-tap-highlight-color: transparent;
@@ -49,17 +47,19 @@ input, textarea, select {
   touch-action: auto;
 }
 
-/* 徹底杜絕 iOS Safari 點擊輸入框自動縮放（小於 16px 會觸發強制 Auto-Zoom 破版） */
-@media (max-width: 640px) {
-  input,
-  select,
-  textarea {
-    font-size: 16px !important;
+/* 徹底杜絕 iOS / iPadOS Safari 點擊小於 16px 輸入框自動縮放（同時保留 text-lg/text-xl 大字體） */
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
+  input:not(.text-lg):not(.text-xl):not(.text-2xl),
+  select:not(.text-lg):not(.text-xl):not(.text-2xl),
+  textarea:not(.text-lg):not(.text-xl):not(.text-2xl) {
+    font-size: 16px;
   }
 }
 
-button {
-  /* 所有按鈕消除點擊延遲 */
+button,
+a,
+[role="button"] {
+  /* 所有按鈕與可點擊連結消除 300ms 點擊延遲 */
   touch-action: manipulation;
 }
 

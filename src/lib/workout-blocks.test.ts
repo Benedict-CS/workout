@@ -10,6 +10,7 @@ import {
   countSessionsByMuscle,
   findContiguousBlockSets,
   findLastRankMatchedBlock,
+  getLatestBodyWeightKg,
   getMuscleBadgeColor,
   getPrimaryMuscle,
   groupSetsIntoExerciseBlocks,
@@ -504,5 +505,16 @@ assert.equal(
   ),
   true
 );
+
+// 16. getLatestBodyWeightKg ignores invalid/out-of-order entries and picks chronologically latest date
+assert.equal(
+  getLatestBodyWeightKg([
+    { date: "2026-12-06", weight_kg: 64.2 },
+    { date: "2026-11-01", weight_kg: 62.0 },
+    { date: "2026-12-08", weight_kg: 0 },
+  ]),
+  64.2
+);
+assert.equal(getLatestBodyWeightKg([]), null);
 
 console.log("workout-blocks tests passed");

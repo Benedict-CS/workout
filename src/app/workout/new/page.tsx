@@ -109,6 +109,7 @@ function NewWorkoutForm() {
   const [clonePrevMenu, setClonePrevMenu] = useState(false);
   const [exercisesMap, setExercisesMap] = useState<Record<string, Exercise>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isEndingOld, setIsEndingOld] = useState(false);
   const [existingActiveSession, setExistingActiveSession] = useState<WorkoutSession | null>(null);
   const autoOtherForCardioRef = useRef(false);
 
@@ -229,12 +230,13 @@ function NewWorkoutForm() {
 
   // 結束舊場次並開新訓練
   async function handleEndExistingAndStartNew() {
-    if (!existingActiveSession) return;
+    if (!existingActiveSession || isEndingOld) return;
     const confirmed = window.confirm(
       `確定要結束進行中的【${existingActiveSession.target_muscle}】訓練，並在此開新場次嗎？`
     );
     if (!confirmed) return;
 
+    setIsEndingOld(true);
     try {
       await upsertCloudSession({
         ...existingActiveSession,
@@ -253,6 +255,8 @@ function NewWorkoutForm() {
     } catch (err) {
       console.error("結束舊訓練失敗:", err);
       alert("雲端結束舊訓練失敗，請檢查網路連線後重試");
+    } finally {
+      setIsEndingOld(false);
     }
   }
 
@@ -554,7 +558,7 @@ function NewWorkoutForm() {
   }
 
   return (
-    <div className="space-y-5 max-w-md mx-auto pt-1 pb-16">
+    <div className="space-y-5 max-w-lg mx-auto pt-1 pb-12">
       {/* 頂部標題 */}
       <div className="flex items-center gap-3">
         <Link
@@ -620,10 +624,11 @@ function NewWorkoutForm() {
             </Link>
             <button
               type="button"
+              disabled={isEndingOld}
               onClick={handleEndExistingAndStartNew}
-              className="w-full bg-[#181b26] hover:bg-rose-500/10 border border-[#262b3d] hover:border-rose-500/40 text-gray-300 hover:text-rose-300 text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+              className="w-full bg-[#181b26] hover:bg-rose-500/10 disabled:opacity-50 border border-[#262b3d] hover:border-rose-500/40 text-gray-300 hover:text-rose-300 text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
             >
-              <span>結束舊場次開新訓練</span>
+              <span>{isEndingOld ? "處理中..." : "結束舊場次開新訓練"}</span>
             </button>
           </div>
         </div>
@@ -646,7 +651,7 @@ function NewWorkoutForm() {
               ].map((pill) => {
                 const targetD = new Date();
                 targetD.setDate(targetD.getDate() - pill.offset);
-                const str = `${targetD.getFullYear()}-${(targetD.getMonth() + 1).toString().padStart(2, "0")}-${targetD.getDate().toString().padStart(2, "0")}`;
+                const str = getLocalDateString(targetD);
                 const isActive = date === str;
                 return (
                   <button
@@ -669,7 +674,7 @@ function NewWorkoutForm() {
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="w-full bg-[#0b0d14] border border-[#262b3d] text-white text-sm font-medium rounded-xl p-3 focus:border-emerald-500 outline-none transition-colors"
+            className="w-full min-w-0 max-w-full bg-[#0b0d14] border border-[#262b3d] text-white text-sm font-medium rounded-xl p-3 focus:border-emerald-500 outline-none transition-colors"
           />
         </div>
 

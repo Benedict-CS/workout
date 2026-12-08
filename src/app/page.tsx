@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { fetchCloudSnapshot } from "@/lib/db/cloud";
 import { deleteSessionAndReconcile } from "@/lib/db/crud";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
 import { PWAInstallBanner } from "@/components/PWAInstallBanner";
 import {
@@ -60,6 +61,7 @@ interface MonthGroupData {
 
 export default function HomePage() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [monthGroups, setMonthGroups] = useState<MonthGroupData[]>([]);
   const [sessionSetsMap, setSessionSetsMap] = useState<Record<string, SetItem[]>>({});
   const [exercises, setExercises] = useState<Exercise[]>([]);
@@ -78,15 +80,12 @@ export default function HomePage() {
       monthGroups.flatMap((g) => g.sessions.map((s) => s.date))
     );
 
-    const todayStr = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, "0")}-${now.getDate().toString().padStart(2, "0")}`;
+    const todayStr = getLocalDateString(now);
 
     for (let i = 0; i < 7; i++) {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
-      const y = d.getFullYear();
-      const m = (d.getMonth() + 1).toString().padStart(2, "0");
-      const day = d.getDate().toString().padStart(2, "0");
-      const dateStr = `${y}-${m}-${day}`;
+      const dateStr = getLocalDateString(d);
       weekDates.push({
         dateStr,
         dayLabel: labels[i],
@@ -191,6 +190,7 @@ export default function HomePage() {
 
   const loadData = useCallback(async () => {
     try {
+      setLoadError(null);
       const snap = await fetchCloudSnapshot();
 
       const allEx = snap.exercises;
@@ -279,8 +279,9 @@ export default function HomePage() {
       }
       setSelectedMonthIndex(targetIdx);
       setMonthGroups(groups);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to load dashboard data:", err);
+      setLoadError(err?.message || "無法連線至雲端資料庫，請確認網路連線後重試");
     } finally {
       setLoading(false);
     }
@@ -320,7 +321,7 @@ export default function HomePage() {
     }
   }
 
-  function handleCopyMarkdown(e: React.MouseEvent, session: WorkoutSession) {
+  async function handleCopyMarkdown(e: React.MouseEvent, session: WorkoutSession) {
     e.preventDefault();
     e.stopPropagation();
     const sets = sessionSetsMap[session.id] || [];
@@ -331,12 +332,16 @@ export default function HomePage() {
       monthly_index: computedIdx,
     };
     const md = formatSessionToMarkdown(sessionWithComputedTitle, sets, exercises);
-    navigator.clipboard.writeText(md);
-    setCopyToast(`已複製【${cleanSessionTitle(session.display_title, session.target_muscle, computedIdx)}】完整 Markdown！`);
+    const copied = await copyTextToClipboard(md);
+    setCopyToast(
+      copied
+        ? `已複製【${cleanSessionTitle(session.display_title, session.target_muscle, computedIdx)}】完整 Markdown！`
+        : "複製失敗，請進入訓練頁面手動複製"
+    );
     setTimeout(() => setCopyToast(null), 2000);
   }
 
-  function handleCopyPlainText(e: React.MouseEvent, session: WorkoutSession) {
+  async function handleCopyPlainText(e: React.MouseEvent, session: WorkoutSession) {
     e.preventDefault();
     e.stopPropagation();
     const sets = sessionSetsMap[session.id] || [];
@@ -347,8 +352,12 @@ export default function HomePage() {
       monthly_index: computedIdx,
     };
     const text = formatSessionToPlainText(sessionWithComputedTitle, sets, exercises);
-    navigator.clipboard.writeText(text);
-    setCopyToast(`已複製【${cleanSessionTitle(session.display_title, session.target_muscle, computedIdx)}】簡潔純文字！`);
+    const copied = await copyTextToClipboard(text);
+    setCopyToast(
+      copied
+        ? `已複製【${cleanSessionTitle(session.display_title, session.target_muscle, computedIdx)}】簡潔純文字！`
+        : "複製失敗，請進入訓練頁面手動複製"
+    );
     setTimeout(() => setCopyToast(null), 2000);
   }
 
@@ -361,12 +370,34 @@ export default function HomePage() {
     );
   }
 
-  const allCurrentExpanded = currentGroup
-    ? currentGroup.sessions.every((s) => expandedSessionIds.has(s.id))
-    : false;
+  if (loadError && monthGroups.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[55vh] text-center space-y-3 max-w-md mx-auto px-4">
+        <p className="text-sm font-bold text-red-300">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            void loadData();
+          }}
+          className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black cursor-pointer active:scale-95"
+        >
+          重新載入
+        </button>
+      </div>
+    );
+  }
+
+  const visibleSessions = currentGroup
+    ? currentGroup.sessions.filter((s) =>
+        selectedMuscleFilter === "all" ? true : s.target_muscle.includes(selectedMuscleFilter)
+      )
+    : [];
+  const allCurrentExpanded =
+    visibleSessions.length > 0 && visibleSessions.every((s) => expandedSessionIds.has(s.id));
 
   return (
-    <div className="space-y-4 pb-24">
+    <div className="space-y-4 pb-16 max-w-2xl mx-auto">
       {/* 複製提示 Toast */}
       {copyToast && (
         <div className="bg-emerald-500 text-black px-4 py-2 rounded-xl text-xs font-black shadow-2xl flex items-center gap-2 animate-in fade-in duration-150">
@@ -380,7 +411,7 @@ export default function HomePage() {
 
       {/* 📅 本週訓練規律度 (Consistency Tracker) */}
       <section className="bg-gradient-to-r from-[#11141e] via-[#141824] to-[#11141e] border border-[#262b3d] rounded-2xl p-3 sm:p-3.5 shadow-sm space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between flex-wrap gap-1.5">
           <div className="flex items-center gap-1.5">
             <Flame className="w-4 h-4 text-amber-400 shrink-0" />
             <span className="text-xs font-black text-gray-200">本週訓練節奏</span>
@@ -497,34 +528,40 @@ export default function HomePage() {
               <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
             </button>
 
-            {/* 快速切換月份下拉選單 (點選即跳轉，鎖定操作) */}
+            {/* 快速切換月份下拉選單 (點選即跳轉，點擊外部自動關閉) */}
             {showMonthDropdown && (
-              <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 bg-[#181b26] border border-[#262b3d] rounded-2xl p-2 shadow-2xl min-w-[170px] space-y-1">
-                {monthGroups.map((mg, idx) => {
-                  const isCur = idx === selectedMonthIndex;
-                  return (
-                    <button
-                      key={mg.monthKey}
-                      type="button"
-                      onClick={() => {
-                        setSelectedMonthIndex(idx);
-                        selectedMonthKeyRef.current = mg.monthKey;
-                        setShowMonthDropdown(false);
-                      }}
-                      className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between cursor-pointer transition-colors ${
-                        isCur
-                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                          : "text-gray-300 hover:bg-[#202533]"
-                      }`}
-                    >
-                      <span>{mg.monthTitle}</span>
-                      <span className="text-[10px] text-gray-400 font-normal">
-                        {mg.stats.total} 場
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setShowMonthDropdown(false)}
+                />
+                <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 bg-[#181b26] border border-[#262b3d] rounded-2xl p-2 shadow-2xl min-w-[180px] max-h-64 overflow-y-auto space-y-1">
+                  {monthGroups.map((mg, idx) => {
+                    const isCur = idx === selectedMonthIndex;
+                    return (
+                      <button
+                        key={mg.monthKey}
+                        type="button"
+                        onClick={() => {
+                          setSelectedMonthIndex(idx);
+                          selectedMonthKeyRef.current = mg.monthKey;
+                          setShowMonthDropdown(false);
+                        }}
+                        className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between cursor-pointer transition-colors ${
+                          isCur
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                            : "text-gray-300 hover:bg-[#202533]"
+                        }`}
+                      >
+                        <span>{mg.monthTitle}</span>
+                        <span className="text-[10px] text-gray-400 font-normal">
+                          {mg.stats.total} 場
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
             )}
 
             <span className="text-xs text-gray-400 mt-0.5">
@@ -554,7 +591,7 @@ export default function HomePage() {
             className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3 sm:p-4 space-y-3.5 shadow-md transition-all"
           >
             {/* 該月統計：部位頻率 + 該月 3 項最高重量 (直觀看每個月力量進步) */}
-            <div className="grid grid-cols-2 gap-2 sm:gap-2.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               {/* 部位頻率 */}
               <div className="bg-[#181b26] p-2 sm:p-3 rounded-xl border border-[#262b3d]/70 space-y-1.5 min-w-0">
                 <span className="text-[11px] sm:text-xs text-gray-300 font-bold block">
@@ -622,13 +659,15 @@ export default function HomePage() {
                 <span className="text-[13px] sm:text-sm font-bold text-gray-300">
                   訓練日誌清單 ({currentGroup.sessions.length} 場)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => toggleExpandAll(currentGroup.sessions)}
-                  className="text-xs text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer"
-                >
-                  {allCurrentExpanded ? "全部收合" : "全部展開"}
-                </button>
+                {visibleSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleExpandAll(visibleSessions)}
+                    className="text-xs text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer py-1 px-1.5"
+                  >
+                    {allCurrentExpanded ? "全部收合" : "全部展開"}
+                  </button>
+                )}
               </div>
 
               {/* 部位快速篩選 Pills (全部 / 胸 / 背 / 腿 / 肩 / 游泳 / 有氧) */}
@@ -799,12 +838,12 @@ export default function HomePage() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 mt-0.5">
+                        <div className="flex items-center gap-1 shrink-0 mt-0.5">
                           {/* 一鍵複製整場訓練純文字 (僅桌機顯示於收合列，手機保留於展開詳情) */}
                           <button
                             type="button"
                             onClick={(e) => handleCopyPlainText(e, sess)}
-                            className="hidden sm:inline-flex p-1.5 text-gray-400 hover:text-cyan-400 hover:bg-[#262b3d] rounded transition-all cursor-pointer"
+                            className="hidden sm:inline-flex p-1.5 text-gray-400 hover:text-cyan-400 hover:bg-[#262b3d] rounded-lg transition-all cursor-pointer"
                             title="一鍵複製此場簡潔純文字 (適合 LINE / 微信)"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
@@ -814,7 +853,7 @@ export default function HomePage() {
                           <button
                             type="button"
                             onClick={(e) => handleCopyMarkdown(e, sess)}
-                            className="p-1 sm:p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-[#262b3d] rounded transition-all cursor-pointer"
+                            className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-[#262b3d] rounded-lg transition-all cursor-pointer"
                             title="一鍵複製此場完整訓練紀錄 (含所有動作與組數)"
                           >
                             <Copy className="w-3.5 h-3.5" />
@@ -824,7 +863,7 @@ export default function HomePage() {
                           <button
                             type="button"
                             onClick={(e) => handleDeleteSession(e, sess)}
-                            className="p-1 sm:p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-950/40 rounded transition-all cursor-pointer"
+                            className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-950/40 rounded-lg transition-all cursor-pointer"
                             title="刪除此場訓練"
                           >
                             <Trash2 className="w-3.5 h-3.5" />

@@ -231,6 +231,8 @@ function getMuscleTheme(muscle: string) {
 
 export default function ExercisesPage() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isSavingEx, setIsSavingEx] = useState(false);
   const [stats, setStats] = useState<ExerciseStat[]>([]);
   const [search, setSearch] = useState("");
   const [selectedMuscle, setSelectedMuscle] = useState<MuscleTab>("全部");
@@ -257,7 +259,14 @@ export default function ExercisesPage() {
   // 槓鈴片配重 & 熱身組試算器 Modal
   const [showCalculator, setShowCalculator] = useState(false);
   const [calcTargetWeight, setCalcTargetWeight] = useState<number>(60);
+  const [calcTargetWeightText, setCalcTargetWeightText] = useState<string>("60");
   const [calcBarWeight, setCalcBarWeight] = useState<number>(20);
+
+  function setCalculatorWeight(weight: number) {
+    const clean = Math.max(0, Math.round(weight * 10) / 10);
+    setCalcTargetWeight(clean);
+    setCalcTargetWeightText(String(clean));
+  }
 
   // 動作歷史做組軌跡 Modal
   const [viewingHistoryEx, setViewingHistoryEx] = useState<Exercise | null>(null);
@@ -321,6 +330,7 @@ export default function ExercisesPage() {
   async function loadData(showSpinner = false) {
     if (showSpinner) setLoading(true);
     try {
+      setLoadError(null);
       const snap = await fetchCloudSnapshot();
       const rawExList = snap.exercises.filter(
         (e) => !e.deleted_at && !HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)
@@ -447,8 +457,9 @@ export default function ExercisesPage() {
     });
 
     setStats(calculated);
-    } catch (err) {
+    } catch (err: any) {
       console.error("載入動作庫失敗:", err);
+      setLoadError(err?.message || "無法載入動作庫，請檢查網路後重試");
     } finally {
       setLoading(false);
     }
@@ -516,8 +527,9 @@ export default function ExercisesPage() {
 
   // 儲存新增自訂動作
   async function handleCreateExercise() {
-    if (!newName.trim()) return;
+    if (!newName.trim() || isSavingEx) return;
 
+    setIsSavingEx(true);
     const newEx: Exercise = {
       id: `custom-ex-${Date.now()}`,
       name: newName.trim(),
@@ -538,6 +550,8 @@ export default function ExercisesPage() {
       await loadData();
     } catch (err: any) {
       alert(`雲端新增動作失敗：${err?.message || err}`);
+    } finally {
+      setIsSavingEx(false);
     }
   }
 
@@ -552,8 +566,9 @@ export default function ExercisesPage() {
 
   // 儲存編輯更新
   async function handleSaveEdit() {
-    if (!editingEx || !editName.trim()) return;
+    if (!editingEx || !editName.trim() || isSavingEx) return;
 
+    setIsSavingEx(true);
     const updated: Exercise = {
       ...editingEx,
       name: editName.trim(),
@@ -570,6 +585,8 @@ export default function ExercisesPage() {
       await loadData();
     } catch (err: any) {
       alert(`雲端更新動作失敗：${err?.message || err}`);
+    } finally {
+      setIsSavingEx(false);
     }
   }
 
@@ -637,7 +654,19 @@ export default function ExercisesPage() {
   }, [stats, onlyFavorites, selectedMuscle, search, sortMode]);
 
   return (
-    <div className="space-y-4 pb-28 max-w-2xl mx-auto">
+    <div className="space-y-4 pb-16 max-w-2xl mx-auto">
+      {loadError && (
+        <div className="bg-red-500/15 border border-red-500/40 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs text-red-300">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadData(true)}
+            className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 font-bold shrink-0 cursor-pointer"
+          >
+            重試
+          </button>
+        </div>
+      )}
       {/* 頂部導航列 */}
       <div className="flex items-center justify-between">
         <Link
@@ -1019,7 +1048,7 @@ export default function ExercisesPage() {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setCalcTargetWeight(item.maxWeight);
+                                setCalculatorWeight(item.maxWeight);
                                 setShowCalculator(true);
                               }}
                               className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/40 transition-colors cursor-pointer"
@@ -1087,11 +1116,11 @@ export default function ExercisesPage() {
       {/* 新增動作 Modal */}
       {showAddModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
           onClick={() => setShowAddModal(false)}
         >
           <div
-            className="bg-[#121520] border border-emerald-500/40 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+            className="bg-[#121520] border border-emerald-500/40 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-5 space-y-4 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-3">
@@ -1159,10 +1188,11 @@ export default function ExercisesPage() {
                   {WEIGHT_TYPE_CONFIGS.map((cfg) => {
                     const isSelected = newWeightType === cfg.value;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={cfg.value}
                         onClick={() => setNewWeightType(cfg.value)}
-                        className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
+                        className={`w-full text-left p-2.5 rounded-xl border cursor-pointer transition-all ${
                           isSelected
                             ? "bg-emerald-500/15 border-emerald-500 text-white shadow-sm ring-1 ring-emerald-500/30"
                             : "bg-[#181b26] border-[#262b3d] text-gray-400 hover:border-gray-500 hover:text-gray-300"
@@ -1180,7 +1210,7 @@ export default function ExercisesPage() {
                         </div>
                         <p className="text-[10px] text-gray-400 leading-tight mb-1">{cfg.desc}</p>
                         <span className="text-[9px] text-gray-400 font-mono block">{cfg.example}</span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -1212,11 +1242,11 @@ export default function ExercisesPage() {
               <button
                 type="button"
                 onClick={handleCreateExercise}
-                disabled={!newName.trim()}
+                disabled={!newName.trim() || isSavingEx}
                 className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-black py-2.5 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 active:scale-95 cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                <span>儲存至動作庫</span>
+                <span>{isSavingEx ? "儲存中..." : "儲存至動作庫"}</span>
               </button>
             </div>
           </div>
@@ -1226,11 +1256,11 @@ export default function ExercisesPage() {
       {/* 修改動作 Modal */}
       {editingEx && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
           onClick={() => setEditingEx(null)}
         >
           <div
-            className="bg-[#121520] border border-emerald-500/40 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+            className="bg-[#121520] border border-emerald-500/40 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-5 space-y-4 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[#262b3d] pb-3">
@@ -1292,10 +1322,11 @@ export default function ExercisesPage() {
                   {WEIGHT_TYPE_CONFIGS.map((cfg) => {
                     const isSelected = editWeightType === cfg.value;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={cfg.value}
                         onClick={() => setEditWeightType(cfg.value)}
-                        className={`p-2.5 rounded-xl border cursor-pointer transition-all ${
+                        className={`w-full text-left p-2.5 rounded-xl border cursor-pointer transition-all ${
                           isSelected
                             ? "bg-emerald-500/15 border-emerald-500 text-white shadow-sm ring-1 ring-emerald-500/30"
                             : "bg-[#181b26] border-[#262b3d] text-gray-400 hover:border-gray-500 hover:text-gray-300"
@@ -1313,7 +1344,7 @@ export default function ExercisesPage() {
                         </div>
                         <p className="text-[10px] text-gray-400 leading-tight mb-1">{cfg.desc}</p>
                         <span className="text-[9px] text-gray-400 font-mono block">{cfg.example}</span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -1345,10 +1376,10 @@ export default function ExercisesPage() {
               <button
                 type="button"
                 onClick={handleSaveEdit}
-                disabled={!editName.trim()}
+                disabled={!editName.trim() || isSavingEx}
                 className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black py-2.5 rounded-xl text-xs font-black shadow-lg shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer"
               >
-                儲存更新
+                {isSavingEx ? "儲存中..." : "儲存更新"}
               </button>
             </div>
           </div>
@@ -1358,11 +1389,11 @@ export default function ExercisesPage() {
       {/* 刪除二次確認對話框 (防誤刪) */}
       {deletingEx && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-150"
           onClick={() => setDeletingEx(null)}
         >
           <div
-            className="bg-[#121520] border border-red-500/40 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl animate-in zoom-in-95 duration-150"
+            className="bg-[#121520] border border-red-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl animate-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-3">
@@ -1413,11 +1444,11 @@ export default function ExercisesPage() {
 
         return (
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
             onClick={() => setShowCalculator(false)}
           >
             <div
-              className="bg-[#121520] border border-emerald-500/40 rounded-2xl max-w-lg w-full p-4 sm:p-5 space-y-4 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+              className="bg-[#121520] border border-emerald-500/40 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Modal 頂部標題 */}
@@ -1479,47 +1510,54 @@ export default function ExercisesPage() {
                   </span>
                 </label>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 sm:gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setCalcTargetWeight((w) => Math.max(calcBarWeight, Math.round((w - 5) * 10) / 10))}
+                    onClick={() => setCalculatorWeight(Math.max(calcBarWeight, calcTargetWeight - 5))}
                     className="flex-1 py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer"
                   >
                     -5
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCalcTargetWeight((w) => Math.max(calcBarWeight, Math.round((w - 2.5) * 10) / 10))}
+                    onClick={() => setCalculatorWeight(Math.max(calcBarWeight, calcTargetWeight - 2.5))}
                     className="flex-1 py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer"
                   >
                     -2.5
                   </button>
 
-                  <div className="flex-[2] flex items-center justify-center bg-[#0e1017] border border-[#262b3d] py-1.5 px-3 rounded-xl">
+                  <div className="flex-[2] flex items-center justify-center bg-[#0e1017] border border-[#262b3d] py-1.5 px-2 sm:px-3 rounded-xl min-w-0">
                     <input
                       type="number"
                       step="2.5"
                       min={calcBarWeight}
-                      value={calcTargetWeight}
+                      inputMode="decimal"
+                      value={calcTargetWeightText}
                       onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        if (!isNaN(v)) setCalcTargetWeight(v);
+                        const raw = e.target.value;
+                        setCalcTargetWeightText(raw);
+                        const v = parseFloat(raw);
+                        if (!isNaN(v) && v >= 0) {
+                          setCalcTargetWeight(v);
+                        } else if (raw === "") {
+                          setCalcTargetWeight(0);
+                        }
                       }}
-                      className="w-20 bg-transparent text-center text-xl font-black font-mono text-emerald-400 outline-none"
+                      className="w-14 sm:w-20 bg-transparent text-center text-xl font-black font-mono text-emerald-400 outline-none"
                     />
-                    <span className="text-xs text-gray-400 font-bold ml-1">kg</span>
+                    <span className="text-xs text-gray-400 font-bold ml-1 shrink-0">kg</span>
                   </div>
 
                   <button
                     type="button"
-                    onClick={() => setCalcTargetWeight((w) => Math.round((w + 2.5) * 10) / 10)}
+                    onClick={() => setCalculatorWeight(calcTargetWeight + 2.5)}
                     className="flex-1 py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer"
                   >
                     +2.5
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCalcTargetWeight((w) => Math.round((w + 5) * 10) / 10)}
+                    onClick={() => setCalculatorWeight(calcTargetWeight + 5)}
                     className="flex-1 py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer"
                   >
                     +5
@@ -1532,7 +1570,7 @@ export default function ExercisesPage() {
                     <button
                       key={pw}
                       type="button"
-                      onClick={() => setCalcTargetWeight(pw)}
+                      onClick={() => setCalculatorWeight(pw)}
                       className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold whitespace-nowrap transition-all cursor-pointer ${
                         calcTargetWeight === pw
                           ? "bg-amber-400 text-black font-black shadow-sm"
@@ -1577,7 +1615,7 @@ export default function ExercisesPage() {
                     </div>
 
                     {/* 視覺化槓鈴袖套圖解 */}
-                    <div className="relative bg-[#0e1017] rounded-xl p-3 border border-[#262b3d]/70 flex items-center justify-center min-h-[64px]">
+                    <div className="relative bg-[#0e1017] rounded-xl p-3 border border-[#262b3d]/70 flex items-center justify-center min-h-[64px] overflow-x-auto no-scrollbar">
                       {/* 槓鈴軸心線 */}
                       <div className="absolute left-4 right-4 h-2 bg-gray-600 rounded-full" />
                       {/* 卡扣法蘭環 */}
@@ -1687,8 +1725,14 @@ export default function ExercisesPage() {
 
       {/* 動作歷史做組軌跡 Modal */}
       {viewingHistoryEx && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setViewingHistoryEx(null)}
+        >
+          <div
+            className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-lg w-full max-h-[85dvh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-4 border-b border-[#262b3d] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <History className="w-5 h-5 text-emerald-400" />

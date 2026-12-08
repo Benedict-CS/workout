@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Trophy,
   TrendingUp,
@@ -34,6 +34,7 @@ import {
   computeBigThreeMaxFromSets,
   countSessionsByMuscle,
   getBigThreeExerciseIdSets,
+  getLatestBodyWeightKg,
   getLocalDateString,
   isWarmupOrActivationSet,
 } from "@/lib/workout-utils";
@@ -110,6 +111,7 @@ function getInBodyTimingInfo(timing?: string, timeStr?: string) {
 export default function AnalyticsPage() {
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [bigThree, setBigThree] = useState<BigThreeRecord | null>(null);
   const [allTimeStats, setAllTimeStats] = useState({
     胸: 0,
@@ -153,185 +155,198 @@ export default function AnalyticsPage() {
   const [editingInbodyId, setEditingInbodyId] = useState<string | null>(null);
   const [prReps, setPrReps] = useState({ bench: 5, squat: 8, deadlift: 2 });
 
+  const loadData = useCallback(async () => {
+    try {
+      setLoadError(null);
+      const snap = await fetchCloudSnapshot();
+
+      const b3 = snap.bigThree;
+      if (b3) setBigThree(b3);
+
+      // 讀取歷史體重數據 (直接來自雲端)
+      const bwList = [...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date));
+      setBodyWeights(bwList);
+
+      // 讀取 InBody 里程碑檢測紀錄 (直接來自雲端)
+      const ibList = [...snap.inbodyRecords].sort(compareInBodyChronological);
+      setInbodyList(ibList);
+
+      const sessions = [...snap.sessions]
+        .filter((s) => !s.deleted_at)
+        .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+
+      // 全歷史累計訓練總量
+      const fullCounts = countSessionsByMuscle(sessions);
+      setAllTimeStats({
+        胸: fullCounts["胸"],
+        背: fullCounts["背"],
+        腿: fullCounts["腿"],
+        肩: fullCounts["肩"],
+        游泳: fullCounts["游泳"],
+        有氧: fullCounts["有氧"],
+        total: fullCounts.total,
+      });
+
+      const allSets = snap.sets.filter(
+        (s) =>
+          !s.deleted_at &&
+          s.is_completed !== false &&
+          !isWarmupOrActivationSet(s) &&
+          typeof s.weight_kg === "number" &&
+          s.weight_kg > 0
+      );
+
+      const allExercises = snap.exercises;
+
+      // 1. 每月份基本三項最高實測重量分析 (與首頁共用標準健力三項定義與正式組過濾)
+      const { benchExIds: benchIdSet, squatExIds: squatIdSet, deadliftExIds: deadliftIdSet } =
+        getBigThreeExerciseIdSets(allExercises);
+      const benchExIds = Array.from(benchIdSet);
+      const squatExIds = Array.from(squatIdSet);
+      const deadliftExIds = Array.from(deadliftIdSet);
+
+      const allTimeMax = computeBigThreeMaxFromSets(allSets, allExercises);
+      const allTimeBench = allTimeMax.bench;
+      const allTimeSquat = allTimeMax.squat;
+      const allTimeDead = allTimeMax.deadlift;
+
+      const latestWeight = getLatestBodyWeightKg(bwList) ?? b3?.body_weight_kg ?? 63.6;
+      const safeWeight =
+        typeof latestWeight === "number" && latestWeight > 0 && isFinite(latestWeight)
+          ? latestWeight
+          : 63.6;
+
+      const effectiveBench = Math.max(allTimeBench, b3?.bench_press_kg || 60);
+      const effectiveSquat = Math.max(allTimeSquat, b3?.squat_kg || 90);
+      const effectiveDead = Math.max(allTimeDead, b3?.deadlift_kg || 90);
+      const effectiveTotal = effectiveBench + effectiveSquat + effectiveDead;
+
+      const effectiveB3: BigThreeRecord = {
+        id: b3?.id || "big-three-global",
+        bench_press_kg: effectiveBench,
+        squat_kg: effectiveSquat,
+        deadlift_kg: effectiveDead,
+        total_kg: effectiveTotal,
+        body_weight_kg: safeWeight,
+        bench_ratio: Math.round((effectiveBench / safeWeight) * 100) / 100,
+        squat_ratio: Math.round((effectiveSquat / safeWeight) * 100) / 100,
+        deadlift_ratio: Math.round((effectiveDead / safeWeight) * 100) / 100,
+        updated_at: b3?.updated_at || new Date().toISOString(),
+        sync_status: "synced",
+      };
+      setBigThree(effectiveB3);
+
+      // 計算 PR 實測次數 (非 1RM 極限單下，標記為實際完成之組數次數；若打破基準重量則取該重量的最高實測次數)
+      const computeMaxRepsAtWeight = (
+        exIds: string[],
+        targetWeight: number,
+        allTimeMaxVal: number,
+        fallbackReps: number
+      ): number => {
+        if (allTimeMaxVal >= targetWeight) {
+          let maxR = 0;
+          for (const st of allSets) {
+            if (
+              st &&
+              exIds.includes(st.exercise_id) &&
+              st.weight_kg === targetWeight &&
+              typeof st.reps === "number" &&
+              st.reps > maxR
+            ) {
+              maxR = st.reps;
+            }
+          }
+          if (maxR > 0) return maxR;
+        }
+        return fallbackReps;
+      };
+      const bReps = computeMaxRepsAtWeight(benchExIds, effectiveBench, allTimeBench, 5);
+      const sReps = computeMaxRepsAtWeight(squatExIds, effectiveSquat, allTimeSquat, 8);
+      const dReps = computeMaxRepsAtWeight(deadliftExIds, effectiveDead, allTimeDead, 2);
+      setPrReps({ bench: bReps, squat: sReps, deadlift: dReps });
+
+      const monthKeys = Array.from(
+        new Set(
+          sessions
+            .map((s) => s?.month_key || (typeof s?.date === "string" ? s.date.slice(0, 7) : ""))
+            .filter(Boolean)
+        )
+      ).sort();
+      const trendList: MonthBigThreeData[] = [];
+
+      for (const mk of monthKeys) {
+        const mSessIds = new Set(
+          sessions
+            .filter((s) => s && (s.month_key === mk || s.date?.slice(0, 7) === mk))
+            .map((s) => s.id)
+        );
+        const mSets = allSets.filter((st) => mSessIds.has(st.session_id));
+        const monthMax = computeBigThreeMaxFromSets(mSets, allExercises);
+
+        const parts = (mk || "").split("-");
+        const label = parts.length > 1 ? `${parseInt(parts[1] || "1", 10)}月` : mk;
+        trendList.push({
+          monthKey: mk,
+          monthLabel: label,
+          bench: monthMax.bench,
+          squat: monthMax.squat,
+          deadlift: monthMax.deadlift,
+          total: monthMax.total,
+        });
+      }
+      setMonthlyTrend(trendList);
+    } catch (err: any) {
+      console.error("Failed to load analytics:", err);
+      setLoadError(err?.message || "無法載入統計數據，請檢查網路連線後重試");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     setMounted(true);
-    async function loadData() {
-      try {
-        const snap = await fetchCloudSnapshot();
-
-        const b3 = snap.bigThree;
-        if (b3) setBigThree(b3);
-
-        // 讀取歷史體重數據 (直接來自雲端)
-        const bwList = [...snap.bodyWeights].sort((a, b) => a.date.localeCompare(b.date));
-        setBodyWeights(bwList);
-
-        // 讀取 InBody 里程碑檢測紀錄 (直接來自雲端)
-        const ibList = [...snap.inbodyRecords].sort(compareInBodyChronological);
-        setInbodyList(ibList);
-
-        const sessions = [...snap.sessions]
-          .filter((s) => !s.deleted_at)
-          .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-
-        // 全歷史累計訓練總量
-        const fullCounts = countSessionsByMuscle(sessions);
-        setAllTimeStats({
-          胸: fullCounts["胸"],
-          背: fullCounts["背"],
-          腿: fullCounts["腿"],
-          肩: fullCounts["肩"],
-          游泳: fullCounts["游泳"],
-          有氧: fullCounts["有氧"],
-          total: fullCounts.total,
-        });
-
-        const allSets = snap.sets.filter(
-          (s) =>
-            !s.deleted_at &&
-            s.is_completed !== false &&
-            !isWarmupOrActivationSet(s) &&
-            typeof s.weight_kg === "number" &&
-            s.weight_kg > 0
-        );
-
-        const allExercises = snap.exercises;
-
-        // 1. 每月份基本三項最高實測重量分析 (與首頁共用標準健力三項定義與正式組過濾)
-        const { benchExIds: benchIdSet, squatExIds: squatIdSet, deadliftExIds: deadliftIdSet } =
-          getBigThreeExerciseIdSets(allExercises);
-        const benchExIds = Array.from(benchIdSet);
-        const squatExIds = Array.from(squatIdSet);
-        const deadliftExIds = Array.from(deadliftIdSet);
-
-        const allTimeMax = computeBigThreeMaxFromSets(allSets, allExercises);
-        const allTimeBench = allTimeMax.bench;
-        const allTimeSquat = allTimeMax.squat;
-        const allTimeDead = allTimeMax.deadlift;
-
-        const validBwList = bwList.filter(
-          (b) => b && typeof b.weight_kg === "number" && isFinite(b.weight_kg) && b.weight_kg > 0
-        );
-        const latestWeight =
-          validBwList.length > 0
-            ? validBwList[validBwList.length - 1].weight_kg
-            : b3?.body_weight_kg || 63.6;
-        const safeWeight =
-          typeof latestWeight === "number" && latestWeight > 0 && isFinite(latestWeight)
-            ? latestWeight
-            : 63.6;
-
-        const effectiveBench = Math.max(allTimeBench, b3?.bench_press_kg || 60);
-        const effectiveSquat = Math.max(allTimeSquat, b3?.squat_kg || 90);
-        const effectiveDead = Math.max(allTimeDead, b3?.deadlift_kg || 90);
-        const effectiveTotal = effectiveBench + effectiveSquat + effectiveDead;
-
-        const effectiveB3: BigThreeRecord = {
-          id: b3?.id || "big-three-global",
-          bench_press_kg: effectiveBench,
-          squat_kg: effectiveSquat,
-          deadlift_kg: effectiveDead,
-          total_kg: effectiveTotal,
-          body_weight_kg: safeWeight,
-          bench_ratio: Math.round((effectiveBench / safeWeight) * 100) / 100,
-          squat_ratio: Math.round((effectiveSquat / safeWeight) * 100) / 100,
-          deadlift_ratio: Math.round((effectiveDead / safeWeight) * 100) / 100,
-          updated_at: b3?.updated_at || new Date().toISOString(),
-          sync_status: "synced",
-        };
-        setBigThree(effectiveB3);
-
-        // 計算 PR 實測次數 (非 1RM 極限單下，標記為實際完成之組數次數；若打破基準重量則取該重量的最高實測次數)
-        const computeMaxRepsAtWeight = (
-          exIds: string[],
-          targetWeight: number,
-          allTimeMax: number,
-          fallbackReps: number
-        ): number => {
-          if (allTimeMax >= targetWeight) {
-            let maxR = 0;
-            for (const st of allSets) {
-              if (
-                st &&
-                exIds.includes(st.exercise_id) &&
-                st.weight_kg === targetWeight &&
-                typeof st.reps === "number" &&
-                st.reps > maxR
-              ) {
-                maxR = st.reps;
-              }
-            }
-            if (maxR > 0) return maxR;
-          }
-          return fallbackReps;
-        };
-        const bReps = computeMaxRepsAtWeight(benchExIds, effectiveBench, allTimeBench, 5);
-        const sReps = computeMaxRepsAtWeight(squatExIds, effectiveSquat, allTimeSquat, 8);
-        const dReps = computeMaxRepsAtWeight(deadliftExIds, effectiveDead, allTimeDead, 2);
-        setPrReps({ bench: bReps, squat: sReps, deadlift: dReps });
-
-        const monthKeys = Array.from(
-          new Set(
-            sessions
-              .map((s) => s?.month_key || (typeof s?.date === "string" ? s.date.slice(0, 7) : ""))
-              .filter(Boolean)
-          )
-        ).sort();
-        const trendList: MonthBigThreeData[] = [];
-
-        for (const mk of monthKeys) {
-          const mSessIds = new Set(
-            sessions
-              .filter((s) => s && (s.month_key === mk || s.date?.slice(0, 7) === mk))
-              .map((s) => s.id)
-          );
-          const mSets = allSets.filter((st) => mSessIds.has(st.session_id));
-          const monthMax = computeBigThreeMaxFromSets(mSets, allExercises);
-
-          const parts = (mk || "").split("-");
-          const label = parts.length > 1 ? `${parseInt(parts[1] || "1", 10)}月` : mk;
-          trendList.push({
-            monthKey: mk,
-            monthLabel: label,
-            bench: monthMax.bench,
-            squat: monthMax.squat,
-            deadlift: monthMax.deadlift,
-            total: monthMax.total,
-          });
-        }
-        setMonthlyTrend(trendList);
-      } catch (err) {
-        console.error("Failed to load analytics:", err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadData();
+    void loadData();
 
     const handleDataChanged = () => {
-      loadData();
+      void loadData();
     };
     window.addEventListener("workout:data_changed", handleDataChanged);
     return () => {
       window.removeEventListener("workout:data_changed", handleDataChanged);
     };
-  }, []);
+  }, [loadData]);
 
   async function handleAddBodyWeight() {
+    if (bwSaving) return;
     const w = parseFloat(newWeightValue);
-    if (!w || w <= 0 || !newWeightDate) return;
+    if (!newWeightDate) {
+      alert("請選擇量測日期");
+      return;
+    }
+    if (!isFinite(w) || w < 20 || w > 300) {
+      alert("請輸入有效的體重數值 (20 ~ 300 kg)");
+      return;
+    }
+
+    const fat = newFatValue.trim() ? parseFloat(newFatValue) : undefined;
+    if (fat !== undefined && (!isFinite(fat) || fat <= 0 || fat >= 80)) {
+      alert("請輸入有效的體脂率 (1 ~ 79 %)");
+      return;
+    }
+    const muscle = newMuscleValue.trim() ? parseFloat(newMuscleValue) : undefined;
+    if (muscle !== undefined && (!isFinite(muscle) || muscle <= 0 || muscle >= 150)) {
+      alert("請輸入有效的骨骼肌重量 (kg)");
+      return;
+    }
 
     setBwSaving(true);
     try {
-      const fat = newFatValue ? parseFloat(newFatValue) : undefined;
-      const muscle = newMuscleValue ? parseFloat(newMuscleValue) : undefined;
-
       const newRec: BodyWeightRecord = {
         id: `bw-${newWeightDate}`,
         date: newWeightDate,
-        weight_kg: w,
-        body_fat_pct: fat && fat > 0 ? fat : undefined,
-        skeletal_muscle_kg: muscle && muscle > 0 ? muscle : undefined,
+        weight_kg: Math.round(w * 10) / 10,
+        body_fat_pct: fat !== undefined ? Math.round(fat * 10) / 10 : undefined,
+        skeletal_muscle_kg: muscle !== undefined ? Math.round(muscle * 10) / 10 : undefined,
         source: "manual",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -340,6 +355,9 @@ export default function AnalyticsPage() {
 
       await upsertCloudBodyWeight(newRec);
 
+      const mergedBw = [...bodyWeights.filter((b) => b.date !== newRec.date), newRec];
+      const latestBwKg = getLatestBodyWeightKg(mergedBw) ?? newRec.weight_kg;
+
       const baseB3 = bigThree || (await fetchCloudSnapshot(false)).bigThree;
       if (baseB3) {
         const b = baseB3.bench_press_kg;
@@ -347,10 +365,10 @@ export default function AnalyticsPage() {
         const d = baseB3.deadlift_kg;
         const updatedB3: BigThreeRecord = {
           ...baseB3,
-          body_weight_kg: w,
-          bench_ratio: b > 0 ? Math.round((b / w) * 100) / 100 : undefined,
-          squat_ratio: s > 0 ? Math.round((s / w) * 100) / 100 : undefined,
-          deadlift_ratio: d > 0 ? Math.round((d / w) * 100) / 100 : undefined,
+          body_weight_kg: latestBwKg,
+          bench_ratio: b > 0 ? Math.round((b / latestBwKg) * 100) / 100 : undefined,
+          squat_ratio: s > 0 ? Math.round((s / latestBwKg) * 100) / 100 : undefined,
+          deadlift_ratio: d > 0 ? Math.round((d / latestBwKg) * 100) / 100 : undefined,
           updated_at: new Date().toISOString(),
           sync_status: "synced",
         };
@@ -401,13 +419,41 @@ export default function AnalyticsPage() {
   }
 
   async function handleAddInbody() {
+    if (inbodySaving) return;
     const w = parseFloat(newIbWeight);
     const smm = parseFloat(newIbSmm);
-    if (!w || !smm || !newIbDate) return;
+    if (!newIbDate) {
+      alert("請選擇檢測日期");
+      return;
+    }
+    if (!isFinite(w) || w < 20 || w > 300) {
+      alert("請輸入有效的實測體重 (20 ~ 300 kg)");
+      return;
+    }
+    if (!isFinite(smm) || smm <= 0 || smm >= 150) {
+      alert("請輸入有效的骨骼肌重量 (SMM, kg)");
+      return;
+    }
 
     const normalizedTime = normalizeTimeInput(newIbTime || "09:00");
     if (!normalizedTime) {
       alert("請輸入正確的 24 小時制時間 (HH:MM)");
+      return;
+    }
+
+    const parsedFatPct = newIbFatPct.trim() ? parseFloat(newIbFatPct) : undefined;
+    if (parsedFatPct !== undefined && (!isFinite(parsedFatPct) || parsedFatPct <= 0 || parsedFatPct >= 80)) {
+      alert("請輸入有效的體脂率 (1 ~ 79 %)");
+      return;
+    }
+    const parsedScore = newIbScore.trim() ? parseInt(newIbScore, 10) : undefined;
+    if (parsedScore !== undefined && (!isFinite(parsedScore) || parsedScore <= 0 || parsedScore > 150)) {
+      alert("請輸入有效的 InBody 評分");
+      return;
+    }
+    const parsedWater = newIbWater.trim() ? parseFloat(newIbWater) : undefined;
+    if (parsedWater !== undefined && (!isFinite(parsedWater) || parsedWater <= 0 || parsedWater >= 120)) {
+      alert("請輸入有效的總水重 (L)");
       return;
     }
 
@@ -420,21 +466,9 @@ export default function AnalyticsPage() {
 
     setInbodySaving(true);
     try {
-      const parsedFatPct = newIbFatPct.trim() ? parseFloat(newIbFatPct) : undefined;
-      const fatPct =
-        parsedFatPct !== undefined && isFinite(parsedFatPct) && parsedFatPct > 0
-          ? parsedFatPct
-          : undefined;
-      const parsedScore = newIbScore.trim() ? parseInt(newIbScore, 10) : undefined;
-      const score =
-        parsedScore !== undefined && isFinite(parsedScore) && parsedScore > 0
-          ? parsedScore
-          : undefined;
-      const parsedWater = newIbWater.trim() ? parseFloat(newIbWater) : undefined;
-      const water =
-        parsedWater !== undefined && isFinite(parsedWater) && parsedWater > 0
-          ? parsedWater
-          : undefined;
+      const fatPct = parsedFatPct !== undefined ? Math.round(parsedFatPct * 10) / 10 : undefined;
+      const score = parsedScore;
+      const water = parsedWater !== undefined ? Math.round(parsedWater * 10) / 10 : undefined;
       const fatMass = fatPct !== undefined ? Math.round(((w * fatPct) / 100) * 10) / 10 : undefined;
       const timingInfo = getInBodyTimingInfo(newIbTiming, normalizedTime);
       const existingRec = editingInbodyId ? inbodyList.find((ib) => ib.id === editingInbodyId) : undefined;
@@ -443,15 +477,16 @@ export default function AnalyticsPage() {
         id: candidateId,
         date: newIbDate,
         time: normalizedTime,
-        weight_kg: w,
-        skeletal_muscle_kg: smm,
+        weight_kg: Math.round(w * 10) / 10,
+        skeletal_muscle_kg: Math.round(smm * 10) / 10,
         body_fat_mass_kg: fatMass,
         body_fat_pct: fatPct,
         body_water_l: water,
         inbody_score: score,
         timing: timingInfo.timing,
         condition_label: timingInfo.fullLabel,
-        estimated_net_weight_kg: w,
+        estimated_net_weight_kg: Math.round(w * 10) / 10,
+        notes: existingRec?.notes,
         created_at: existingRec?.created_at || new Date().toISOString(),
         updated_at: new Date().toISOString(),
         sync_status: "synced",
@@ -632,11 +667,25 @@ export default function AnalyticsPage() {
   });
 
   return (
-    <div className="space-y-5 pb-24 max-w-4xl mx-auto">
+    <div className="space-y-5 pb-16 max-w-4xl mx-auto">
       {!mounted || loading ? (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-gray-400 gap-3">
           <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
           <p className="text-sm">載入力量進步分析中...</p>
+        </div>
+      ) : loadError && allTimeStats.total === 0 && bodyWeights.length === 0 && inbodyList.length === 0 ? (
+        <div className="flex flex-col items-center justify-center min-h-[50vh] text-center space-y-3 px-4">
+          <p className="text-sm font-bold text-red-300">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void loadData();
+            }}
+            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black cursor-pointer active:scale-95"
+          >
+            重新載入
+          </button>
         </div>
       ) : (
         <>
@@ -987,14 +1036,15 @@ export default function AnalyticsPage() {
                 type="date"
                 value={newWeightDate}
                 onChange={(e) => setNewWeightDate(e.target.value)}
-                className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-2 outline-none focus:border-cyan-500"
+                className="w-full min-w-0 max-w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-2 outline-none focus:border-cyan-500"
               />
             </div>
-            <div>
+            <div className="col-span-2 sm:col-span-1">
               <label className="text-[10px] text-cyan-400 font-bold block mb-1">體重 (kg) *</label>
               <input
                 type="number"
                 step="0.1"
+                inputMode="decimal"
                 placeholder="如 62.6"
                 value={newWeightValue}
                 onChange={(e) => setNewWeightValue(e.target.value)}
@@ -1006,6 +1056,7 @@ export default function AnalyticsPage() {
               <input
                 type="number"
                 step="0.1"
+                inputMode="decimal"
                 placeholder="如 16.5"
                 value={newFatValue}
                 onChange={(e) => setNewFatValue(e.target.value)}
@@ -1017,6 +1068,7 @@ export default function AnalyticsPage() {
               <input
                 type="number"
                 step="0.1"
+                inputMode="decimal"
                 placeholder="如 28.5"
                 value={newMuscleValue}
                 onChange={(e) => setNewMuscleValue(e.target.value)}
@@ -1057,13 +1109,13 @@ export default function AnalyticsPage() {
             {bodyWeights.slice().reverse().map((b) => (
               <div
                 key={b.id}
-                className="bg-[#181b26] px-3 py-1.5 rounded-lg flex items-center justify-between text-xs border border-[#262b3d]/60"
+                className="bg-[#181b26] px-3 py-1.5 rounded-lg flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs border border-[#262b3d]/60"
               >
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-gray-300 text-[11px]">{b.date}</span>
                   <span className="font-bold text-white">{b.weight_kg} kg</span>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1">
                   {typeof b.body_fat_pct === "number" && (
                     <span className="text-[11px] text-amber-400 font-medium">
                       體脂 {b.body_fat_pct}%
@@ -1077,9 +1129,10 @@ export default function AnalyticsPage() {
                   <button
                     type="button"
                     onClick={() => handleDeleteBodyWeight(b.id)}
-                    className="text-gray-500 hover:text-red-400 transition-colors cursor-pointer"
+                    className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-[#262b3d] transition-colors cursor-pointer"
+                    title="刪除此筆體重"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -1155,7 +1208,7 @@ export default function AnalyticsPage() {
             </div>
 
             {/* 5 Core Hero Stats */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-center">
               <div className="bg-[#0f1118] p-2.5 rounded-lg border border-[#262b3d]">
                 <span className="text-[10px] text-gray-400 block mb-0.5">實測體重</span>
                 <span className="text-base font-black text-white">{latestInbody.weight_kg}</span>
@@ -1194,7 +1247,7 @@ export default function AnalyticsPage() {
                 </span>
               </div>
 
-              <div className="col-span-2 sm:col-span-1 bg-[#0f1118] p-2.5 rounded-lg border border-cyan-500/30">
+              <div className="col-span-2 sm:col-span-3 lg:col-span-1 bg-[#0f1118] p-2.5 rounded-lg border border-cyan-500/30">
                 <span className="text-[10px] text-cyan-400 block mb-0.5 font-bold">體重成長幅度</span>
                 <span className="text-base font-black text-cyan-300">
                   {inbodyWeightDiff > 0 ? `+${inbodyWeightDiff}` : inbodyWeightDiff}
@@ -1511,7 +1564,7 @@ export default function AnalyticsPage() {
                   type="date"
                   value={newIbDate}
                   onChange={(e) => setNewIbDate(e.target.value)}
-                  className="w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-emerald-500"
+                  className="w-full min-w-0 max-w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -1535,7 +1588,7 @@ export default function AnalyticsPage() {
                       }
                     }
                   }}
-                  className="w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-emerald-500"
+                  className="w-full min-w-0 max-w-full bg-[#12141c] border border-[#262b3d] text-white text-xs rounded-xl px-2.5 py-1.5 outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -1544,6 +1597,7 @@ export default function AnalyticsPage() {
                 <input
                   type="number"
                   step="0.1"
+                  inputMode="decimal"
                   placeholder="如 64.0"
                   value={newIbWeight}
                   onChange={(e) => setNewIbWeight(e.target.value)}
@@ -1556,6 +1610,7 @@ export default function AnalyticsPage() {
                 <input
                   type="number"
                   step="0.1"
+                  inputMode="decimal"
                   placeholder="如 30.0"
                   value={newIbSmm}
                   onChange={(e) => setNewIbSmm(e.target.value)}
@@ -1568,6 +1623,7 @@ export default function AnalyticsPage() {
                 <input
                   type="number"
                   step="0.1"
+                  inputMode="decimal"
                   placeholder="未填不預設"
                   value={newIbFatPct}
                   onChange={(e) => setNewIbFatPct(e.target.value)}
@@ -1580,6 +1636,7 @@ export default function AnalyticsPage() {
                 <input
                   type="number"
                   step="0.1"
+                  inputMode="decimal"
                   placeholder="如 38.5"
                   value={newIbWater}
                   onChange={(e) => setNewIbWater(e.target.value)}
@@ -1587,10 +1644,11 @@ export default function AnalyticsPage() {
                 />
               </div>
 
-              <div>
+              <div className="col-span-2 sm:col-span-2">
                 <label className="text-[10px] text-gray-400 block mb-1">InBody 評分 (選填)</label>
                 <input
                   type="number"
+                  inputMode="numeric"
                   placeholder="未填顯示 --"
                   value={newIbScore}
                   onChange={(e) => setNewIbScore(e.target.value)}
@@ -1598,7 +1656,7 @@ export default function AnalyticsPage() {
                 />
               </div>
 
-              <div className="col-span-2">
+              <div className="col-span-2 sm:col-span-4">
                 <label className="text-[10px] text-gray-400 block mb-1">量測時段與狀態</label>
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
@@ -1717,18 +1775,18 @@ export default function AnalyticsPage() {
                     <button
                       type="button"
                       onClick={() => handleStartEditInbody(ib)}
-                      className="text-gray-500 hover:text-amber-400 transition-colors cursor-pointer pl-1 shrink-0"
+                      className="p-1.5 rounded-lg text-gray-500 hover:text-amber-400 hover:bg-[#262b3d] transition-colors cursor-pointer shrink-0"
                       title="編輯此筆紀錄"
                     >
-                      <Pencil className="w-3 h-3" />
+                      <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => handleDeleteInbody(ib.id)}
-                      className="text-gray-500 hover:text-red-400 transition-colors cursor-pointer pl-1 shrink-0"
+                      className="p-1.5 rounded-lg text-gray-500 hover:text-red-400 hover:bg-[#262b3d] transition-colors cursor-pointer shrink-0"
                       title="刪除此筆紀錄"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>

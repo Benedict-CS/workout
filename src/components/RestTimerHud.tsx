@@ -373,12 +373,12 @@ export function RestTimerHud({
     <>
       {/* 做組打勾完成後，極簡單行休息提示氣泡 (僅保留 2:30，持續停留直到點擊開始休息或關閉) */}
       {restPromptSetId && !timerActive && !timerFinished && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-200">
+        <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-200">
           <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/40 rounded-full pl-3.5 pr-1.5 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
             <button
               type="button"
               onClick={() => startRestTimer(150)}
-              className="flex items-center gap-1.5 text-xs font-black text-amber-300 hover:text-amber-200 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              className="flex items-center gap-1.5 py-0.5 text-xs font-black text-amber-300 hover:text-amber-200 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Timer className="w-3.5 h-3.5 text-amber-400 stroke-[2.5]" />
               <span>開始休息 2:30</span>
@@ -386,7 +386,7 @@ export function RestTimerHud({
             <button
               type="button"
               onClick={onDismissRestPrompt}
-              className="p-1 text-gray-400 hover:text-white rounded-full hover:bg-white/10 active:scale-95 transition-colors cursor-pointer shrink-0"
+              className="p-1.5 text-gray-400 hover:text-white rounded-full hover:bg-white/10 active:scale-95 transition-colors cursor-pointer shrink-0"
               title="關閉提示"
             >
               <X className="w-3.5 h-3.5" />
@@ -395,11 +395,11 @@ export function RestTimerHud({
         </div>
       )}
 
-      {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-2xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
+      {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
       {((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished) && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
+        <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
           {timerFinished ? (
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 sm:gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
+            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 sm:gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
               <div className="flex items-center gap-2">
                 <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
                 <div className="flex flex-col">
@@ -419,7 +419,7 @@ export function RestTimerHud({
             <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 sm:gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 <Timer className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-                <span className="font-mono font-black text-2xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
+                <span className="font-mono font-black text-3xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
                   {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
                 </span>
               </div>
@@ -450,7 +450,7 @@ export function RestTimerHud({
               <button
                 type="button"
                 onClick={stopRestTimer}
-                className="p-1 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                className="p-1.5 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
                 title="結束休息"
               >
                 <X className="w-4 h-4" />

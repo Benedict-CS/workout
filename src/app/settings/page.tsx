@@ -131,7 +131,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="space-y-5 pb-20">
+    <div className="space-y-5 pb-16 max-w-2xl mx-auto">
       <div>
         <h1 className="text-xl font-black text-white">設定 & 個人客製化</h1>
         <p className="text-xs text-gray-400">管理常用動作庫、資料備份與檔案還原</p>
@@ -150,13 +150,13 @@ export default function SettingsPage() {
           </span>
         </div>
 
-        <div className="flex items-center justify-between bg-[#181b26] border border-[#262b3d]/80 rounded-xl p-3">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
+        <div className="flex items-center justify-between gap-3 bg-[#181b26] border border-[#262b3d]/80 rounded-xl p-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shrink-0">
               <User className="w-4 h-4" />
             </div>
-            <div>
-              <div className="text-xs font-bold text-gray-200">{user || "Benedict"}</div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-gray-200 truncate">{user || "Benedict"}</div>
               <div className="text-[10px] text-gray-400">個人專屬安全鎖定中，未授權者無法存取</div>
             </div>
           </div>
@@ -168,7 +168,7 @@ export default function SettingsPage() {
                 logout();
               }
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-xs font-bold transition-all active:scale-95 cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-xs font-bold transition-all active:scale-95 cursor-pointer shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>登出</span>

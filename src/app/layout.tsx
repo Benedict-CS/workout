@@ -39,27 +39,24 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-TW">
-      <head>
-        <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-        <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-      </head>
-      <body className="antialiased bg-[#090a0f] text-gray-100 min-h-screen">
+      <body className="antialiased bg-[#090a0f] text-gray-100 min-h-screen min-h-[100dvh]">
         <AuthGuard>
           {/* 頂部導航列 (支援 iOS PWA 瀏海與動態島安全區) */}
-          <header className="sticky top-0 z-40 bg-[#090a0f]/85 backdrop-blur-md border-b border-[#262b3d]/60 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 flex items-center justify-between">
-            <Link
-              href="/"
-              className="flex items-center gap-2 font-black tracking-wider text-xl text-emerald-400 active:scale-95 transition-transform"
-            >
-              <Dumbbell className="w-6 h-6" />
-              <span>WORKOUT</span>
-            </Link>
-            <HeaderNavStatus />
+          <header className="sticky top-0 z-40 bg-[#090a0f]/85 backdrop-blur-md border-b border-[#262b3d]/60 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3">
+            <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
+              <Link
+                href="/"
+                className="flex items-center gap-2 font-black tracking-wider text-xl text-emerald-400 active:scale-95 transition-transform shrink-0"
+              >
+                <Dumbbell className="w-6 h-6" />
+                <span>WORKOUT</span>
+              </Link>
+              <HeaderNavStatus />
+            </div>
           </header>
 
-          {/* 主要內容區 (含底部導航與 Safe Area 防遮擋) */}
-          <main className="max-w-xl mx-auto px-3.5 sm:px-4 py-3.5 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))]">{children}</main>
+          {/* 主要內容區 (含底部導航與 Safe Area 防遮擋，支援手機與平板自適應寬度) */}
+          <main className="max-w-4xl mx-auto px-3.5 sm:px-6 py-3.5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))]">{children}</main>
 
           {/* 全域浮動休息計時器 (跨頁面持續顯示與一鍵跳回) */}
           <GlobalRestTimer />
