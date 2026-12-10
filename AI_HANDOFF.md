@@ -9,7 +9,9 @@
 - 使用者回報分析圖表太窄、沒有填滿卡片。
 - 截圖確認 SVG viewport 實際填滿卡片，但固定高度搭配 SVG 預設 `preserveAspectRatio="xMidYMid meet"`，令 500-unit viewBox 內容在寬卡片內置中，左右留白。單純加 `width="100%"` 和 `min-w-0`（commit `d405823`）不足以解決圖形內容的 letterbox。
 - 根因修正：三種 SVG 圖表均設 `preserveAspectRatio="none"`，讓繪圖內容填滿寬高；x 軸是等距分類軸，觸控索引仍以 SVG viewport 的 clientX 比例映射。
-- 此根因修正正在驗證與部署；完成後請補上 commit 和 deployment ID。
+- 根因修正 commit：`5072ded`（`fix analytics SVG letterboxing`），已推送 `master` 並部署。
+- Vercel deployment：`dpl_BWCgryokHYrc5KwSyEwFxuxFuqj2`，`READY`，production target。
+- Production alias：<https://workout.benedicttiong.site>
 
 ### 分析頁統計
 
