@@ -4,11 +4,13 @@
 
 ## 本次已完成
 
-### 分析圖表寬度（後續修正）
+### 分析圖表寬度
 
 - 使用者回報分析圖表太窄、沒有填滿卡片。
 - `src/components/charts/NativeCharts.tsx` 三種 SVG 圖表均明確設定 `width="100%"`，並在圖表根節點、SVG 與外層容器加上 `w-full min-w-0 max-w-full`，避免 SVG 內在尺寸讓圖表縮窄。
-- 此項修正正在驗證與部署；完成後請把新 commit 與 deployment ID 補在此段。
+- 修正 commit：`d405823`（`fix responsive analytics chart width`），已推送 `master` 並部署。
+- Vercel deployment：`dpl_8Bo59CDEguXq5cZwNHENUa3r93U9`，`READY`，production target。
+- Production alias：<https://workout.benedicttiong.site>
 
 ### 分析頁統計
 
