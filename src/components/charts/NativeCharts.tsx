@@ -120,12 +120,13 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
   };
 
   return (
-    <div className="space-y-2 relative select-none">
-      <div className="relative w-full overflow-hidden">
+    <div className="w-full min-w-0 max-w-full space-y-2 relative select-none">
+      <div className="relative block w-full min-w-0 max-w-full overflow-hidden">
         <svg
           ref={svgRef}
+          width="100%"
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-56 overflow-visible touch-pan-y cursor-crosshair"
+          className="block w-full min-w-0 max-w-full h-56 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
             isTouchScrubbingRef.current = e.pointerType !== "mouse";
             inspectAtClientX(e.clientX);
@@ -451,12 +452,13 @@ export function SingleMetricSvgChart({
   };
 
   return (
-    <div className="space-y-1.5 relative select-none">
-      <div className="relative w-full overflow-hidden">
+    <div className="w-full min-w-0 max-w-full space-y-1.5 relative select-none">
+      <div className="relative block w-full min-w-0 max-w-full overflow-hidden">
         <svg
           ref={svgRef}
+          width="100%"
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-44 overflow-visible touch-pan-y cursor-crosshair"
+          className="block w-full min-w-0 max-w-full h-44 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
             isTouchScrubbingRef.current = e.pointerType !== "mouse";
             inspectAtClientX(e.clientX);
@@ -752,7 +754,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
   };
 
   return (
-    <div className="space-y-2 relative select-none">
+    <div className="w-full min-w-0 max-w-full space-y-2 relative select-none">
       {/* 互動式圖例過濾按鈕 */}
       <div className="flex items-center justify-between text-[11px] px-1 flex-wrap gap-2">
         <div className="flex items-center flex-wrap gap-1.5">
@@ -799,11 +801,12 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
       </div>
 
       {/* SVG Chart */}
-      <div className="relative w-full overflow-hidden">
+      <div className="relative block w-full min-w-0 max-w-full overflow-hidden">
         <svg
           ref={svgRef}
+          width="100%"
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-48 overflow-visible touch-pan-y cursor-crosshair"
+          className="block w-full min-w-0 max-w-full h-48 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
             isTouchScrubbingRef.current = e.pointerType !== "mouse";
             inspectAtClientX(e.clientX);

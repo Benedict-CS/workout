@@ -4,6 +4,12 @@
 
 ## 本次已完成
 
+### 分析圖表寬度（後續修正）
+
+- 使用者回報分析圖表太窄、沒有填滿卡片。
+- `src/components/charts/NativeCharts.tsx` 三種 SVG 圖表均明確設定 `width="100%"`，並在圖表根節點、SVG 與外層容器加上 `w-full min-w-0 max-w-full`，避免 SVG 內在尺寸讓圖表縮窄。
+- 此項修正正在驗證與部署；完成後請把新 commit 與 deployment ID 補在此段。
+
 ### 分析頁統計
 
 - `src/app/analytics/page.tsx`：分析頁的有效場次排除已刪除與 `in_progress` 草稿。
