@@ -74,8 +74,14 @@ export default function RootLayout({
             __html: `
               if ('serviceWorker' in navigator) {
                 window.addEventListener('load', function() {
-                  navigator.serviceWorker.register('/sw.js').then(function(reg) {
+                  if (navigator.serviceWorker.controller) {
+                    navigator.serviceWorker.addEventListener('controllerchange', function() {
+                      window.location.reload();
+                    }, { once: true });
+                  }
+                  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function(reg) {
                     console.log('Workout PWA Service Worker Registered');
+                    void reg.update();
                   }).catch(function(err) {
                     console.warn('Workout PWA Service Worker Failed: ', err);
                   });

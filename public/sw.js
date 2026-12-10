@@ -1,5 +1,5 @@
-const CACHE_NAME = "workout-pwa-v20";
-const STATIC_CACHE_NAME = "workout-static-v1";
+const CACHE_NAME = "workout-pwa-v21";
+const STATIC_CACHE_NAME = "workout-static-v2";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -14,100 +14,96 @@ const PRECACHE_URLS = [
   "/settings",
 ];
 
-// 1. 安裝事件：預先快取核心 App Shell
 self.addEventListener("install", (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_URLS).catch((err) => {
-        console.warn("Precache failed for some assets:", err);
-      });
+    caches.open(CACHE_NAME).then(async (cache) => {
+      // Cache each shell entry independently so one unavailable route cannot
+      // cancel the entire precache operation.
+      await Promise.allSettled(
+        PRECACHE_URLS.map(async (url) => {
+          const response = await fetch(url, { cache: "no-store" });
+          if (response.ok) await cache.put(new URL(url, self.location.origin), response);
+        })
+      );
+      await self.skipWaiting();
     })
   );
 });
 
-// 2. 啟用事件：清理過期 App Shell 快取，保留 content-hashed 靜態 chunk 避免舊分頁切換失效
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((cacheNames) => {
-        return Promise.all(
-          cacheNames.map((name) => {
-            if (name !== CACHE_NAME && name !== STATIC_CACHE_NAME) {
-              return caches.delete(name);
-            }
-          })
-        );
-      })
+      .then((names) =>
+        Promise.all(
+          names
+            .filter(
+              (name) =>
+                (name.startsWith("workout-pwa-") && name !== CACHE_NAME) ||
+                (name.startsWith("workout-static-") && name !== STATIC_CACHE_NAME)
+            )
+            .map((name) => caches.delete(name))
+        )
+      )
       .then(() => self.clients.claim())
   );
 });
 
-// 3. 攔截請求：網路優先 (離線時自動回退至本機快取)
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
 
-  // 只攔截同源的 GET 請求，且絕不快取 /api/ 路由
   if (
     request.method !== "GET" ||
-    url.origin !== location.origin ||
+    url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/")
   ) {
     return;
   }
 
-  // 靜態 JS/CSS 資源採用 Cache-First (快取優先)，離線失敗安全回退避免 unhandled error
-  if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {
-    const targetCache = url.pathname.startsWith("/_next/static/")
+  const isStaticAsset =
+    url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/");
+
+  if (isStaticAsset) {
+    const cacheName = url.pathname.startsWith("/_next/static/")
       ? STATIC_CACHE_NAME
       : CACHE_NAME;
     event.respondWith(
-      caches.match(request).then((cachedResponse) => {
-        if (cachedResponse) return cachedResponse;
-        return fetch(request)
-          .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
-              const responseToCache = networkResponse.clone();
-              caches.open(targetCache).then((cache) => {
-                cache.put(request, responseToCache);
-              });
-            }
-            return networkResponse;
-          })
-          .catch(() => {
-            return new Response("", { status: 503, statusText: "Offline" });
-          });
+      caches.open(cacheName).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+
+        try {
+          const response = await fetch(request);
+          if (response.ok) await cache.put(request, response.clone());
+          return response;
+        } catch {
+          return new Response("", { status: 503, statusText: "Offline" });
+        }
       })
     );
     return;
   }
 
-  // 頁面導航採用 Network-First (網路優先，離線回退至快取)
+  // Leave RSC, API, and other data requests to Next.js and the browser. Only
+  // document navigations are cached as an offline app shell.
+  if (request.mode !== "navigate") return;
+
   event.respondWith(
     fetch(request)
-      .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, responseToCache);
-          });
+      .then(async (response) => {
+        if (response.ok && response.headers.get("content-type")?.includes("text/html")) {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(new URL(url.pathname, self.location.origin), response.clone());
         }
-        return networkResponse;
+        return response;
       })
       .catch(async () => {
-        try {
-          const cachedResponse =
-            (await caches.match(request)) || (await caches.match(url.pathname));
-          if (cachedResponse) return cachedResponse;
-          // 只有在真正的 HTML 頁面導航（request.mode === "navigate"）且不是 Next.js RSC 請求時，才回退至首頁 App Shell
-          const isRSC = request.headers.get("RSC") === "1" || url.searchParams.has("_rsc");
-          if (request.mode === "navigate" && !isRSC) {
-            const fallback = await caches.match("/");
-            if (fallback) return fallback;
-          }
-        } catch {}
+        const cache = await caches.open(CACHE_NAME);
+        const cached = await cache.match(new URL(url.pathname, self.location.origin));
+        if (cached) return cached;
+        const shell = await cache.match("/");
+        if (shell) return shell;
         return new Response("離線狀態", {
           status: 503,
           statusText: "Offline",

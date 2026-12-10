@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Trophy,
   TrendingUp,
@@ -154,11 +154,14 @@ export default function AnalyticsPage() {
   const [newIbTiming, setNewIbTiming] = useState<"morning_fasting" | "before_lunch" | "after_lunch">("morning_fasting");
   const [editingInbodyId, setEditingInbodyId] = useState<string | null>(null);
   const [prReps, setPrReps] = useState({ bench: 5, squat: 8, deadlift: 2 });
+  const loadRequestId = useRef(0);
 
   const loadData = useCallback(async () => {
+    const requestId = ++loadRequestId.current;
     try {
       setLoadError(null);
       const snap = await fetchCloudSnapshot();
+      if (requestId !== loadRequestId.current) return;
 
       const b3 = snap.bigThree;
       if (b3) setBigThree(b3);
@@ -172,8 +175,9 @@ export default function AnalyticsPage() {
       setInbodyList(ibList);
 
       const sessions = [...snap.sessions]
-        .filter((s) => !s.deleted_at)
+        .filter((s) => !s.deleted_at && s.status !== "in_progress")
         .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+      const completedSessionIds = new Set(sessions.map((session) => session.id));
 
       // 全歷史累計訓練總量
       const fullCounts = countSessionsByMuscle(sessions);
@@ -190,6 +194,7 @@ export default function AnalyticsPage() {
       const allSets = snap.sets.filter(
         (s) =>
           !s.deleted_at &&
+          completedSessionIds.has(s.session_id) &&
           s.is_completed !== false &&
           !isWarmupOrActivationSet(s) &&
           typeof s.weight_kg === "number" &&
@@ -296,10 +301,11 @@ export default function AnalyticsPage() {
       }
       setMonthlyTrend(trendList);
     } catch (err: any) {
+      if (requestId !== loadRequestId.current) return;
       console.error("Failed to load analytics:", err);
       setLoadError(err?.message || "無法載入統計數據，請檢查網路連線後重試");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestId.current) setLoading(false);
     }
   }, []);
 
@@ -689,6 +695,12 @@ export default function AnalyticsPage() {
         </div>
       ) : (
         <>
+          {loadError && (
+            <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              更新分析資料失敗，以下顯示上次載入的資料：{loadError}
+              <button type="button" onClick={() => { setLoading(true); void loadData(); }} className="ml-2 font-bold underline">重試</button>
+            </div>
+          )}
           <div>
             <h1 className="text-xl font-black text-white">訓練與力量分析</h1>
             <p className="text-xs text-gray-400">
