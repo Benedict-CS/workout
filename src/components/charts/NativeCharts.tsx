@@ -125,6 +125,7 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
         <svg
           ref={svgRef}
           width="100%"
+          preserveAspectRatio="none"
           viewBox={`0 0 ${width} ${height}`}
           className="block w-full min-w-0 max-w-full h-56 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
@@ -457,6 +458,7 @@ export function SingleMetricSvgChart({
         <svg
           ref={svgRef}
           width="100%"
+          preserveAspectRatio="none"
           viewBox={`0 0 ${width} ${height}`}
           className="block w-full min-w-0 max-w-full h-44 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
@@ -805,6 +807,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
         <svg
           ref={svgRef}
           width="100%"
+          preserveAspectRatio="none"
           viewBox={`0 0 ${width} ${height}`}
           className="block w-full min-w-0 max-w-full h-48 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
