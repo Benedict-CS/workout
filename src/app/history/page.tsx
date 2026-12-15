@@ -717,7 +717,7 @@ export default function HistoryPage() {
                         return (
                           <div
                             key={ds.id}
-                            className={`text-[9px] sm:text-[10px] leading-tight font-black px-0.5 sm:px-1 py-0.5 rounded border text-center truncate ${getMuscleBadgeColor(ds.target_muscle)}`}
+                            className={`text-[11px] sm:text-xs leading-tight font-black px-0 sm:px-1 py-0.5 rounded border text-center truncate ${getMuscleBadgeColor(ds.target_muscle)}`}
                           >
                             {shortLabel}
                           </div>

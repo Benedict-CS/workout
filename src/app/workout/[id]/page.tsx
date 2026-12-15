@@ -78,6 +78,28 @@ import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubFiel
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
 
+// 依「連續同動作段落」重新編號 raw_text 的「set N:」前綴（移動 / 刪除組數後避免文字組號錯亂）
+function renumberSetLabels(list: SetItem[], now: string): SetItem[] {
+  const sorted = [...list].sort((a, b) => a.set_order - b.set_order);
+  let prevEx: string | null = null;
+  let idx = 0;
+  return sorted.map((st) => {
+    if (st.exercise_id !== prevEx) {
+      prevEx = st.exercise_id;
+      idx = 0;
+    }
+    const m = /^set\s*(\d+):/i.exec(st.raw_text || "");
+    if (!m) return st;
+    idx++;
+    if (Number(m[1]) === idx) return st;
+    return {
+      ...st,
+      raw_text: (st.raw_text || "").replace(/^set\s*\d+:/i, `set ${idx}:`),
+      updated_at: now,
+    };
+  });
+}
+
 function currentTimeMs(): number {
   return Date.now();
 }
@@ -1693,16 +1715,23 @@ export default function WorkoutDetailPage({
     const updatedTarget: SetItem = { ...targetSet, set_order: otherOrder, updated_at: now, sync_status: "synced" };
     const updatedOther: SetItem = { ...otherSet, set_order: targetOrder, updated_at: now, sync_status: "synced" };
 
+    const swapped = sets.map((s) => {
+      if (s.id === targetSet.id) return updatedTarget;
+      if (s.id === otherSet.id) return updatedOther;
+      return s;
+    });
+    const renumbered = renumberSetLabels(swapped, now);
+    const prevById = new Map(sets.map((s) => [s.id, s]));
+    const changed = renumbered.filter((s) => {
+      const old = prevById.get(s.id);
+      return s.id === targetSet.id || s.id === otherSet.id || !old || old.raw_text !== s.raw_text;
+    });
+
     try {
-      await upsertCloudSets([updatedTarget, updatedOther]);
-      setSets((prev) =>
-        prev.map((s) => {
-          if (s.id === targetSet.id) return updatedTarget;
-          if (s.id === otherSet.id) return updatedOther;
-          return s;
-        }).sort((a, b) => a.set_order - b.set_order)
-      );
-      setEditingSet((cur) => (cur && cur.id === updatedTarget.id ? updatedTarget : cur));
+      await upsertCloudSets(changed);
+      setSets(renumbered);
+      const finalTarget = renumbered.find((s) => s.id === updatedTarget.id) || updatedTarget;
+      setEditingSet((cur) => (cur && cur.id === finalTarget.id ? finalTarget : cur));
     } catch (err: any) {
       alert(`雲端調整組數順序失敗：${err?.message || err}`);
     }
@@ -2115,13 +2144,18 @@ export default function WorkoutDetailPage({
       .filter((s) => s.id !== setId)
       .sort((a, b) => a.set_order - b.set_order);
     const now = new Date().toISOString();
-    const reordered: SetItem[] = remaining.map((s, idx) => ({
-      ...s,
-      set_order: idx + 1,
-      updated_at: s.set_order !== idx + 1 ? now : s.updated_at,
-      sync_status: "synced" as const,
-    }));
-    const changedSets = reordered.filter((s, idx) => remaining[idx].set_order !== idx + 1);
+    const reordered: SetItem[] = renumberSetLabels(
+      remaining.map((s, idx) => ({
+        ...s,
+        set_order: idx + 1,
+        updated_at: s.set_order !== idx + 1 ? now : s.updated_at,
+        sync_status: "synced" as const,
+      })),
+      now
+    );
+    const changedSets = reordered.filter(
+      (s, idx) => remaining[idx].set_order !== idx + 1 || remaining[idx].raw_text !== s.raw_text
+    );
 
     setSets(reordered);
     cancelRestTriggeredBySet(setId);
@@ -2168,6 +2202,32 @@ export default function WorkoutDetailPage({
       void refreshComparisonForCurrentBlocks(reordered, session?.location, exercises);
     } catch (err: any) {
       alert(`雲端刪除動作組失敗：${err?.message || err}`);
+    }
+  }
+
+  // 一鍵在已完成的組數附加「休 + N」或「補 N」，免開修改畫面
+  async function handleQuickAddSubField(target: SetItem, field: SetSubField) {
+    const subs = [...(target.sub_fields || []), field];
+    const blockSets = findContiguousBlockSets(sets, target.id);
+    const exSets = blockSets.length > 0 ? blockSets : [target];
+    const formalIndex = isWarmupOrActivation(target)
+      ? 0
+      : exSets.filter((x) => !isWarmupOrActivation(x) && x.set_order <= target.set_order).length;
+    const cleanNotes = sanitizeSetNotes(target.notes) || "";
+    const updated: SetItem = {
+      ...target,
+      raw_text: formatSetRawText(formalIndex, target.set_type, target.weight_kg, target.reps, subs, cleanNotes),
+      sub_fields: subs,
+      rest_pause_detail: JSON.stringify(subs),
+      updated_at: new Date().toISOString(),
+      sync_status: "synced",
+    };
+    setSets((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    try {
+      await upsertCloudSets([updated]);
+    } catch (err: any) {
+      setSets((prev) => prev.map((x) => (x.id === target.id ? target : x)));
+      alert(`雲端儲存失敗：${err?.message || err}`);
     }
   }
 
@@ -2375,17 +2435,20 @@ export default function WorkoutDetailPage({
       sync_status: "synced",
     };
 
-    const finalOrdered: SetItem[] = [...others, movedSet].map((s, idx) => ({
-      ...s,
-      set_order: idx + 1,
-      updated_at: s.id === movedSet.id || s.set_order !== idx + 1 ? now : s.updated_at,
-      sync_status: "synced" as const,
-    }));
+    const finalOrdered: SetItem[] = renumberSetLabels(
+      [...others, movedSet].map((s, idx) => ({
+        ...s,
+        set_order: idx + 1,
+        updated_at: s.id === movedSet.id || s.set_order !== idx + 1 ? now : s.updated_at,
+        sync_status: "synced" as const,
+      })),
+      now
+    );
 
     const changedSets = finalOrdered.filter((s) => {
       if (s.id === movedSet.id) return true;
       const old = prevSets.find((o) => o.id === s.id);
-      return !old || old.set_order !== s.set_order;
+      return !old || old.set_order !== s.set_order || old.raw_text !== s.raw_text;
     });
 
     try {
@@ -2546,6 +2609,15 @@ export default function WorkoutDetailPage({
   const completedSetsCount = formalSets.filter((s) => isSetCompleted(s, session.date)).length;
   const flattenedVisualSets = setsByExercise.flatMap((b) => b.sets);
   const nextUpSet = flattenedVisualSets.find((s) => !isSetCompleted(s, session.date));
+  // 「剛完成」的那一組：畫面順序中最後一個已完成的正式組，顯示「休／補」一鍵快捷
+  const lastCompletedFormalSetId = (() => {
+    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") return null;
+    for (let i = flattenedVisualSets.length - 1; i >= 0; i--) {
+      const fs = flattenedVisualSets[i];
+      if (!isWarmupOrActivation(fs) && isSetCompleted(fs, session.date)) return fs.id;
+    }
+    return null;
+  })();
 
   // 動作過濾（排除舊版冗餘動作，支援推薦部位/全部/指定部位篩選，並依動作名稱去重）
   const seenExNames = new Set<string>();
@@ -3128,6 +3200,33 @@ export default function WorkoutDetailPage({
                                 已完成 ✓
                               </span>
                             )}
+                          </div>
+                        )}
+
+                        {/* 剛完成的正式組：一鍵附加「休」或「補」 */}
+                        {lastCompletedFormalSetId === s.id && !(s.sub_fields && s.sub_fields.length > 0) && (
+                          <div className="flex items-center gap-1.5 mt-2 ml-8 sm:ml-9 flex-wrap">
+                            <span className="text-[11px] text-gray-500 font-bold">這組有加做？</span>
+                            {[3, 4, 5].map((n) => (
+                              <button
+                                key={`rest-${n}`}
+                                type="button"
+                                onClick={() => void handleQuickAddSubField(s, { mode: "休", weight_kg: s.weight_kg, reps: n })}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs font-bold active:scale-95 cursor-pointer"
+                              >
+                                休+{n}
+                              </button>
+                            ))}
+                            {[2, 3].map((n) => (
+                              <button
+                                key={`assist-${n}`}
+                                type="button"
+                                onClick={() => void handleQuickAddSubField(s, { mode: "補", reps: n })}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/40 text-blue-300 text-xs font-bold active:scale-95 cursor-pointer"
+                              >
+                                補{n}
+                              </button>
+                            ))}
                           </div>
                         )}
                       </div>
