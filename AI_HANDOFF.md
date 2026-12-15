@@ -1,15 +1,48 @@
 # AI 接手紀錄
 
-最後更新：2026-12-10（Asia/Taipei）
+最後更新：2026-12-15（Asia/Taipei）
 
-## 本次已完成
+> ⚠️ 2026-12-15 已用 `git filter-repo` 改寫整個 git 歷史（移除曾外洩的舊登入密碼字串）並 force push `master`。
+> 2026-12-15 以前的 commit 編號全部改變；本文件中的編號已更新為改寫後的新編號。
+> 其他電腦上的舊 clone 請重新 clone，或執行 `git fetch && git reset --hard origin/master`。
+
+## 2026-12-15 已完成
+
+### 帳號安全
+
+- 登入帳密只從環境變數 `WORKOUT_USERNAME`／`WORKOUT_PASSWORD` 讀取（Vercel Production／Preview 已設定；本機放 `.env.local`）。程式碼與文件中不再有帳密，環境變數未設定時伺服器一律拒絕登入。commit `7db5136`。
+- 帳密比對改為定長雜湊後 constant-time 比較；錯誤訊息不再區分帳號錯或密碼錯。
+- 登入失敗鎖定（`src/lib/server/loginThrottle.ts`）：同一 IP 15 分鐘內失敗 5 次即鎖 15 分鐘，回傳 429。狀態存在伺服器實例記憶體，只是第二層防護。
+- Vercel Firewall 規則 `login-rate-limit`：`POST /api/auth/login` 每 IP 每小時 10 次，超過即 deny。已建立；用 `npx vercel firewall status` 確認是否已發布生效，若仍為草稿需由使用者核准 `npx vercel firewall publish`。
+- GitHub repo `Benedict-CS/workout` 為 **public**。絕不可把任何密碼、金鑰寫進程式碼、文件或 commit。
+
+### 資料同步與正確性（commit `48000e5`、`84472fd`）
+
+- `refreshFromCloud`：delta 套用在「回應到達時」的最新快取上，修正背景同步期間新增的組數從畫面消失的問題；等待期間若已登出則改為完整讀取。
+- `/api/cloud` POST 一律以伺服器時間覆寫 `updated_at`。原因：delta 同步以 `updated_at` 當浮水印，各裝置時鐘落差超過 60 秒重疊區間時會漏抓。**不要改回使用客戶端時間。**
+- delta 同步收到場次狀態變更（進行中 ⇄ 已完成）時，重新推導該場次組數的 `is_completed`。
+- 新增訓練：建立途中失敗重按時沿用同一場次 ID 與確定性的組數 ID（`${sessionId}-set-N`），避免重複場次。
+- 分析頁訓練次數改與首頁／歷史月曆同口徑（含進行中場次）；PR 與趨勢仍只用已完成場次的已完成組數。
+- 三項 PR 判定排除史密斯／啞鈴／高腳杯／機械深蹲與羅馬尼亞／直腿／啞鈴／史密斯硬舉；`getExerciseMaxPR` 排除熱身組。
+- 匯出完整 Markdown：同日場次依建立時間排序，排除已刪除場次與未打勾的草稿組；下載改為延遲 revoke object URL（Safari／Firefox）。
+- Markdown 匯入（`importParsedMarkdownToCloud`）：年份推斷（月份標題可寫 `# 2026 年 12 月份`，否則依 12→1 月判斷跨年，並以最後一筆日期不晚於今天推算）；跳過雲端已存在的同一場訓練；不覆寫既有動作設定；解析器流水號 `ex-N` 改配唯一 ID；雲端已有三項紀錄時不覆蓋。
+- 動作庫：同名重複動作合併時保留其歷史組數統計。
+- 訓練備註：儲存請求依序排隊，避免失焦與快捷標籤兩次儲存互相覆蓋。
+
+### 驗證
+
+- `npx tsc --noEmit`、`npx eslint src`、`npx tsx src/lib/workout-blocks.test.ts`（含新案例：三項變體、匯出排序、匯入年份推斷）、`npm run build` 全部通過。
+- 正式站登入以 curl 實測：正確密碼 200、錯誤密碼 401。
+
+## 2026-12-10 紀錄
+
 
 ### 分析圖表寬度
 
 - 使用者回報分析圖表太窄、沒有填滿卡片。
-- 截圖確認 SVG viewport 實際填滿卡片，但固定高度搭配 SVG 預設 `preserveAspectRatio="xMidYMid meet"`，令 500-unit viewBox 內容在寬卡片內置中，左右留白。單純加 `width="100%"` 和 `min-w-0`（commit `d405823`）不足以解決圖形內容的 letterbox。
+- 截圖確認 SVG viewport 實際填滿卡片，但固定高度搭配 SVG 預設 `preserveAspectRatio="xMidYMid meet"`，令 500-unit viewBox 內容在寬卡片內置中，左右留白。單純加 `width="100%"` 和 `min-w-0`（commit `8b44cff`）不足以解決圖形內容的 letterbox。
 - 根因修正：三種 SVG 圖表均設 `preserveAspectRatio="none"`，讓繪圖內容填滿寬高；x 軸是等距分類軸，觸控索引仍以 SVG viewport 的 clientX 比例映射。
-- 根因修正 commit：`5072ded`（`fix analytics SVG letterboxing`），已推送 `master` 並部署。
+- 根因修正 commit：`65f695b`（`fix analytics SVG letterboxing`），已推送 `master` 並部署。
 - Vercel deployment：`dpl_BWCgryokHYrc5KwSyEwFxuxFuqj2`，`READY`，production target。
 - Production alias：<https://workout.benedicttiong.site>
 
@@ -40,7 +73,7 @@
 - `npm run build`：通過（Next.js 16.3.4 production build 與 TypeScript）。
 - `node --check public/sw.js`：通過。
 - `git diff --check`：通過。
-- 修正程式碼 commit：`c264e36`（`fix analytics stats and PWA caching`），已推送 `master`。
+- 修正程式碼 commit：`99f38c9`（`fix analytics stats and PWA caching`），已推送 `master`。
 - Vercel deployment：`dpl_2fo1V82TYizszYGehvH5TmGcvicP`，`READY`，production target。
 - Production alias：<https://workout.benedicttiong.site>
 - Deployment URL：<https://workout-ckj0tpvys-spinnedict.vercel.app>
@@ -55,6 +88,7 @@
 
 ## 後續建議
 
-- 撤銷不需要的 Vercel Automation Protection Bypass secret（保留 SSO 保護）。
+- 撤銷不需要的 Vercel Automation Protection Bypass secret（保留 SSO 保護）。（2026-12-15 仍未處理）
+- 確認 Vercel Firewall 規則 `login-rate-limit` 已發布生效。
 - 如需確認 PWA 離線和更新流程，使用登入後的實際瀏覽器驗收：安裝／重開、離線導覽、重新連線取得新版 Worker；不要只以匿名 HTTP 回應判斷。
 - 目前沒有新增自動化分析頁或 Service Worker 測試；本次驗證只包含上述 lint、production build、語法及 diff 檢查。
