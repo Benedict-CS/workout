@@ -971,6 +971,18 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       }
     }
 
+    // 場次狀態在其他裝置變更（進行中 ⇄ 已完成）時，重新推導該場次組數的完成狀態，避免沿用舊判斷
+    for (const rs of deltaSessions) {
+      if (!rs?.id || rs.deleted_at) continue;
+      const parent = sessMap.get(rs.id);
+      if (!parent) continue;
+      for (const [setId, st] of setMap.entries()) {
+        if (st.session_id !== rs.id || st.feedback?.includes("completed")) continue;
+        const derived = parent.status === "in_progress" ? false : undefined;
+        if (st.is_completed !== derived) setMap.set(setId, { ...st, is_completed: derived });
+      }
+    }
+
     if (deltaB3.length > 0) {
       const b3Row = deltaB3.find((r) => r.id === "big-three-global") || deltaB3[deltaB3.length - 1];
       if (b3Row) {
@@ -1318,6 +1330,80 @@ export async function importBackupToCloud(data: {
   }
 
   await refreshFromCloud(true);
+}
+
+/**
+ * 匯入 Markdown 日誌（合併模式）：
+ * - 雲端已存在的同一場訓練（同 ID，或同日期＋同部位＋同當月序號）會跳過，避免重複匯入自己匯出的日誌
+ * - 雲端已存在的動作不覆寫（保留常用標記、器材類型等設定）；同名動作沿用雲端 ID
+ * - 雲端已有三項紀錄時不以日誌中的數值覆蓋
+ */
+export async function importParsedMarkdownToCloud(parsed: {
+  sessions: WorkoutSession[];
+  exercises: Exercise[];
+  sets: SetItem[];
+  bigThree: BigThreeRecord | null;
+}): Promise<{ importedSessions: number; importedSets: number; skippedSessions: number }> {
+  const snap = await refreshFromCloud(false).then((r) => r.snapshot);
+
+  const activeSessions = snap.sessions.filter((s) => !s.deleted_at);
+  const existingIds = new Set(activeSessions.map((s) => s.id));
+  const sessionKey = (s: WorkoutSession) =>
+    isNonWeightSessionForImport(s)
+      ? `${s.date}|${s.target_muscle}`
+      : `${s.date}|${s.target_muscle}|${s.monthly_index || 0}`;
+  const existingKeys = new Set(activeSessions.map(sessionKey));
+
+  const sessionsToImport = parsed.sessions.filter(
+    (s) => !existingIds.has(s.id) && !existingKeys.has(sessionKey(s))
+  );
+  const importedIds = new Set(sessionsToImport.map((s) => s.id));
+  const skippedSessions = parsed.sessions.length - sessionsToImport.length;
+
+  // 動作對應：同 ID 或同名稱沿用雲端動作；真正的新動作給不會撞號的 ID
+  const cloudExById = new Map(snap.exercises.map((e) => [e.id, e]));
+  const cloudExByName = new Map(snap.exercises.map((e) => [e.name.trim(), e]));
+  const exIdRemap = new Map<string, string>();
+  const newExercises: Exercise[] = [];
+  const now = new Date().toISOString();
+  const usedExIds = new Set(
+    parsed.sets.filter((st) => importedIds.has(st.session_id)).map((st) => st.exercise_id)
+  );
+  for (const ex of parsed.exercises) {
+    if (!usedExIds.has(ex.id)) continue;
+    const isParserSerialId = /^ex-\d+$/.test(ex.id);
+    const byId = isParserSerialId ? undefined : cloudExById.get(resolveCanonicalExerciseId(ex.id));
+    const target = byId || cloudExByName.get(ex.name.trim());
+    if (target) {
+      exIdRemap.set(ex.id, target.id);
+      continue;
+    }
+    // 解析器的流水號 ID（ex-N）可能與雲端其他動作撞號，改用唯一 ID
+    const finalId = isParserSerialId ? `custom-ex-md-${Date.now()}-${newExercises.length}` : ex.id;
+    exIdRemap.set(ex.id, finalId);
+    newExercises.push({ ...ex, id: finalId, created_at: now, updated_at: now });
+  }
+
+  const setsToImport = parsed.sets
+    .filter((st) => importedIds.has(st.session_id))
+    .map((st) => ({ ...st, exercise_id: exIdRemap.get(st.exercise_id) || st.exercise_id }));
+
+  await importBackupToCloud({
+    exercises: newExercises,
+    sessions: sessionsToImport,
+    sets: setsToImport,
+    bigThree: parsed.bigThree && !snap.bigThree ? [parsed.bigThree] : undefined,
+  });
+
+  return {
+    importedSessions: sessionsToImport.length,
+    importedSets: setsToImport.length,
+    skippedSessions,
+  };
+}
+
+function isNonWeightSessionForImport(s: WorkoutSession): boolean {
+  return s.target_muscle === "游泳" || s.target_muscle === "有氧";
 }
 
 export async function getActiveInProgressSession(): Promise<WorkoutSession | null> {

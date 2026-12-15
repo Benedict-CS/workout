@@ -23,7 +23,7 @@ import {
   Clock,
   MessageSquare,
 } from "lucide-react";
-import { fetchCloudSnapshot, importBackupToCloud } from "@/lib/db/cloud";
+import { fetchCloudSnapshot, importParsedMarkdownToCloud } from "@/lib/db/cloud";
 import { deleteSessionAndReconcile } from "@/lib/db/crud";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import {
@@ -315,14 +315,12 @@ export default function HistoryPage() {
         return;
       }
 
-      await importBackupToCloud({
-        exercises: parsed.exercises,
-        sessions: parsed.sessions,
-        sets: parsed.sets,
-        bigThree: parsed.bigThree ? [parsed.bigThree] : undefined,
-      });
+      const result = await importParsedMarkdownToCloud(parsed);
 
-      setImportSuccessMsg(`成功匯入 ${parsed.sessions.length} 場訓練、${parsed.sets.length} 組紀錄！`);
+      setImportSuccessMsg(
+        `成功匯入 ${result.importedSessions} 場訓練、${result.importedSets} 組紀錄！` +
+          (result.skippedSessions > 0 ? `（略過 ${result.skippedSessions} 場已存在的訓練）` : "")
+      );
       await loadData();
       setTimeout(() => {
         setImportSuccessMsg(null);

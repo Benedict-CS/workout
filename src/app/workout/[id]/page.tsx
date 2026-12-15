@@ -238,6 +238,8 @@ export default function WorkoutDetailPage({
   const [sessionNotes, setSessionNotes] = useState<string>("");
   const latestSessionNotesRef = useRef<string>("");
   const sessionNotesDirtyRef = useRef<boolean>(false);
+  // 備註儲存依序排隊：輸入框失焦與點快捷標籤會連續觸發兩次儲存，避免較舊的那次後到而蓋掉新內容
+  const sessionNotesSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const [showSessionNotesCard, setShowSessionNotesCard] = useState<boolean>(false);
   const [sessionNotesSavedToast, setSessionNotesSavedToast] = useState(false);
 
@@ -522,7 +524,9 @@ export default function WorkoutDetailPage({
     };
     setSession(updated);
     try {
-      await upsertCloudSession(updated);
+      const run = sessionNotesSaveChainRef.current.then(() => upsertCloudSession(updated).then(() => undefined));
+      sessionNotesSaveChainRef.current = run.catch(() => undefined);
+      await run;
       if (latestSessionNotesRef.current === newNotes) {
         sessionNotesDirtyRef.current = false;
       }

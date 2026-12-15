@@ -344,6 +344,8 @@ export default function ExercisesPage() {
 
     // 1. 去重與合併重複動作 (以標準動作名稱與 ID 為準，排除 legacy 重複項目)
     const dedupedExMap = new Map<string, Exercise>();
+    // 同名重複動作被合併時，記下其 ID 對應到保留的動作，讓它的歷史組數也算進統計
+    const nameAliasIds = new Map<string, string[]>();
     for (const ex of rawExList) {
       const canonicalId = LEGACY_ID_MAP[ex.id] || ex.id;
       // 若該舊 ID 屬於別名，且目標 canonical 已存在或即將存在，跳過該舊項目
@@ -358,6 +360,7 @@ export default function ExercisesPage() {
       const existing = Array.from(dedupedExMap.values()).find((e) => e.name === ex.name);
       if (existing) {
         if (ex.is_favorite) existing.is_favorite = true;
+        nameAliasIds.set(existing.id, [...(nameAliasIds.get(existing.id) || []), ex.id]);
         continue;
       }
       dedupedExMap.set(ex.id, ex);
@@ -389,8 +392,9 @@ export default function ExercisesPage() {
       const canonicalExId = LEGACY_ID_MAP[ex.id] || ex.id;
       const setListA = setsByExId.get(ex.id) || [];
       const setListB = canonicalExId !== ex.id ? setsByExId.get(canonicalExId) || [] : [];
+      const aliasSets = (nameAliasIds.get(ex.id) || []).flatMap((aliasId) => setsByExId.get(aliasId) || []);
       const combinedMap = new Map<string, (typeof allSets)[0]>();
-      for (const s of [...setListA, ...setListB]) {
+      for (const s of [...setListA, ...setListB, ...aliasSets]) {
         combinedMap.set(s.id, s);
       }
       const exSets = Array.from(combinedMap.values());

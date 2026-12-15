@@ -112,6 +112,8 @@ function NewWorkoutForm() {
   const [isEndingOld, setIsEndingOld] = useState(false);
   const [existingActiveSession, setExistingActiveSession] = useState<WorkoutSession | null>(null);
   const autoOtherForCardioRef = useRef(false);
+  // 建立途中失敗（例如網路中斷）後重按時，沿用同一個場次 ID，避免雲端出現重複場次
+  const pendingCreateRef = useRef<{ signature: string; sessionId: string; createdAt: string } | null>(null);
 
   // 檢查是否有正在進行中的未完成訓練 (直接從雲端讀取，並監聽背景跨裝置異動)
   useEffect(() => {
@@ -302,7 +304,23 @@ function NewWorkoutForm() {
         cardioType === "自訂"
           ? cardioCustomType.trim() || "有氧"
           : cardioType;
-      const sessionId = `session-${safeDate}-${Date.now()}`;
+      const createSignature = JSON.stringify([
+        safeDate,
+        finalMuscle,
+        finalLocation,
+        finalCardioName,
+        swimTimeSlot,
+        swimNotes.trim(),
+        clonePrevMenu,
+      ]);
+      if (pendingCreateRef.current?.signature !== createSignature) {
+        pendingCreateRef.current = {
+          signature: createSignature,
+          sessionId: `session-${safeDate}-${Date.now()}`,
+          createdAt: new Date().toISOString(),
+        };
+      }
+      const { sessionId, createdAt: sessionCreatedAt } = pendingCreateRef.current;
 
       const { snapshot: snap } = await refreshFromCloud(false);
 
@@ -315,6 +333,7 @@ function NewWorkoutForm() {
           (s) =>
             (s.month_key || s.date.slice(0, 7)) === monthKey &&
             !s.deleted_at &&
+            s.id !== sessionId &&
             s.target_muscle === finalMuscle
         ).length;
         monthlyIndex = activityCount + 1;
@@ -323,6 +342,7 @@ function NewWorkoutForm() {
           (s) =>
             (s.month_key || s.date.slice(0, 7)) === monthKey &&
             !s.deleted_at &&
+            s.id !== sessionId &&
             s.target_muscle !== "游泳" &&
             !s.target_muscle.includes("泳") &&
             !s.display_title.includes("泳") &&
@@ -334,7 +354,7 @@ function NewWorkoutForm() {
         // 依日期正序計算本場次在當月重訓中的精準時間序號
         const sorted = [
           ...weightSessionsInMonth,
-          { id: "__new__", date: safeDate, created_at: new Date().toISOString() } as WorkoutSession,
+          { id: "__new__", date: safeDate, created_at: sessionCreatedAt } as WorkoutSession,
         ].sort((a, b) => {
           const cmp = a.date.localeCompare(b.date);
           if (cmp !== 0) return cmp;
@@ -372,7 +392,7 @@ function NewWorkoutForm() {
             ? [finalCardioName, swimNotes.trim()].filter(Boolean).join(" - ") || undefined
             : swimNotes.trim() || undefined,
         status: isNonWeight ? "completed" : "in_progress",
-        created_at: new Date().toISOString(),
+        created_at: sessionCreatedAt,
         updated_at: new Date().toISOString(),
         sync_status: "synced",
       };
@@ -386,6 +406,7 @@ function NewWorkoutForm() {
             (s) =>
               (s.month_key || s.date.slice(0, 7)) === monthKey &&
               !s.deleted_at &&
+              s.id !== sessionId &&
               s.target_muscle !== "游泳" &&
               !s.target_muscle.includes("泳") &&
               !s.display_title.includes("泳") &&
@@ -455,7 +476,7 @@ function NewWorkoutForm() {
             : `${finalCardioName} (${finalLocation})`;
 
         const actSet: SetItem = {
-          id: `set-${Date.now()}-1`,
+          id: `${sessionId}-set-1`,
           session_id: sessionId,
           exercise_id: targetExId,
           set_order: 1,
@@ -472,6 +493,7 @@ function NewWorkoutForm() {
         };
 
         await upsertCloudSets([actSet]);
+        pendingCreateRef.current = null;
         router.push("/");
         return;
       }
@@ -484,14 +506,6 @@ function NewWorkoutForm() {
           prevTemplate.session.display_title
         );
         const templateBlocks = groupSetsIntoExerciseBlocks(normalizedTemplate);
-        const orderedTemplateSets: SetItem[] = [];
-        templateBlocks.forEach((block, bIdx) => {
-          for (const st of block.sets) {
-            if (bIdx > 0 && isWarmupOrActivationSet(st)) continue;
-            orderedTemplateSets.push(st);
-          }
-        });
-
         let prevBlockIdx = -1;
         let blockFormalIdx = 0;
         let curSetIdx = 0;
@@ -513,7 +527,7 @@ function NewWorkoutForm() {
             }
 
             newSets.push({
-              id: `set-${Date.now()}-${curSetIdx}`,
+              id: `${sessionId}-set-${curSetIdx + 1}`,
               session_id: sessionId,
               exercise_id: s.exercise_id,
               set_order: curSetIdx + 1,
@@ -549,6 +563,7 @@ function NewWorkoutForm() {
         }
       }
 
+      pendingCreateRef.current = null;
       router.push(`/workout/${sessionId}`);
     } catch (err: any) {
       console.error("建立訓練失敗:", err);

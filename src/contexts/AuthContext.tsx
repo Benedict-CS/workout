@@ -146,9 +146,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
+        const throttled = res.status === 429 || (res.status === 403 && !data?.error);
         return {
           success: false,
-          error: data?.error || "登入失敗，請確認帳號與密碼",
+          error:
+            data?.error ||
+            (throttled ? "登入嘗試次數過多，請稍後再試" : "登入失敗，請確認帳號與密碼"),
         };
       }
 

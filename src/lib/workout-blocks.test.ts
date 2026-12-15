@@ -563,4 +563,27 @@ const exportMd = exportAllSessionsToMarkdown(
 assert.ok(exportMd.indexOf("12/4 (胸)") < exportMd.indexOf("12/4 (背)"));
 assert.ok(!exportMd.includes("99Kg"));
 
+// 19. Markdown import infers the year (journal has only month/day) and handles Dec -> Jan rollover
+const yearMd = [
+  "<details>",
+  "<summary><b>12/30 (胸) - 三健客 - 第 1 次</b></summary>",
+  "",
+  "- 槓鈴臥推：",
+  "  - set 1: 60Kg x8",
+  "</details>",
+  "<details>",
+  "<summary><b>1/2 (背) - 三健客 - 第 1 次</b></summary>",
+  "",
+  "- 槓鈴划船：",
+  "  - set 1: 40Kg x10",
+  "</details>",
+].join("\n");
+const parsedJan = parseWorkoutMarkdown(yearMd, undefined, new Date(2027, 0, 10));
+assert.deepEqual(parsedJan.sessions.map((s) => s.date), ["2026-12-30", "2027-01-02"]);
+const parsedLater = parseWorkoutMarkdown(yearMd.split("\n").slice(0, 6).join("\n"), undefined, new Date(2027, 5, 1));
+assert.equal(parsedLater.sessions[0].date, "2026-12-30");
+const parsedHeaderYear = parseWorkoutMarkdown(`# 2025 年 3 月份\n\n${yearMd.split("\n").slice(0, 6).join("\n").replace("12/30", "3/5")}`);
+assert.equal(parsedHeaderYear.sessions[0].date, "2025-03-05");
+assert.equal(parseWorkoutMarkdown(yearMd, 2030).sessions[1].date, "2031-01-02");
+
 console.log("workout-blocks tests passed");

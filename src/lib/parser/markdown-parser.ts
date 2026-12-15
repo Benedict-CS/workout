@@ -156,9 +156,42 @@ function mapExerciseName(rawName: string): string {
   return clean;
 }
 
+const SUMMARY_DATE_RE = /<summary><b>(\d{1,2})\/(\d{1,2})\s*\((.*?)\)(.*?)<\/b><\/summary>/;
+const MONTH_HEADER_RE = /^#\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月份/;
+
+/**
+ * 日誌的月份標題與 summary 只有「月/日」沒有年份：
+ * - 標題若寫成「# 2026 年 12 月份」直接採用該年份
+ * - 否則依月份由大變小（如 12 月 → 1 月）判斷跨年
+ * - 未指定 defaultYear 時，以「最後一筆日期不晚於今天」推算起始年份，避免隔年匯入時整份日誌被當成今年
+ */
+function inferStartYear(lines: string[], now: Date): number {
+  let wraps = 0;
+  let lastMonth: number | null = null;
+  let lastDay = 1;
+  for (const raw of lines) {
+    const line = raw.trim();
+    const header = line.match(MONTH_HEADER_RE);
+    if (header?.[1]) return parseInt(header[1], 10) - wraps;
+    const sm = line.match(SUMMARY_DATE_RE);
+    if (!sm) continue;
+    const m = parseInt(sm[1], 10);
+    if (lastMonth !== null && m < lastMonth - 6) wraps++;
+    lastMonth = m;
+    lastDay = parseInt(sm[2], 10);
+  }
+  if (lastMonth === null) return now.getFullYear();
+  let endYear = now.getFullYear();
+  const lastKey = lastMonth * 100 + lastDay;
+  const todayKey = (now.getMonth() + 1) * 100 + now.getDate();
+  if (lastKey > todayKey) endYear -= 1;
+  return endYear - wraps;
+}
+
 export function parseWorkoutMarkdown(
   markdown: string,
-  defaultYear = new Date().getFullYear()
+  defaultYear?: number,
+  now: Date = new Date()
 ): ParsedWorkoutData {
   const lines = markdown.split(/\r?\n/);
 
@@ -180,7 +213,8 @@ export function parseWorkoutMarkdown(
     });
   }
 
-  let currentYear = defaultYear;
+  let currentYear = defaultYear ?? inferStartYear(lines, now);
+  let lastSessionMonth: number | null = null;
   let currentSession: WorkoutSession | null = null;
   let currentExercise: Exercise | null = null;
   let currentSessionSetOrder = 0;
@@ -235,16 +269,22 @@ export function parseWorkoutMarkdown(
     }
 
     // 2. 月份標題
-    const monthHeaderMatch = line.match(/^#\s*(\d{1,2})\s*月份/);
+    const monthHeaderMatch = line.match(MONTH_HEADER_RE);
     if (monthHeaderMatch) {
+      if (monthHeaderMatch[1]) {
+        currentYear = parseInt(monthHeaderMatch[1], 10);
+        lastSessionMonth = null;
+      }
       continue;
     }
 
     // 3. 抓取單次訓練日標題
-    const summaryMatch = line.match(/<summary><b>(\d{1,2})\/(\d{1,2})\s*\((.*?)\)(.*?)<\/b><\/summary>/);
+    const summaryMatch = line.match(SUMMARY_DATE_RE);
     if (summaryMatch) {
       const m = parseInt(summaryMatch[1], 10);
       const d = parseInt(summaryMatch[2], 10);
+      if (lastSessionMonth !== null && m < lastSessionMonth - 6) currentYear++;
+      lastSessionMonth = m;
       const rawTarget = summaryMatch[3].trim();
       const restPart = summaryMatch[4].trim();
 

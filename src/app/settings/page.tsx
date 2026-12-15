@@ -14,7 +14,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { fetchCloudSnapshot, importBackupToCloud } from "@/lib/db/cloud";
+import { fetchCloudSnapshot, importBackupToCloud, importParsedMarkdownToCloud } from "@/lib/db/cloud";
 import { exportAllSessionsToMarkdown } from "@/lib/markdown-generator";
 import { parseWorkoutMarkdown } from "@/lib/parser/markdown-parser";
 import { getLocalDateString } from "@/lib/workout-utils";
@@ -131,14 +131,12 @@ export default function SettingsPage() {
         );
         if (!confirmRestore) return;
 
-        await importBackupToCloud({
-          sessions: parsed.sessions,
-          exercises: parsed.exercises,
-          sets: parsed.sets,
-          bigThree: parsed.bigThree ? [parsed.bigThree] : undefined,
-        });
+        const result = await importParsedMarkdownToCloud(parsed);
 
-        setRestoreStatusMsg(`✅ 成功從 Markdown 匯入至雲端：${parsed.sessions.length} 次訓練與 ${parsed.sets.length} 組紀錄！`);
+        setRestoreStatusMsg(
+          `✅ 成功從 Markdown 匯入至雲端：${result.importedSessions} 次訓練與 ${result.importedSets} 組紀錄！` +
+            (result.skippedSessions > 0 ? `（已略過 ${result.skippedSessions} 場雲端已存在的訓練）` : "")
+        );
       }
     } catch (err: any) {
       setRestoreStatusMsg(`❌ 匯入失敗: ${err?.message || err}`);

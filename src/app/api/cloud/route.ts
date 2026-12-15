@@ -52,6 +52,14 @@ const REQUIRED_EXERCISES = [
   },
 ];
 
+/**
+ * 一律以伺服器時間覆寫 updated_at：各裝置的時鐘可能有落差，
+ * 若沿用客戶端時間，其他裝置的增量同步（依 updated_at 浮水印）會漏抓資料。
+ */
+function stampServerTime<T extends Record<string, any>>(rows: T[], nowIso: string): T[] {
+  return rows.map((r) => ({ ...r, updated_at: nowIso }));
+}
+
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
   const map = new Map<string, T>();
   for (const item of items) {
@@ -290,7 +298,7 @@ export async function POST(req: Request) {
 
     switch (action) {
       case "upsert_sessions": {
-        const rows = dedupeById((body.rows || []) as any[]);
+        const rows = stampServerTime(dedupeById((body.rows || []) as any[]), now);
         for (let i = 0; i < rows.length; i += 150) {
           const { error } = await supabase
             .from("workout_sessions")
@@ -317,7 +325,7 @@ export async function POST(req: Request) {
       }
 
       case "upsert_exercises": {
-        const rows = dedupeById((body.rows || []) as any[]);
+        const rows = stampServerTime(dedupeById((body.rows || []) as any[]), now);
         for (let i = 0; i < rows.length; i += 150) {
           const { error } = await supabase
             .from("exercises")
@@ -339,7 +347,7 @@ export async function POST(req: Request) {
       }
 
       case "upsert_sets": {
-        const rows = dedupeById((body.rows || []) as any[]);
+        const rows = stampServerTime(dedupeById((body.rows || []) as any[]), now);
         let ensuredExercises = false;
         for (let i = 0; i < rows.length; i += 150) {
           const chunk = rows.slice(i, i + 150);
@@ -381,8 +389,8 @@ export async function POST(req: Request) {
       }
 
       case "upsert_big_three": {
-        const row = body.row;
-        if (!row) throw new Error("Missing big_three row");
+        if (!body.row) throw new Error("Missing big_three row");
+        const row = { ...body.row, updated_at: now };
         const { error } = await supabase
           .from("big_three_records")
           .upsert(row, { onConflict: "id" });

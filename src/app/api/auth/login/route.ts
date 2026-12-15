@@ -5,8 +5,29 @@ import {
   signSessionToken,
   verifyCredentials,
 } from "@/lib/server/auth";
+import {
+  clearLoginFailures,
+  getClientIp,
+  getLockRemainingSeconds,
+  recordLoginFailure,
+} from "@/lib/server/loginThrottle";
 
 export async function POST(req: Request) {
+  const clientKey = getClientIp(req);
+  const lockedSeconds = getLockRemainingSeconds(clientKey);
+  if (lockedSeconds > 0) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: `登入失敗次數過多，請 ${Math.ceil(lockedSeconds / 60)} 分鐘後再試`,
+      },
+      {
+        status: 429,
+        headers: { "Cache-Control": "no-store", "Retry-After": String(lockedSeconds) },
+      }
+    );
+  }
+
   try {
     const body = await req.json();
     const username = typeof body?.username === "string" ? body.username : "";
@@ -15,12 +36,14 @@ export async function POST(req: Request) {
 
     const check = verifyCredentials(username, password);
     if (!check.valid) {
+      recordLoginFailure(clientKey);
       return NextResponse.json(
         { success: false, error: check.error || "帳號或密碼錯誤" },
         { status: 401, headers: { "Cache-Control": "no-store" } }
       );
     }
 
+    clearLoginFailures(clientKey);
     const user = getCanonicalUsername();
     const token = signSessionToken(user, remember);
     const res = NextResponse.json(
@@ -37,9 +60,9 @@ export async function POST(req: Request) {
     });
 
     return res;
-  } catch (err: any) {
+  } catch {
     return NextResponse.json(
-      { success: false, error: err?.message || "登入處理失敗" },
+      { success: false, error: "登入處理失敗" },
       { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }

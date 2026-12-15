@@ -180,7 +180,8 @@ export default function AnalyticsPage() {
       const completedSessionIds = new Set(sessions.map((session) => session.id));
 
       // 全歷史累計訓練總量
-      const fullCounts = countSessionsByMuscle(sessions);
+      // 訓練次數與首頁、歷史月曆採相同口徑：進行中的場次也算一次（PR／趨勢仍只用已完成場次的組數）
+      const fullCounts = countSessionsByMuscle(snap.sessions.filter((s) => !s.deleted_at));
       setAllTimeStats({
         胸: fullCounts["胸"],
         背: fullCounts["背"],
