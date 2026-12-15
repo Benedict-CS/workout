@@ -125,6 +125,8 @@ interface RestTimerHudProps {
   sessionTargetMuscle?: string;
   hidden?: boolean;
   restPromptSetId: string | null;
+  /** 這一組動作的預設休息秒數（依動作類型），未提供時用 DEFAULT_REST_SECONDS */
+  restSeconds?: number;
   onDismissRestPrompt: () => void;
 }
 
@@ -134,8 +136,13 @@ export function RestTimerHud({
   sessionTargetMuscle,
   hidden = false,
   restPromptSetId,
+  restSeconds,
   onDismissRestPrompt,
 }: RestTimerHudProps) {
+  const restSecondsRef = useRef(restSeconds);
+  useEffect(() => {
+    restSecondsRef.current = restSeconds;
+  }, [restSeconds]);
   const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
   const [timerActive, setTimerActive] = useState<boolean>(false);
   const [timerFinished, setTimerFinished] = useState<boolean>(false);
@@ -376,7 +383,7 @@ export function RestTimerHud({
   useEffect(() => {
     if (!restPromptSetId) return;
     if (!isRestTimerActiveInStorage()) {
-      startRestTimerRef.current(DEFAULT_REST_SECONDS);
+      startRestTimerRef.current(restSecondsRef.current || DEFAULT_REST_SECONDS);
     } else {
       onDismissRestPromptRef.current();
     }

@@ -1,3 +1,16 @@
 {
-  "regions": ["sin1"]
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["sin1"],
+  "functions": {
+    "src/app/api/backup/weekly/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "weekly-backup": {
+      "schedule": "0 4 * * 1",
+      "timezone": "Asia/Taipei",
+      "function": "api/backup/weekly"
+    }
+  }
 }

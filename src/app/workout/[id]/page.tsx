@@ -73,6 +73,7 @@ import {
   normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
   sanitizeSetNotes,
+  getDefaultRestSeconds,
 } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 
@@ -4978,6 +4979,12 @@ export default function WorkoutDetailPage({
         sessionTargetMuscle={session?.target_muscle}
         hidden={Boolean(editingSet) || session?.target_muscle === "游泳" || session?.target_muscle === "有氧"}
         restPromptSetId={restPromptSetId}
+        restSeconds={(() => {
+          if (!restPromptSetId) return undefined;
+          const promptSet = sets.find((x) => x.id === restPromptSetId);
+          if (!promptSet) return undefined;
+          return getDefaultRestSeconds(exercises.find((e) => e.id === promptSet.exercise_id)?.name);
+        })()}
         onDismissRestPrompt={() => setRestPromptSetId(null)}
       />
 

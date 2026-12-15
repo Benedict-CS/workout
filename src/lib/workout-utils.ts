@@ -884,3 +884,14 @@ export function getLatestBodyWeightKg(
   return valid.length > 0 ? valid[valid.length - 1].weight_kg : null;
 }
 
+
+// 依動作類型決定預設休息秒數：孤立 / 小肌群 90 秒、大重量複合動作 180 秒、其餘 150 秒
+const ISOLATION_REST_KEYWORDS = ["側平舉", "夾胸", "蝴蝶機", "飛鳥", "彎舉", "三頭", "伸展", "後三角", "前平舉", "聳肩", "提踵", "捲腹", "腹"];
+const HEAVY_COMPOUND_REST_KEYWORDS = ["深蹲", "臥推", "硬舉", "引體", "推蹬"];
+
+export function getDefaultRestSeconds(exerciseName?: string | null): number {
+  const name = exerciseName || "";
+  if (ISOLATION_REST_KEYWORDS.some((k) => name.includes(k))) return 90;
+  if (HEAVY_COMPOUND_REST_KEYWORDS.some((k) => name.includes(k))) return 180;
+  return 150;
+}

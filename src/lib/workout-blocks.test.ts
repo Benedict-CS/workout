@@ -19,6 +19,7 @@ import {
   normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
   sanitizeSetNotes,
+  getDefaultRestSeconds,
 } from "./workout-utils";
 import { exportAllSessionsToMarkdown, formatSessionToMarkdown, formatSessionToPlainText } from "./markdown-generator";
 import { parseWorkoutMarkdown } from "./parser/markdown-parser";
@@ -585,5 +586,18 @@ assert.equal(parsedLater.sessions[0].date, "2026-12-30");
 const parsedHeaderYear = parseWorkoutMarkdown(`# 2025 年 3 月份\n\n${yearMd.split("\n").slice(0, 6).join("\n").replace("12/30", "3/5")}`);
 assert.equal(parsedHeaderYear.sessions[0].date, "2025-03-05");
 assert.equal(parseWorkoutMarkdown(yearMd, 2030).sessions[1].date, "2031-01-02");
+
+// 20. 依動作類型的預設休息秒數
+{
+  const cases: Array<[string, number]> = [
+    ["槓鈴深蹲", 180], ["槓鈴臥推", 180], ["啞鈴上斜臥推", 180], ["自重引體向上", 180], ["大腿推蹬機", 180],
+    ["機器側平舉", 90], ["蝴蝶機夾胸", 90], ["反向蝴蝶機 (後三角)", 90], ["臥式腿部彎舉機", 90], ["牧師椅二頭彎舉", 90],
+    ["坐姿划船機 (寬握)", 150], ["機器肩推", 150], ["", 150],
+  ];
+  for (const [name, expected] of cases) {
+    const got = getDefaultRestSeconds(name);
+    if (got !== expected) throw new Error(`rest seconds for ${name}: expected ${expected}, got ${got}`);
+  }
+}
 
 console.log("workout-blocks tests passed");

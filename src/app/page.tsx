@@ -732,7 +732,7 @@ export default function HomePage() {
                   }
 
                   return (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-start">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
                   {filteredSessions.map((sess) => {
                 const sessSets = sessionSetsMap[sess.id] || [];
                 const isExpanded = expandedSessionIds.has(sess.id);
@@ -751,7 +751,9 @@ export default function HomePage() {
                 return (
                   <div
                     key={sess.id}
-                    className="bg-[#181b26] border border-[#262b3d] hover:border-[#384059] rounded-xl overflow-hidden transition-all shadow-sm"
+                    className={`bg-[#181b26] border border-[#262b3d] hover:border-[#384059] rounded-xl overflow-hidden transition-all shadow-sm flex flex-col ${
+                      isExpanded ? "lg:col-span-2" : ""
+                    }`}
                   >
                     {/* 標題欄：點一下就展開/收合，完全不跳轉其他頁面 */}
                     <div
@@ -761,7 +763,7 @@ export default function HomePage() {
                         if (sel && sel.trim().length > 0) return;
                         toggleExpand(sess.id);
                       }}
-                      className="px-3 py-2.5 text-xs cursor-pointer active:bg-[#202533]"
+                      className={`px-3 py-2.5 text-xs cursor-pointer active:bg-[#202533] ${isExpanded ? "" : "flex-1"}`}
                     >
                       {/* 主行：部位 badge + 標題與副資訊 + 展開操作 */}
                       <div className="flex items-start gap-2.5">
