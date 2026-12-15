@@ -466,7 +466,7 @@ export default function HistoryPage() {
       {/* 貼上 Markdown 匯入彈窗 */}
       {showImportModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
           onClick={() => setShowImportModal(false)}
         >
           <div

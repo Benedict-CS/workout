@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Timer, X } from "lucide-react";
 
+export const DEFAULT_REST_SECONDS = 150;
+
 export function isRestTimerActiveInStorage(): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -80,7 +82,7 @@ export function HeaderRestTimerButton({
       window.dispatchEvent(new Event("workout_timer_update"));
     } else {
       onStartTimer?.();
-      const end = Date.now() + 150 * 1000;
+      const end = Date.now() + DEFAULT_REST_SECONDS * 1000;
       try {
         localStorage.setItem("workout_timer_end", end.toString());
         const loc = sessionLocation ? ` (${sessionLocation})` : "";
@@ -88,7 +90,7 @@ export function HeaderRestTimerButton({
         localStorage.setItem("workout_timer_info", JSON.stringify({ sessionId, title }));
       } catch {}
       setTimerActive(true);
-      setTimerSeconds(150);
+      setTimerSeconds(DEFAULT_REST_SECONDS);
       window.dispatchEvent(new Event("workout_timer_update"));
     }
   }
@@ -140,6 +142,8 @@ export function RestTimerHud({
   const targetEndTimeRef = useRef<number | null>(null);
   const finishTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const onDismissRestPromptRef = useRef(onDismissRestPrompt);
+  onDismissRestPromptRef.current = onDismissRestPrompt;
 
   function clearFinishTimeout() {
     if (finishTimeoutRef.current) {
@@ -207,10 +211,9 @@ export function RestTimerHud({
   }
 
   useEffect(() => {
+    // 在使用者第一次點擊時就建立並解鎖音效，自動開始的休息倒數結束時才響得出提示音（iOS 需使用者手勢）
     const unlockAudio = () => {
-      if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
-        audioCtxRef.current.resume().catch(() => {});
-      }
+      getAudioContext();
     };
     window.addEventListener("pointerdown", unlockAudio, { passive: true });
     window.addEventListener("keydown", unlockAudio, { passive: true });
@@ -367,34 +370,22 @@ export function RestTimerHud({
     }
   }
 
+  // 打勾完成一組 / 新增一組後直接開始 2:30 休息倒數，不再多跳一個「開始休息」提示要再點一次
+  const startRestTimerRef = useRef<(seconds: number) => void>(() => {});
+  startRestTimerRef.current = startRestTimer;
+  useEffect(() => {
+    if (!restPromptSetId) return;
+    if (!isRestTimerActiveInStorage()) {
+      startRestTimerRef.current(DEFAULT_REST_SECONDS);
+    } else {
+      onDismissRestPromptRef.current();
+    }
+  }, [restPromptSetId]);
+
   if (hidden) return null;
 
   return (
     <>
-      {/* 做組打勾完成後，極簡單行休息提示氣泡 (僅保留 2:30，持續停留直到點擊開始休息或關閉) */}
-      {restPromptSetId && !timerActive && !timerFinished && (
-        <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-200">
-          <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#121520]/95 backdrop-blur-md border border-amber-500/40 rounded-full pl-3.5 pr-1.5 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 select-none">
-            <button
-              type="button"
-              onClick={() => startRestTimer(150)}
-              className="flex items-center gap-1.5 py-0.5 text-xs font-black text-amber-300 hover:text-amber-200 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              <Timer className="w-3.5 h-3.5 text-amber-400 stroke-[2.5]" />
-              <span>開始休息 2:30</span>
-            </button>
-            <button
-              type="button"
-              onClick={onDismissRestPrompt}
-              className="p-1.5 text-gray-400 hover:text-white rounded-full hover:bg-white/10 active:scale-95 transition-colors cursor-pointer shrink-0"
-              title="關閉提示"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
       {((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished) && (
         <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">

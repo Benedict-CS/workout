@@ -62,7 +62,7 @@ export function HeaderNavStatus() {
           title="網路離線中：無法存取雲端資料庫，請檢查網路連線"
         >
           <WifiOff className="w-3 h-3 text-amber-400 shrink-0" />
-          <span className="hidden xs:inline">離線中</span>
+          <span className="hidden min-[380px]:inline">離線中</span>
         </span>
       )}
 

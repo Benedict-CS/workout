@@ -1,5 +1,26 @@
-const CACHE_NAME = "workout-pwa-v21";
-const STATIC_CACHE_NAME = "workout-static-v2";
+const CACHE_NAME = "workout-pwa-v22";
+const STATIC_CACHE_NAME = "workout-static-v3";
+// 健身房訊號弱時，頁面導覽最多等網路 3 秒，逾時改用離線快取
+const NAVIGATION_TIMEOUT_MS = 3000;
+
+// 快取頁面 HTML，並一併快取它引用的 /_next/static 檔案，
+// 讓從未在線上開過的頁面離線時也能完整啟動（不會卡在載入畫面）
+async function cachePageWithAssets(pathname) {
+  const response = await fetch(pathname, { cache: "no-store", credentials: "include" });
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return;
+  const html = await response.clone().text();
+  const pageCache = await caches.open(CACHE_NAME);
+  await pageCache.put(new URL(pathname, self.location.origin), response);
+  const assets = Array.from(new Set(html.match(/\/_next\/static\/[^"'\s)\\]+/g) || []));
+  const staticCache = await caches.open(STATIC_CACHE_NAME);
+  await Promise.allSettled(
+    assets.map(async (asset) => {
+      if (await staticCache.match(asset)) return;
+      const res = await fetch(asset);
+      if (res.ok) await staticCache.put(asset, res);
+    })
+  );
+}
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -21,8 +42,12 @@ self.addEventListener("install", (event) => {
       // cancel the entire precache operation.
       await Promise.allSettled(
         PRECACHE_URLS.map(async (url) => {
-          const response = await fetch(url, { cache: "no-store" });
-          if (response.ok) await cache.put(new URL(url, self.location.origin), response);
+          if (url.startsWith("/icons/") || url === "/manifest.json") {
+            const response = await fetch(url, { cache: "no-store" });
+            if (response.ok) await cache.put(new URL(url, self.location.origin), response);
+            return;
+          }
+          await cachePageWithAssets(url);
         })
       );
       await self.skipWaiting();
@@ -47,6 +72,14 @@ self.addEventListener("activate", (event) => {
       )
       .then(() => self.clients.claim())
   );
+});
+
+// 頁面主動要求快取目前網址（例如以 router.push 進入的訓練頁，從未以整頁載入取得過 HTML）
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.type !== "CACHE_PAGE" || typeof data.pathname !== "string") return;
+  if (!data.pathname.startsWith("/") || data.pathname.startsWith("/api/")) return;
+  event.waitUntil(cachePageWithAssets(data.pathname).catch(() => {}));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -89,19 +122,32 @@ self.addEventListener("fetch", (event) => {
   // document navigations are cached as an offline app shell.
   if (request.mode !== "navigate") return;
 
+  const cacheKey = new URL(url.pathname, self.location.origin);
+  const networkFetch = fetch(request).then(async (response) => {
+    if (response.ok && response.headers.get("content-type")?.includes("text/html")) {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(cacheKey, response.clone());
+    }
+    return response;
+  });
+  // 即使逾時改用快取，網路回應仍在背景寫回快取
+  event.waitUntil(networkFetch.catch(() => {}));
+
   event.respondWith(
-    fetch(request)
-      .then(async (response) => {
-        if (response.ok && response.headers.get("content-type")?.includes("text/html")) {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(new URL(url.pathname, self.location.origin), response.clone());
-        }
-        return response;
-      })
-      .catch(async () => {
+    (async () => {
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("navigation timeout")), NAVIGATION_TIMEOUT_MS)
+      );
+      try {
+        return await Promise.race([networkFetch, timeout]);
+      } catch {
         const cache = await caches.open(CACHE_NAME);
-        const cached = await cache.match(new URL(url.pathname, self.location.origin));
+        const cached = await cache.match(cacheKey);
         if (cached) return cached;
+        // 逾時但網路其實還在跑：沒有快取時繼續等網路，避免誤顯示首頁
+        try {
+          return await networkFetch;
+        } catch {}
         const shell = await cache.match("/");
         if (shell) return shell;
         return new Response("離線狀態", {
@@ -109,6 +155,7 @@ self.addEventListener("fetch", (event) => {
           statusText: "Offline",
           headers: { "Content-Type": "text/plain; charset=utf-8" },
         });
-      })
+      }
+    })()
   );
 });

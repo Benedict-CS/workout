@@ -26,8 +26,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
   viewportFit: "cover",
   themeColor: "#090a0f",
 };
@@ -76,7 +74,8 @@ export default function RootLayout({
                 window.addEventListener('load', function() {
                   if (navigator.serviceWorker.controller) {
                     navigator.serviceWorker.addEventListener('controllerchange', function() {
-                      window.location.reload();
+                      // 訓練中不強制重新整理，避免正在輸入的重量／次數消失；下次換頁時自然載入新版
+                      if (!window.location.pathname.startsWith('/workout/')) window.location.reload();
                     }, { once: true });
                   }
                   navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function(reg) {

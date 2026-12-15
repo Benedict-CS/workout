@@ -1120,7 +1120,7 @@ export default function ExercisesPage() {
       {/* 新增動作 Modal */}
       {showAddModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
           onClick={() => setShowAddModal(false)}
         >
           <div
@@ -1260,7 +1260,7 @@ export default function ExercisesPage() {
       {/* 修改動作 Modal */}
       {editingEx && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
           onClick={() => setEditingEx(null)}
         >
           <div
@@ -1393,7 +1393,7 @@ export default function ExercisesPage() {
       {/* 刪除二次確認對話框 (防誤刪) */}
       {deletingEx && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-150"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-150"
           onClick={() => setDeletingEx(null)}
         >
           <div
@@ -1448,7 +1448,7 @@ export default function ExercisesPage() {
 
         return (
           <div
-            className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
             onClick={() => setShowCalculator(false)}
           >
             <div
@@ -1730,7 +1730,7 @@ export default function ExercisesPage() {
       {/* 動作歷史做組軌跡 Modal */}
       {viewingHistoryEx && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] animate-in fade-in duration-200"
           onClick={() => setViewingHistoryEx(null)}
         >
           <div

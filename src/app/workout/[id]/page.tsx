@@ -78,6 +78,10 @@ import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubFiel
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
 
+function currentTimeMs(): number {
+  return Date.now();
+}
+
 function generateRandomSetId(): string {
   return `set-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -192,8 +196,28 @@ export default function WorkoutDetailPage({
   const [dockAppendMode, setDockAppendMode] = useState<"append_end" | "backfill_block">("append_end");
 
   // 做組打勾完成後的快速休息氣泡
+  // 設為某組 ID 時，RestTimerHud 會直接開始休息倒數
   const [restPromptSetId, setRestPromptSetId] = useState<string | null>(null);
-  const restPromptTimerRef = useRef<NodeJS.Timeout | null>(null);
+  // 記錄是哪一組觸發了休息倒數：誤勾後馬上取消（或刪除該組）時，一併停止倒數
+  const lastRestTriggerRef = useRef<{ setId: string; at: number } | null>(null);
+
+  function triggerRestForSet(setId: string) {
+    lastRestTriggerRef.current = { setId, at: currentTimeMs() };
+    setRestPromptSetId(setId);
+  }
+
+  function cancelRestTriggeredBySet(setId: string) {
+    setRestPromptSetId((cur) => (cur === setId ? null : cur));
+    const last = lastRestTriggerRef.current;
+    if (!last || last.setId !== setId || currentTimeMs() - last.at > 60_000) return;
+    lastRestTriggerRef.current = null;
+    try {
+      localStorage.removeItem("workout_timer_end");
+      localStorage.removeItem("workout_timer_info");
+    } catch {}
+    window.dispatchEvent(new Event("workout_timer_stop"));
+    window.dispatchEvent(new Event("workout_timer_update"));
+  }
 
   // 避免重複查詢不存在歷史順位紀錄的快取記號
   const queriedCompareKeysRef = useRef<Set<string>>(new Set());
@@ -246,6 +270,15 @@ export default function WorkoutDetailPage({
   useEffect(() => {
     selectedExIdRef.current = selectedExId;
   }, [selectedExId]);
+
+  // 進入訓練頁時請 Service Worker 快取這一頁：健身房沒訊號、App 被系統重開時仍能打開這場訓練
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || !navigator.onLine) return;
+    const pathname = window.location.pathname;
+    navigator.serviceWorker.ready
+      .then((reg) => reg.active?.postMessage({ type: "CACHE_PAGE", pathname }))
+      .catch(() => {});
+  }, [id]);
 
   useEffect(() => {
     showEditSessionModalRef.current = showEditSessionModal;
@@ -1257,8 +1290,7 @@ export default function WorkoutDetailPage({
       );
 
       if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
-        setRestPromptSetId(newSet.id);
+        triggerRestForSet(newSet.id);
         didSetRestPrompt = true;
       }
 
@@ -1286,7 +1318,7 @@ export default function WorkoutDetailPage({
       setInputSubFields(prevInputSubFields);
       setInputNotes(prevInputNotes);
       if (didSetRestPrompt) {
-        setRestPromptSetId((cur) => (cur === createdSetId ? null : cur));
+        cancelRestTriggeredBySet(createdSetId);
       }
       alert(`雲端儲存組數失敗：${err?.message || err}`);
     } finally {
@@ -1353,8 +1385,7 @@ export default function WorkoutDetailPage({
       setSets([...prevSets, newSet]);
 
       if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
-        setRestPromptSetId(newSet.id);
+        triggerRestForSet(newSet.id);
         didSetRestPrompt = true;
       }
 
@@ -1377,7 +1408,7 @@ export default function WorkoutDetailPage({
     } catch (err: any) {
       setSets(prevSets);
       if (didSetRestPrompt) {
-        setRestPromptSetId((cur) => (cur === createdSetId ? null : cur));
+        cancelRestTriggeredBySet(createdSetId);
       }
       alert(`雲端儲存組數失敗：${err?.message || err}`);
     } finally {
@@ -1452,18 +1483,17 @@ export default function WorkoutDetailPage({
       }
 
       if (newStatus && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
-        setRestPromptSetId(setId);
+        triggerRestForSet(setId);
         didSetRestPrompt = true;
-      } else if (!newStatus && restPromptSetId === setId) {
-        setRestPromptSetId(null);
+      } else if (!newStatus) {
+        cancelRestTriggeredBySet(setId);
       }
 
       await upsertCloudSets([updated]);
     } catch (err: any) {
       setSets((prev) => prev.map((s) => (s.id === setId ? target : s)));
       if (didSetRestPrompt) {
-        setRestPromptSetId((cur) => (cur === setId ? null : cur));
+        cancelRestTriggeredBySet(setId);
       }
       alert(`雲端更新組數失敗：${err?.message || err}`);
     } finally {
@@ -1536,19 +1566,12 @@ export default function WorkoutDetailPage({
         sync_status: "synced" as const,
       }));
 
+      // 「多做一組」只是新增尚未完成的計劃組，不觸發休息倒數（打勾完成時才開始）
       setSets(reordered);
-      if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        if (restPromptTimerRef.current) clearTimeout(restPromptTimerRef.current);
-        setRestPromptSetId(newSet.id);
-        didSetRestPrompt = true;
-      }
 
       await upsertCloudSets(reordered);
     } catch (err: any) {
       setSets(prevSets);
-      if (didSetRestPrompt) {
-        setRestPromptSetId((cur) => (cur === createdSetId ? null : cur));
-      }
       alert(`雲端加組失敗：${err?.message || err}`);
     } finally {
       setTimeout(() => {
@@ -2101,7 +2124,7 @@ export default function WorkoutDetailPage({
     const changedSets = reordered.filter((s, idx) => remaining[idx].set_order !== idx + 1);
 
     setSets(reordered);
-    if (restPromptSetId === setId) setRestPromptSetId(null);
+    cancelRestTriggeredBySet(setId);
 
     try {
       await deleteCloudSets([setId]);
@@ -2159,8 +2182,10 @@ export default function WorkoutDetailPage({
   }
 
   // 儲存修改單組
-  async function handleSaveEditSet() {
+  async function handleSaveEditSet(markComplete = false) {
     if (!editingSet) return;
+    const wasCompleted = isSetCompleted(editingSet, session?.date);
+    const completeNow = markComplete && !wasCompleted;
     const w = parseFloat(editSetWeight) || 0;
     const r = parseInt(editSetReps, 10) || 0;
     const isNonWeight = session?.target_muscle === "游泳" || session?.target_muscle === "有氧";
@@ -2210,6 +2235,14 @@ export default function WorkoutDetailPage({
       sub_fields: editSetSubFields.length > 0 ? editSetSubFields : undefined,
       rest_pause_detail: editSetSubFields.length > 0 ? JSON.stringify(editSetSubFields) : undefined,
       notes: editSetNotes || undefined,
+      ...(completeNow
+        ? {
+            is_completed: true,
+            feedback: editingSet.feedback
+              ? `${editingSet.feedback.replace(/\|?completed/g, "")}|completed`
+              : "completed",
+          }
+        : {}),
       updated_at: new Date().toISOString(),
       sync_status: "synced",
     };
@@ -2275,6 +2308,10 @@ export default function WorkoutDetailPage({
     } catch (err: any) {
       alert(`雲端儲存單組修改失敗：${err?.message || err}`);
       return;
+    }
+
+    if (completeNow && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
+      triggerRestForSet(updated.id);
     }
 
     // 若修改後打破個人紀錄 (PR) 且為已完成狀態，觸發高光慶祝與卡片發光
@@ -2945,7 +2982,7 @@ export default function WorkoutDetailPage({
                           <button
                             type="button"
                             onClick={() => handleToggleSetCompleted(s.id)}
-                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer ${
                               isDone
                                 ? "bg-emerald-500 text-black border border-emerald-400 shadow"
                                 : isCurrent
@@ -2954,7 +2991,7 @@ export default function WorkoutDetailPage({
                             }`}
                             title={isDone ? "點擊取消完成" : "點擊標記此組完成"}
                           >
-                            <Check className="w-4 h-4 stroke-[3]" />
+                            <Check className="w-5 h-5 stroke-[3]" />
                           </button>
 
                           {/* 序號標記 */}
@@ -2979,7 +3016,11 @@ export default function WorkoutDetailPage({
                           )}
 
                           {/* 重量文字：稍微放大至 text-sm，允許換行不截斷 */}
-                          <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                          <div
+                            className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 flex-wrap cursor-pointer py-1 -my-1"
+                            onClick={() => handleStartEditSet(s)}
+                            title="點擊修改此組"
+                          >
                             <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
                               {displayStr}
                             </span>
@@ -3028,18 +3069,18 @@ export default function WorkoutDetailPage({
                             <button
                               type="button"
                               onClick={() => handleStartEditSet(s)}
-                              className="text-gray-400 hover:text-amber-400 p-1.5 rounded-lg hover:bg-[#202533] transition-colors cursor-pointer"
+                              className="text-gray-400 hover:text-amber-400 p-2.5 rounded-lg hover:bg-[#202533] transition-colors cursor-pointer"
                               title="修改此組"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
+                              <Pencil className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDeleteSet(s.id)}
-                              className="text-gray-400 hover:text-red-400 p-1.5 rounded-lg hover:bg-red-950/30 transition-colors cursor-pointer"
+                              className="text-gray-400 hover:text-red-400 p-2.5 rounded-lg hover:bg-red-950/30 transition-colors cursor-pointer"
                               title="刪除"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -3686,7 +3727,7 @@ export default function WorkoutDetailPage({
                 <button
                   type="button"
                   onClick={() => {
-                    setInputSubFields((prev) => [...prev, { mode: "補", reps: 2 }]);
+                    setInputSubFields((prev) => [...prev, { mode: "補", reps: 3 }]);
                   }}
                   className="px-2.5 py-1 bg-[#181b26] hover:bg-blue-950/40 border border-blue-500/40 text-blue-300 rounded-lg text-xs font-bold active:scale-95"
                 >
@@ -3880,7 +3921,7 @@ export default function WorkoutDetailPage({
       {/* 修改單組 Modal (包含多欄位編輯，層級拉高至 z-[60] 確保絕不被任何懸浮條遮擋) */}
       {editingSet && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
           onClick={() => setEditingSet(null)}
         >
           <div
@@ -3940,8 +3981,25 @@ export default function WorkoutDetailPage({
                   autoComplete="off"
                   value={editSetWeight}
                   onChange={(e) => setEditSetWeight(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-sm font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
+                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
                 />
+                <div className="grid grid-cols-4 gap-1 mt-1.5">
+                  {[-2.5, -1, 1, 2.5].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() =>
+                        setEditSetWeight((prev) => {
+                          const next = Math.max(0, Math.round(((parseFloat(prev) || 0) + d) * 100) / 100);
+                          return String(next);
+                        })
+                      }
+                      className="h-10 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-200 text-xs font-black active:scale-95 cursor-pointer"
+                    >
+                      {d > 0 ? `+${d}` : d}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="text-[10px] text-gray-400 block mb-1">次數 (下)</label>
@@ -3951,8 +4009,22 @@ export default function WorkoutDetailPage({
                   autoComplete="off"
                   value={editSetReps}
                   onChange={(e) => setEditSetReps(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-sm font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
+                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
                 />
+                <div className="grid grid-cols-2 gap-1 mt-1.5">
+                  {[-1, 1].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() =>
+                        setEditSetReps((prev) => String(Math.max(0, (parseInt(prev, 10) || 0) + d)))
+                      }
+                      className="h-10 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-200 text-sm font-black active:scale-95 cursor-pointer"
+                    >
+                      {d > 0 ? "+1" : "−1"}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -3964,7 +4036,7 @@ export default function WorkoutDetailPage({
                 placeholder="例: 太重、剛好、太輕、力竭、感受度差..."
                 value={editSetNotes}
                 onChange={(e) => setEditSetNotes(e.target.value)}
-                className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-amber-400"
+                className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base sm:text-xs rounded-xl p-2.5 outline-none focus:border-amber-400"
               />
               <div className="flex items-center gap-1 flex-wrap pt-1.5">
                 {["剛好", "太重", "太輕", "吃力", "力竭", "感受佳", "感受差", "中間有休"].map((chip) => (
@@ -3998,7 +4070,7 @@ export default function WorkoutDetailPage({
                   <button
                     type="button"
                     onClick={() => {
-                      setEditSetSubFields((p) => [...p, { mode: "補", reps: 2 }]);
+                      setEditSetSubFields((p) => [...p, { mode: "補", reps: 3 }]);
                     }}
                     className="px-2 py-0.5 bg-[#181b26] border border-blue-500/40 text-blue-300 rounded text-[11px] font-bold"
                   >
@@ -4133,12 +4205,22 @@ export default function WorkoutDetailPage({
                 取消
               </button>
               <button
-                onClick={handleSaveEditSet}
+                onClick={() => void handleSaveEditSet(false)}
                 className="flex-1 bg-amber-500 hover:bg-amber-400 text-black py-2.5 rounded-xl text-xs font-black shadow"
               >
                 儲存修改
               </button>
             </div>
+            {!isSetCompleted(editingSet, session.date) && (
+              <button
+                type="button"
+                onClick={() => void handleSaveEditSet(true)}
+                className="w-full bg-emerald-500 hover:bg-emerald-400 text-black py-3 rounded-xl text-sm font-black shadow flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+              >
+                <Check className="w-4 h-4 stroke-[3]" />
+                儲存並完成這組（開始休息）
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -4146,7 +4228,7 @@ export default function WorkoutDetailPage({
       {/* Markdown 檢視 Modal */}
       {showMarkdownModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
           onClick={() => setShowMarkdownModal(false)}
         >
           <div
@@ -4194,7 +4276,7 @@ export default function WorkoutDetailPage({
       {/* 替換動作 Modal (現場器材有人在用時一鍵替換) */}
       {showSwapModal && swapSourceExercise && (
         <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
           onClick={() => {
             setShowSwapModal(false);
             setSwapSourceExercise(null);
@@ -4362,7 +4444,7 @@ export default function WorkoutDetailPage({
         const allSetsChecked = sets.length > 0 && sets.every((s) => isSetCompleted(s, session.date));
         return (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
           onClick={() => setShowExitModal(false)}
         >
           <div
@@ -4530,7 +4612,7 @@ export default function WorkoutDetailPage({
       {/* 完成訓練確認 Modal (有未完成組數時) */}
       {showFinishModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
           onClick={() => setShowFinishModal(false)}
         >
           <div
@@ -4616,7 +4698,7 @@ export default function WorkoutDetailPage({
 
       {/* 🎉 訓練圓滿完成戰報 Modal */}
       {showCelebrationSummaryModal && summaryReportData && (
-        <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
           <div className="bg-gradient-to-b from-[#131d17] via-[#10141c] to-[#0c0e14] border-2 border-emerald-500/60 rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-6 space-y-5 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(16,185,129,0.25)] relative">
             {/* 慶祝綠色光暈 */}
             <div className="absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-64 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
@@ -4803,7 +4885,7 @@ export default function WorkoutDetailPage({
       {/* ✏️ 修改訓練標題與場次資訊 Modal */}
       {showEditSessionModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
           onClick={() => setShowEditSessionModal(false)}
         >
           <div
@@ -4927,7 +5009,7 @@ export default function WorkoutDetailPage({
       {/* 現場自訂建立新動作 Modal (隨時自訂啞鈴側平舉等新器材/動作) */}
       {showNewExerciseModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200"
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
           onClick={() => setShowNewExerciseModal(false)}
         >
           <div

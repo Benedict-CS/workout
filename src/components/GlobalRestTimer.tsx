@@ -163,17 +163,17 @@ export function GlobalRestTimer() {
           <button
             type="button"
             onClick={handleReturnToWorkout}
-            className="px-2.5 py-0.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-full active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap shadow"
+            className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-full active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap shadow"
           >
             回訓練
           </button>
           <button
             type="button"
             onClick={handleDismiss}
-            className="p-0.5 text-gray-400 hover:text-white rounded-full active:scale-95 transition-all shrink-0"
+            className="p-1.5 text-gray-400 hover:text-white rounded-full active:scale-95 transition-all shrink-0"
             title="關閉通知"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       ) : (
@@ -197,7 +197,7 @@ export function GlobalRestTimer() {
             <button
               type="button"
               onClick={(e) => handleAdjustSeconds(e, -30)}
-              className="px-1.5 py-0.5 rounded text-[11px] font-bold text-gray-400 hover:text-white bg-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-gray-400 hover:text-white bg-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
               title="減少 30 秒"
             >
               -30
@@ -205,7 +205,7 @@ export function GlobalRestTimer() {
             <button
               type="button"
               onClick={(e) => handleAdjustSeconds(e, 30)}
-              className="px-1.5 py-0.5 rounded text-[11px] font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
               title="增加 30 秒"
             >
               +30
@@ -217,10 +217,10 @@ export function GlobalRestTimer() {
           <button
             type="button"
             onClick={handleDismiss}
-            className="p-0.5 text-gray-400 hover:text-red-400 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+            className="p-1.5 text-gray-400 hover:text-red-400 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
             title="關閉計時"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
