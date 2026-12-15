@@ -68,7 +68,7 @@ export function BottomNav() {
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0b0d14]/90 backdrop-blur-xl border-t border-[#262b3d]/80 px-2 sm:px-4 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] select-none shadow-[0_-8px_30px_rgba(0,0,0,0.6)]">
-      <div className="max-w-2xl mx-auto grid grid-cols-5 items-center gap-1 text-xs font-semibold">
+      <div className="max-w-2xl lg:max-w-3xl mx-auto grid grid-cols-5 items-center gap-1 text-xs font-semibold">
         {/* 1. 訓練日誌 */}
         <Link
           href="/"

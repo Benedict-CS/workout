@@ -1,4 +1,4 @@
-const CACHE_NAME = "workout-pwa-v22";
+const CACHE_NAME = "workout-pwa-v23";
 const STATIC_CACHE_NAME = "workout-static-v3";
 // 健身房訊號弱時，頁面導覽最多等網路 3 秒，逾時改用離線快取
 const NAVIGATION_TIMEOUT_MS = 3000;
@@ -26,6 +26,7 @@ const PRECACHE_URLS = [
   "/manifest.json",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/icon-512-maskable.png",
   "/icons/apple-touch-icon.png",
   "/icons/favicon-32.png",
   "/exercises",

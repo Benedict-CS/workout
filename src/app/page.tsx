@@ -397,7 +397,7 @@ export default function HomePage() {
     visibleSessions.length > 0 && visibleSessions.every((s) => expandedSessionIds.has(s.id));
 
   return (
-    <div className="space-y-4 pb-16 max-w-2xl mx-auto">
+    <div className="space-y-4 pb-16 max-w-2xl lg:max-w-none mx-auto">
       {/* 複製提示 Toast */}
       {copyToast && (
         <div className="bg-emerald-500 text-black px-4 py-2 rounded-xl text-xs font-black shadow-2xl flex items-center gap-2 animate-in fade-in duration-150">
@@ -731,7 +731,9 @@ export default function HomePage() {
                     );
                   }
 
-                  return filteredSessions.map((sess) => {
+                  return (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-start">
+                  {filteredSessions.map((sess) => {
                 const sessSets = sessionSetsMap[sess.id] || [];
                 const isExpanded = expandedSessionIds.has(sess.id);
 
@@ -997,7 +999,9 @@ export default function HomePage() {
                     )}
                   </div>
                 );
-              });
+              })}
+                    </div>
+                  );
             })()
           )}
             </div>

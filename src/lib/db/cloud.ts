@@ -668,9 +668,46 @@ function serializeInbodyMetaRow(ib: InBodyRecord) {
   };
 }
 
+const LAST_FULL_SYNC_KEY = "workout_last_full_sync_at";
+// 全量下載約 1MB+；平常只走 delta（僅變動資料），每 24 小時才做一次全量校正，避免 Supabase Egress 爆量
+const FULL_RESYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+function readLastFullSyncAt(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    return Number(localStorage.getItem(LAST_FULL_SYNC_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function markFullSyncNow(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(LAST_FULL_SYNC_KEY, String(Date.now()));
+  } catch {}
+}
+
 export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> {
   if (!force && cachedSnapshot && Date.now() - cachedSnapshot.fetchedAt < CACHE_TTL_MS) {
     return cachedSnapshot;
+  }
+
+  // 快取過期但已有同步水位：改走輕量 delta，而不是重新下載全部資料
+  if (
+    !force &&
+    cachedSnapshot &&
+    lastServerSyncAt &&
+    Date.now() - readLastFullSyncAt() < FULL_RESYNC_INTERVAL_MS
+  ) {
+    const fallback = cachedSnapshot;
+    try {
+      return (await refreshFromCloud(false)).snapshot;
+    } catch (err) {
+      // 離線或網路不穩：沿用現有快取，不讓頁面整個失敗
+      if (typeof navigator !== "undefined" && !navigator.onLine) return cachedSnapshot || fallback;
+      throw err;
+    }
   }
 
   // 冷啟動有唯讀快取時：0ms 先回傳快取畫面，並在背景立即跑 mode=delta 拉取跨裝置異動
@@ -816,6 +853,7 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       workout_sets: maxRawUpdated(rawSets),
       big_three_records: maxRawUpdated(rawBigThree),
     };
+    markFullSyncNow();
 
     cachedSnapshot = {
       sessions,
@@ -1052,6 +1090,7 @@ export function clearCloudMemoryCache(): void {
   if (typeof window !== "undefined") {
     try {
       localStorage.removeItem(READ_CACHE_KEY);
+      localStorage.removeItem(LAST_FULL_SYNC_KEY);
     } catch {}
   }
 }

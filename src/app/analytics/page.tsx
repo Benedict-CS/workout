@@ -674,7 +674,7 @@ export default function AnalyticsPage() {
   });
 
   return (
-    <div className="space-y-5 pb-16 max-w-4xl mx-auto">
+    <div className="space-y-5 pb-16 max-w-4xl lg:max-w-none mx-auto">
       {!mounted || loading ? (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-gray-400 gap-3">
           <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
@@ -709,6 +709,7 @@ export default function AnalyticsPage() {
             </p>
           </div>
 
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
       {/* 全歷史累計訓練總量 */}
       <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 shadow-lg">
         <div className="flex items-center justify-between mb-2.5">
@@ -894,6 +895,9 @@ export default function AnalyticsPage() {
         </section>
       )}
 
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
       {/* 每月三項最高重量成長曲線 (Kg) */}
       <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-3 shadow-md">
         <div className="flex items-center justify-between">
@@ -1153,6 +1157,8 @@ export default function AnalyticsPage() {
           </div>
         )}
       </section>
+
+      </div>
 
       {/* ⭐ InBody 身體組成檢測里程碑 (八點多頻電極實測專區) */}
       <section className="bg-[#12141c] border border-emerald-500/30 rounded-2xl p-4 space-y-3.5 shadow-md">

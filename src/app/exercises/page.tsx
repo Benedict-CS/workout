@@ -658,7 +658,7 @@ export default function ExercisesPage() {
   }, [stats, onlyFavorites, selectedMuscle, search, sortMode]);
 
   return (
-    <div className="space-y-4 pb-16 max-w-2xl mx-auto">
+    <div className="space-y-4 pb-16 max-w-2xl lg:max-w-4xl mx-auto">
       {loadError && (
         <div className="bg-red-500/15 border border-red-500/40 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs text-red-300">
           <span>{loadError}</span>

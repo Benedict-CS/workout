@@ -1,6 +1,26 @@
 "use client";
 
-import React, { useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+
+// 量測圖表容器實際寬度，讓 SVG 以 1:1 比例繪製（文字與圓點不再被拉伸或壓扁）
+function useMeasuredWidth(fallback = 500) {
+  const [width, setWidth] = useState(fallback);
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
+  const ref = useCallback((el: HTMLDivElement | null) => setNode(el), []);
+  useEffect(() => {
+    if (!node) return;
+    const apply = () => {
+      const w = Math.round(node.getBoundingClientRect().width);
+      if (w > 0) setWidth((prev) => (prev === w ? prev : w));
+    };
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, [node]);
+  return [ref, Math.max(240, width)] as const;
+}
 
 function resolveChartIndexFromClientX(
   svgEl: SVGSVGElement | null,
@@ -33,6 +53,7 @@ interface MonthData {
 // -------------------------------------------------------------
 export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [chartBoxRef, measuredWidth] = useMeasuredWidth();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const isTouchScrubbingRef = useRef(false);
 
@@ -61,8 +82,8 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
   const maxRaw = allVals.length > 0 ? Math.max(...allVals) : 90;
   const maxVal = Math.max(60, Math.ceil((maxRaw + 10) / 10) * 10);
 
-  const width = 500;
-  const height = 220;
+  const width = measuredWidth;
+  const height = 224;
   const padLeft = 35;
   const padRight = 15;
   const padTop = 20;
@@ -121,11 +142,12 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-2 relative select-none">
-      <div className="relative block w-full min-w-0 max-w-full overflow-hidden">
+      <div ref={chartBoxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
         <svg
           ref={svgRef}
           width="100%"
-          preserveAspectRatio="none"
+          height={height}
+          preserveAspectRatio="xMidYMid meet"
           viewBox={`0 0 ${width} ${height}`}
           className="block w-full min-w-0 max-w-full h-56 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
@@ -184,6 +206,12 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
           {/* X 軸刻度文字 */}
           {validData.map((d, i) => {
             const x = getX(i);
+            // 依實際寬度抽樣月份標籤，避免窄螢幕文字重疊（首末月與選取中的月份一定顯示）
+            const labelStep = Math.max(1, Math.ceil((validData.length * 42) / plotW));
+            const isLast = i === validData.length - 1;
+            const lastShown = Math.floor((validData.length - 1) / labelStep) * labelStep;
+            const tooCloseToLast = !isLast && i === lastShown && validData.length - 1 - i < labelStep;
+            if (hoverIndex !== i && !isLast && (i % labelStep !== 0 || tooCloseToLast)) return null;
             return (
               <text
                 key={d.monthKey || i}
@@ -369,6 +397,7 @@ export function SingleMetricSvgChart({
   metricName?: string;
 }) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [chartBoxRef, measuredWidth] = useMeasuredWidth();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const isTouchScrubbingRef = useRef(false);
   const gradId = useId().replace(/:/g, "");
@@ -395,8 +424,8 @@ export function SingleMetricSvgChart({
   const minVal = Math.max(0, Math.floor(Math.min(...values) - 1));
   const maxVal = Math.ceil(Math.max(...values) + 1);
 
-  const width = 500;
-  const height = 180;
+  const width = measuredWidth;
+  const height = 176;
   const padLeft = 35;
   const padRight = 15;
   const padTop = 15;
@@ -454,11 +483,12 @@ export function SingleMetricSvgChart({
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-1.5 relative select-none">
-      <div className="relative block w-full min-w-0 max-w-full overflow-hidden">
+      <div ref={chartBoxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
         <svg
           ref={svgRef}
           width="100%"
-          preserveAspectRatio="none"
+          height={height}
+          preserveAspectRatio="xMidYMid meet"
           viewBox={`0 0 ${width} ${height}`}
           className="block w-full min-w-0 max-w-full h-44 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {
@@ -652,6 +682,7 @@ export interface InBodyTriPoint {
 
 export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] }) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [chartBoxRef, measuredWidth] = useMeasuredWidth();
   const [showWater, setShowWater] = useState(true);
   const [showSmm, setShowSmm] = useState(true);
   const [showPbf, setShowPbf] = useState(true);
@@ -693,8 +724,8 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
   const minPbf = Math.floor(Math.min(...pbfVals) * 10) / 10 - 0.5;
   const maxPbf = Math.ceil(Math.max(...pbfVals) * 10) / 10 + 0.5;
 
-  const width = 500;
-  const height = 210;
+  const width = measuredWidth;
+  const height = 192;
   const padLeft = 40;
   const padRight = 15;
   const padTop = 20;
@@ -803,11 +834,12 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
       </div>
 
       {/* SVG Chart */}
-      <div className="relative block w-full min-w-0 max-w-full overflow-hidden">
+      <div ref={chartBoxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
         <svg
           ref={svgRef}
           width="100%"
-          preserveAspectRatio="none"
+          height={height}
+          preserveAspectRatio="xMidYMid meet"
           viewBox={`0 0 ${width} ${height}`}
           className="block w-full min-w-0 max-w-full h-48 overflow-visible touch-pan-y cursor-crosshair"
           onPointerDown={(e) => {

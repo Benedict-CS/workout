@@ -146,7 +146,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="space-y-5 pb-16 max-w-2xl mx-auto">
+    <div className="space-y-5 pb-16 max-w-2xl lg:max-w-4xl mx-auto">
       <div>
         <h1 className="text-xl font-black text-white">設定 & 個人客製化</h1>
         <p className="text-xs text-gray-400">管理常用動作庫、資料備份與檔案還原</p>

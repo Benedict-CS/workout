@@ -573,7 +573,7 @@ function NewWorkoutForm() {
   }
 
   return (
-    <div className="space-y-5 max-w-lg mx-auto pt-1 pb-12">
+    <div className="space-y-5 max-w-lg md:max-w-2xl mx-auto pt-1 pb-12">
       {/* 頂部標題 */}
       <div className="flex items-center gap-3">
         <Link

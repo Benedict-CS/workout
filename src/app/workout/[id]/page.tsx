@@ -2567,7 +2567,7 @@ export default function WorkoutDetailPage({
   });
 
   return (
-    <div className="space-y-4 pb-24 max-w-3xl mx-auto">
+    <div className="space-y-4 pb-24 max-w-3xl lg:max-w-4xl mx-auto">
       {/* 頂部導覽列 — 手機版改為上下兩列佈局避免擠壓 */}
       <div className="space-y-2">
         {/* 第一列：返回 + 標題 */}
