@@ -26,26 +26,41 @@ export default function SettingsPage() {
 
   // 匯出 Markdown 檔案 (.md)
   async function handleExportMarkdown() {
-    const snap = await fetchCloudSnapshot(true);
-    const md = exportAllSessionsToMarkdown(
-      snap.sessions,
-      snap.sets,
-      snap.exercises,
-      snap.bigThree
-    );
+    let md: string;
+    try {
+      const snap = await fetchCloudSnapshot(true);
+      md = exportAllSessionsToMarkdown(
+        snap.sessions,
+        snap.sets,
+        snap.exercises,
+        snap.bigThree
+      );
+    } catch (err: any) {
+      alert(`匯出失敗，請檢查網路連線：${err?.message || err}`);
+      return;
+    }
 
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = `workout_journal_${getLocalDateString()}.md`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    // 立即 revoke 會讓 Safari / Firefox 的下載被取消
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   // 匯出 JSON 備份
   async function handleExportBackup() {
-    const snap = await fetchCloudSnapshot(true);
+    let snap: Awaited<ReturnType<typeof fetchCloudSnapshot>>;
+    try {
+      snap = await fetchCloudSnapshot(true);
+    } catch (err: any) {
+      alert(`備份匯出失敗，請檢查網路連線：${err?.message || err}`);
+      return;
+    }
 
     const data = {
       exportDate: new Date().toISOString(),
@@ -64,8 +79,10 @@ export default function SettingsPage() {
     const a = document.createElement("a");
     a.href = url;
     a.download = `workout-backup-${getLocalDateString()}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   // 匯入備份檔案 (.json 或 .md)

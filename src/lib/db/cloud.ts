@@ -868,9 +868,8 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
 
   inFlightRefreshShouldNotify = notifyIfChanged;
   inFlightRefresh = (async () => {
-    const snap = cachedSnapshot!;
-    const prevFp = snap.fingerprint;
-    const marks = lastServerSyncAt!;
+    const prevFp = cachedSnapshot!.fingerprint;
+    const requestMarks = { ...lastServerSyncAt! };
 
     const { deltaSessions, deltaExercises, deltaSets, deltaB3 } = await cloudGet<{
       deltaSessions: any[];
@@ -879,11 +878,19 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       deltaB3: any[];
     }>({
       mode: "delta",
-      s: subtractSecondsIso(marks.workout_sessions, 60),
-      e: subtractSecondsIso(marks.exercises, 60),
-      st: subtractSecondsIso(marks.workout_sets, 60),
-      b: subtractSecondsIso(marks.big_three_records, 60),
+      s: subtractSecondsIso(requestMarks.workout_sessions, 60),
+      e: subtractSecondsIso(requestMarks.exercises, 60),
+      st: subtractSecondsIso(requestMarks.workout_sets, 60),
+      b: subtractSecondsIso(requestMarks.big_three_records, 60),
     });
+
+    // 等待期間可能有本機寫入（新增組數等）已更新快取，或已登出清空快取：
+    // 必須把 delta 套用在「最新」快取上，否則會把剛寫入的資料覆蓋掉，畫面上組數憑空消失
+    if (!cachedSnapshot || !lastServerSyncAt) {
+      return fetchCloudSnapshot(true).then((snapshot) => ({ snapshot, changed: true }));
+    }
+    const snap = cachedSnapshot;
+    const marks = lastServerSyncAt;
 
     const sessMap = new Map(snap.sessions.map((s) => [s.id, s]));
     const setMap = new Map(snap.sets.map((s) => [s.id, s]));
@@ -1013,7 +1020,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     };
     writeWorkoutDiskCache();
 
-    const changed = prevFp !== fingerprint;
+    const changed = prevFp !== fingerprint || snap.fingerprint !== fingerprint;
     if (inFlightRefreshShouldNotify && changed) {
       dispatchDataChanged(true);
     }

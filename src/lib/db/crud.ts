@@ -3,6 +3,7 @@ import {
   compareSessionsChronological,
   findLastRankMatchedBlock,
   groupSetsIntoExerciseBlocks,
+  isWarmupOrActivationSet,
   normalizeSessionSets,
 } from "@/lib/workout-utils";
 import {
@@ -220,6 +221,7 @@ export async function getExerciseMaxPR(exerciseId: string): Promise<{
       !s.deleted_at &&
       s.is_completed !== false &&
       resolveCanonicalExerciseId(s.exercise_id) === targetExId &&
+      !isWarmupOrActivationSet(s) &&
       s.weight_kg > 0
   );
 
@@ -233,7 +235,7 @@ export async function getExerciseMaxPR(exerciseId: string): Promise<{
   let bestSet: SetItem | null = null;
 
   for (const s of sets) {
-    if (s.weight_kg > maxWeight) {
+    if (s.weight_kg > maxWeight || (s.weight_kg === maxWeight && s.reps > maxWeightReps)) {
       maxWeight = s.weight_kg;
       maxWeightReps = s.reps;
     }

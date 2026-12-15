@@ -1,6 +1,7 @@
 import type { WorkoutSession, SetItem, Exercise, BigThreeRecord } from "./types";
 import {
   cleanSessionTitle,
+  compareSessionsChronological,
   computeMonthlyIndices,
   countSessionsByMuscle,
   getExerciseDisplayName,
@@ -273,10 +274,11 @@ export function exportAllSessionsToMarkdown(
   const monthlyIndicesMap = computeMonthlyIndices(sessions);
   const monthMap = new Map<string, WorkoutSession[]>();
   // 按照日期正序排列（與歷史筆記月份流向一致）
-  const sortedSessions = [...sessions].sort((a, b) => a.date.localeCompare(b.date));
+  // 同一天多場時依建立時間排序，並排除已刪除場次
+  const sortedSessions = sessions.filter((s) => !s.deleted_at).sort(compareSessionsChronological);
 
   for (const s of sortedSessions) {
-    const mk = s.month_key; // e.g. "2026-06"
+    const mk = s.month_key || s.date.slice(0, 7); // e.g. "2026-06"
     if (!monthMap.has(mk)) monthMap.set(mk, []);
     monthMap.get(mk)!.push(s);
   }
@@ -301,7 +303,11 @@ export function exportAllSessionsToMarkdown(
 
     for (const s of mSessions) {
       const sessSets = allSets
-        .filter((setItem) => setItem.session_id === s.id && !setItem.deleted_at)
+        // 進行中草稿裡尚未打勾的計劃組不是實際訓練紀錄，不匯出
+        .filter(
+          (setItem) =>
+            setItem.session_id === s.id && !setItem.deleted_at && setItem.is_completed !== false
+        )
         .sort((a, b) => a.set_order - b.set_order);
 
       const snippet = formatSessionToMarkdown(

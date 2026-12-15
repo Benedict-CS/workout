@@ -517,4 +517,50 @@ assert.equal(
 );
 assert.equal(getLatestBodyWeightKg([]), null);
 
+// 17. Big-three detection excludes Smith / dumbbell squats and Romanian deadlifts
+const variantExercises: Exercise[] = [
+  { ...exercises[0], id: "ex-squat", name: "槓鈴深蹲", muscle_group: "腿" },
+  { ...exercises[0], id: "ex-smith-squat", name: "史密斯深蹲", muscle_group: "腿" },
+  { ...exercises[0], id: "ex-deadlift", name: "槓鈴硬舉", muscle_group: "背" },
+  { ...exercises[0], id: "ex-rdl", name: "羅馬尼亞硬舉", muscle_group: "腿" },
+];
+const variantMax = computeBigThreeMaxFromSets(
+  [
+    mkSet("sq", "ex-squat", 1, 90, 5),
+    mkSet("smith", "ex-smith-squat", 2, 120, 5),
+    mkSet("dl", "ex-deadlift", 3, 100, 3),
+    mkSet("rdl", "ex-rdl", 4, 110, 8),
+  ],
+  variantExercises
+);
+assert.equal(variantMax.squat, 90);
+assert.equal(variantMax.deadlift, 100);
+
+// 18. Full export orders same-day sessions by creation time and skips unchecked draft sets
+const morning: WorkoutSession = {
+  ...session,
+  id: "sess-morning",
+  display_title: "12/4 (胸) - 三健客 - 第 1 次",
+  created_at: "2026-12-04T08:00:00.000Z",
+};
+const evening: WorkoutSession = {
+  ...session,
+  id: "sess-evening",
+  display_title: "12/4 (背) - 三健客 - 第 2 次",
+  target_muscle: "背",
+  created_at: "2026-12-04T20:00:00.000Z",
+};
+const exportMd = exportAllSessionsToMarkdown(
+  [evening, morning],
+  [
+    { ...mkSet("m1", "ex-bench", 1, 60, 8), session_id: "sess-morning" },
+    { ...mkSet("e1", "ex-bench", 1, 61, 8), session_id: "sess-evening" },
+    { ...mkSet("e2", "ex-bench", 2, 99, 8, { is_completed: false }), session_id: "sess-evening" },
+  ],
+  exercises,
+  null
+);
+assert.ok(exportMd.indexOf("12/4 (胸)") < exportMd.indexOf("12/4 (背)"));
+assert.ok(!exportMd.includes("99Kg"));
+
 console.log("workout-blocks tests passed");

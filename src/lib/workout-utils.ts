@@ -790,7 +790,13 @@ export function getBigThreeExerciseIdSets(exercises: Exercise[]): {
         const name = e?.name || "";
         return (
           e?.id === "ex-squat" ||
-          (name.includes("深蹲") && !name.includes("分腿") && !name.includes("哈克"))
+          (name.includes("深蹲") &&
+            !name.includes("分腿") &&
+            !name.includes("哈克") &&
+            !name.includes("史密斯") &&
+            !name.includes("啞鈴") &&
+            !name.includes("高腳杯") &&
+            !name.includes("機"))
         );
       })
       .map((e) => e.id)
@@ -802,7 +808,12 @@ export function getBigThreeExerciseIdSets(exercises: Exercise[]): {
         const name = e?.name || "";
         return (
           e?.id === "ex-deadlift" ||
-          (name.includes("硬舉") && !name.includes("六角"))
+          (name.includes("硬舉") &&
+            !name.includes("六角") &&
+            !name.includes("羅馬尼亞") &&
+            !name.includes("直腿") &&
+            !name.includes("啞鈴") &&
+            !name.includes("史密斯"))
         );
       })
       .map((e) => e.id)
