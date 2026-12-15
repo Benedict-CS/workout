@@ -39,9 +39,8 @@
 ## 5. 帳號安全與全站訪問防護 (Authentication Rule)
 - **專屬個人登入防護**：
   - 系統採用前端安全驗證守衛（`AuthGuard`），防止未授權操作或他人隨意修改日誌。
-  - 帳號憑證：
-    - 帳號（Username）：`Benedict`
-    - 密碼（Password）：`***REMOVED***`
+  - 帳號憑證：只存放在 Vercel 環境變數 `WORKOUT_USERNAME` / `WORKOUT_PASSWORD`（本機開發放 `.env.local`）。
+    - **嚴禁**把帳密寫進程式碼或任何文件；環境變數未設定時伺服器一律拒絕登入。
   - 登入狀態持久化：支援勾選「記住此裝置」（localStorage）或單次會話（sessionStorage）。
 
 ---

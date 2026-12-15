@@ -2,8 +2,19 @@ import crypto from "crypto";
 import { cookies } from "next/headers";
 
 export const SESSION_COOKIE_NAME = "workout_session";
-const VALID_USERNAME = process.env.WORKOUT_USERNAME || "Benedict";
-const VALID_PASSWORD = process.env.WORKOUT_PASSWORD || "***REMOVED***";
+// 帳密只從環境變數讀取；未設定時一律拒絕登入，絕不使用寫死在程式碼裡的預設值
+function getConfiguredCredentials(): { username: string; password: string } | null {
+  const username = process.env.WORKOUT_USERNAME?.trim();
+  const password = process.env.WORKOUT_PASSWORD?.trim();
+  if (!username || !password) return null;
+  return { username, password };
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const aHash = crypto.createHash("sha256").update(a).digest();
+  const bHash = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(aHash, bHash);
+}
 
 function getSigningSecret(): string {
   const secret =
@@ -20,16 +31,17 @@ export function verifyCredentials(username: string, password: string): {
   valid: boolean;
   error?: string;
 } {
-  const cleanUser = username.trim();
-  const cleanPass = password.trim();
-  const isUserValid = cleanUser.toLowerCase() === VALID_USERNAME.toLowerCase();
-  const isPassValid = cleanPass === VALID_PASSWORD;
+  const creds = getConfiguredCredentials();
+  if (!creds) {
+    console.error("WORKOUT_USERNAME / WORKOUT_PASSWORD are not configured; login is disabled.");
+    return { valid: false, error: "伺服器尚未設定登入帳密，請聯絡管理者" };
+  }
+  const isUserValid = safeEqual(username.trim().toLowerCase(), creds.username.toLowerCase());
+  const isPassValid = safeEqual(password.trim(), creds.password);
 
   if (!isUserValid || !isPassValid) {
-    return {
-      valid: false,
-      error: !isUserValid ? "帳號不存在，請輸入正確的帳號 (Benedict)" : "密碼錯誤，請重新確認",
-    };
+    // 不區分帳號錯或密碼錯，避免洩漏帳號是否存在
+    return { valid: false, error: "帳號或密碼錯誤，請重新確認" };
   }
   return { valid: true };
 }
@@ -84,5 +96,5 @@ export async function getAuthenticatedUser(): Promise<string | null> {
 }
 
 export function getCanonicalUsername(): string {
-  return VALID_USERNAME;
+  return getConfiguredCredentials()?.username || "";
 }
