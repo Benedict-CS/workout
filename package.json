@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "tsx src/lib/workout-blocks.test.ts && tsx src/lib/db/cloud-sync.test.ts",
     "import-data": "tsx scripts/import-markdown.ts",
     "deploy": "npx vercel deploy --yes --prod"
   },

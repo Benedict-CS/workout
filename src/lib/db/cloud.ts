@@ -885,6 +885,27 @@ function subtractSecondsIso(iso: string, seconds: number): string {
  * Lightweight delta refresh using an in-memory watermark (-60s overlap).
  * Falls back to full snapshot only on cold start (no cachedSnapshot yet).
  */
+// 本機在某個 delta 請求「發出之後」才寫入／刪除的列，該次 delta 回應必然不含這些變更：
+// 合併時必須保留本機版本，否則較舊的雲端列會蓋掉剛打勾的組數、或讓剛刪除的組數復活。
+// 以請求發出時間比較（同一台裝置時鐘），不受裝置與伺服器時鐘誤差影響。
+const localTouchedAt = new Map<string, number>();
+const LOCAL_TOUCH_TTL_MS = 10 * 60 * 1000;
+
+function markLocallyTouched(ids: Iterable<string>): void {
+  const now = Date.now();
+  for (const id of ids) localTouchedAt.set(id, now);
+}
+
+function touchedAfter(id: string, requestStartedAt: number): boolean {
+  const t = localTouchedAt.get(id);
+  return t !== undefined && t >= requestStartedAt;
+}
+
+function pruneLocalTouches(): void {
+  const cutoff = Date.now() - LOCAL_TOUCH_TTL_MS;
+  for (const [id, t] of localTouchedAt) if (t < cutoff) localTouchedAt.delete(id);
+}
+
 export async function refreshFromCloud(notifyIfChanged = true): Promise<{
   snapshot: CloudSnapshot;
   changed: boolean;
@@ -908,6 +929,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
   inFlightRefresh = (async () => {
     const prevFp = cachedSnapshot!.fingerprint;
     const requestMarks = { ...lastServerSyncAt! };
+    const requestStartedAt = Date.now();
 
     const { deltaSessions, deltaExercises, deltaSets, deltaB3 } = await cloudGet<{
       deltaSessions: any[];
@@ -937,8 +959,13 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     const ibMap = new Map(snap.inbodyRecords.map((ib) => [ib.id, ib]));
     let bigThree = snap.bigThree;
 
+    pruneLocalTouches();
     for (const rs of deltaSessions) {
       if (!rs?.id || rs.id.startsWith("session-swim-")) continue;
+      if (touchedAfter(rs.id, requestStartedAt)) {
+        if (rs.updated_at && rs.updated_at > marks.workout_sessions) marks.workout_sessions = rs.updated_at;
+        continue;
+      }
       if (rs.deleted_at) {
         sessMap.delete(rs.id);
         for (const [setId, st] of setMap.entries()) {
@@ -999,6 +1026,15 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
 
     for (const rst of deltaSets) {
       if (!rst?.id || rst.id.startsWith("set-179464")) continue;
+      if (touchedAfter(rst.id, requestStartedAt)) {
+        if (rst.updated_at && rst.updated_at > marks.workout_sets) marks.workout_sets = rst.updated_at;
+        continue;
+      }
+      // 場次已不存在（已刪除）時不要把孤兒組數加回快取
+      if (!rst.deleted_at && !sessMap.has(rst.session_id)) {
+        if (rst.updated_at && rst.updated_at > marks.workout_sets) marks.workout_sets = rst.updated_at;
+        continue;
+      }
       if (rst.deleted_at) {
         setMap.delete(rst.id);
       } else {
@@ -1016,6 +1052,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       if (!parent) continue;
       for (const [setId, st] of setMap.entries()) {
         if (st.session_id !== rs.id || st.feedback?.includes("completed")) continue;
+        if (touchedAfter(setId, requestStartedAt)) continue;
         const derived = parent.status === "in_progress" ? false : undefined;
         if (st.is_completed !== derived) setMap.set(setId, { ...st, is_completed: derived });
       }
@@ -1121,6 +1158,7 @@ function updateCachedSnapshot(updater: (snap: CloudSnapshot) => CloudSnapshot, s
 export async function upsertCloudSession(session: WorkoutSession): Promise<WorkoutSession> {
   const synced: WorkoutSession = { ...session, sync_status: "synced" };
   await cloudPost({ action: "upsert_sessions", rows: [serializeSessionRow(synced)] });
+  markLocallyTouched([synced.id]);
 
   updateCachedSnapshot((snap) => {
     const exists = snap.sessions.some((s) => s.id === synced.id);
@@ -1140,6 +1178,7 @@ export async function bulkUpsertCloudSessions(sessions: WorkoutSession[]): Promi
     action: "upsert_sessions",
     rows: syncedList.map(serializeSessionRow),
   });
+  markLocallyTouched(syncedList.map((s) => s.id));
 
   const updateMap = new Map(syncedList.map((s) => [s.id, s]));
   updateCachedSnapshot((snap) => {
@@ -1154,6 +1193,7 @@ export async function bulkUpsertCloudSessions(sessions: WorkoutSession[]): Promi
 
 export async function deleteCloudSession(sessionId: string): Promise<void> {
   await cloudPost({ action: "delete_session", sessionId });
+  markLocallyTouched([sessionId]);
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1215,6 +1255,7 @@ export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
     action: "upsert_sets",
     rows: syncedSets.map(serializeSetRow),
   });
+  markLocallyTouched(syncedSets.map((s) => s.id));
 
   const updateMap = new Map(syncedSets.map((s) => [s.id, s]));
   updateCachedSnapshot((snap) => {
@@ -1231,6 +1272,7 @@ export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
 export async function deleteCloudSets(setIds: string[]): Promise<void> {
   if (setIds.length === 0) return;
   await cloudPost({ action: "delete_sets", ids: setIds });
+  markLocallyTouched(setIds);
 
   const idSet = new Set(setIds);
   updateCachedSnapshot((snap) => ({
