@@ -137,7 +137,7 @@ export default function AnalyticsPage() {
 
   // InBody 身體組成檢測狀態 (八點多頻電極實測)
   const [inbodyList, setInbodyList] = useState<InBodyRecord[]>([]);
-  const [inbodyMetricTab, setInbodyMetricTab] = useState<"smm" | "pbf" | "water" | "weight" | "relation">("smm");
+  const [inbodyMetricTab, setInbodyMetricTab] = useState<"smm" | "pbf" | "water" | "weight" | "relation">("relation");
   const [inbodyTimingFilter, setInbodyTimingFilter] = useState<"all" | "morning_fasting" | "before_lunch" | "after_lunch">("all");
   const [showInbodyForm, setShowInbodyForm] = useState(false);
   const [showAllInbody, setShowAllInbody] = useState(false);
