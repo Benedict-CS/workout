@@ -38,6 +38,7 @@ import {
   getLocalDateString,
   isWarmupOrActivationSet,
 } from "@/lib/workout-utils";
+import { WEEKLY_VOLUME_MUSCLES, computeWeeklyVolume, type WeeklyVolumeRow } from "@/lib/weekly-volume";
 import type {
   WorkoutSession,
   SetItem,
@@ -123,6 +124,7 @@ export default function AnalyticsPage() {
     total: 0,
   });
   const [monthlyTrend, setMonthlyTrend] = useState<MonthBigThreeData[]>([]);
+  const [weeklyVolume, setWeeklyVolume] = useState<WeeklyVolumeRow[]>([]);
 
   // 體重與身體成分數據狀態 (晨起空腹量測)
   const [bodyWeights, setBodyWeights] = useState<BodyWeightRecord[]>([]);
@@ -203,6 +205,9 @@ export default function AnalyticsPage() {
       );
 
       const allExercises = snap.exercises;
+
+      // 每週各部位已完成正式組數（近 8 週，含進行中的本週）
+      setWeeklyVolume(computeWeeklyVolume(snap.sessions, snap.sets, allExercises, 8, getLocalDateString()));
 
       // 1. 每月份基本三項最高實測重量分析 (與首頁共用標準健力三項定義與正式組過濾)
       const { benchExIds: benchIdSet, squatExIds: squatIdSet, deadliftExIds: deadliftIdSet } =
@@ -896,6 +901,81 @@ export default function AnalyticsPage() {
       )}
 
       </div>
+
+      {/* 每週各部位正式組數 (近 8 週) */}
+      {weeklyVolume.length > 0 && (() => {
+        const current = weeklyVolume[weeklyVolume.length - 1];
+        const previous = weeklyVolume.length > 1 ? weeklyVolume[weeklyVolume.length - 2] : null;
+        const maxCell = Math.max(1, ...weeklyVolume.flatMap((w) => WEEKLY_VOLUME_MUSCLES.map((m) => w.counts[m])));
+        const fmtWeek = (ws: string) => `${Number(ws.slice(5, 7))}/${Number(ws.slice(8, 10))}`;
+        return (
+          <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-3 shadow-md">
+            <div className="flex items-baseline justify-between gap-2 flex-wrap">
+              <h2 className="text-sm font-black text-white">每週各部位正式組數</h2>
+              <span className="text-[11px] text-gray-500">只算已完成的正式組（不含熱身）；二頭、三頭算手臂</span>
+            </div>
+
+            {/* 本週 vs 上週 */}
+            <div className="grid grid-cols-5 gap-2">
+              {WEEKLY_VOLUME_MUSCLES.map((m) => {
+                const cur = current.counts[m];
+                const prev = previous ? previous.counts[m] : 0;
+                const diff = cur - prev;
+                return (
+                  <div key={m} className="bg-[#181b26] border border-[#262b3d] rounded-xl p-2 text-center">
+                    <div className="text-[11px] text-gray-400 font-bold">{m}</div>
+                    <div className="text-xl font-black text-white tabular-nums leading-tight">{cur}</div>
+                    <div className={`text-[10px] font-bold tabular-nums ${diff > 0 ? "text-emerald-400" : diff < 0 ? "text-amber-400" : "text-gray-500"}`}>
+                      上週 {prev}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 近 8 週熱度表 */}
+            <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
+              <table className="w-full text-[11px] tabular-nums border-separate border-spacing-1 min-w-[320px]">
+                <thead>
+                  <tr>
+                    <th className="text-left text-gray-500 font-bold">週</th>
+                    {WEEKLY_VOLUME_MUSCLES.map((m) => (
+                      <th key={m} className="text-gray-400 font-bold">{m}</th>
+                    ))}
+                    <th className="text-gray-500 font-bold">合計</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...weeklyVolume].reverse().map((w) => {
+                    const isCurrent = w.weekStart === current.weekStart;
+                    return (
+                      <tr key={w.weekStart}>
+                        <td className={`whitespace-nowrap font-bold ${isCurrent ? "text-emerald-400" : "text-gray-400"}`}>
+                          {fmtWeek(w.weekStart)}{isCurrent ? " 本週" : ""}
+                        </td>
+                        {WEEKLY_VOLUME_MUSCLES.map((m) => {
+                          const v = w.counts[m];
+                          const alpha = v === 0 ? 0 : 0.12 + 0.6 * (v / maxCell);
+                          return (
+                            <td
+                              key={m}
+                              className={`text-center rounded-md py-1 font-bold ${v === 0 ? "text-gray-600" : "text-white"}`}
+                              style={{ backgroundColor: v === 0 ? "rgba(38,43,61,0.35)" : `rgba(16,185,129,${alpha.toFixed(2)})` }}
+                            >
+                              {v}
+                            </td>
+                          );
+                        })}
+                        <td className="text-center text-gray-300 font-bold">{w.total}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
       {/* 每月三項最高重量成長曲線 (Kg) */}

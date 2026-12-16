@@ -23,6 +23,7 @@ import {
 } from "./workout-utils";
 import { exportAllSessionsToMarkdown, formatSessionToMarkdown, formatSessionToPlainText } from "./markdown-generator";
 import { parseWorkoutMarkdown } from "./parser/markdown-parser";
+import { classifyVolumeMuscle, computeWeeklyVolume, getWeekStart } from "./weekly-volume";
 
 const exercises: Exercise[] = [
   {
@@ -598,6 +599,53 @@ assert.equal(parseWorkoutMarkdown(yearMd, 2030).sessions[1].date, "2031-01-02");
     const got = getDefaultRestSeconds(name);
     if (got !== expected) throw new Error(`rest seconds for ${name}: expected ${expected}, got ${got}`);
   }
+}
+
+// 21. 每週各部位組數
+{
+  assert.equal(getWeekStart("2026-12-16"), "2026-12-14"); // 週三 → 週一
+  assert.equal(getWeekStart("2026-12-14"), "2026-12-14");
+  assert.equal(getWeekStart("2026-12-20"), "2026-12-14"); // 週日屬同一週
+  assert.equal(getWeekStart("2027-01-01"), "2026-12-28");
+  assert.equal(classifyVolumeMuscle({ name: "啞鈴槌式彎舉", muscle_group: "背" }), "手臂");
+  assert.equal(classifyVolumeMuscle({ name: "繩索三頭下壓", muscle_group: "胸" }), "手臂");
+  assert.equal(classifyVolumeMuscle({ name: "臥式腿部彎舉機", muscle_group: "腿" }), "腿");
+  assert.equal(classifyVolumeMuscle({ name: "反向蝴蝶機 (後三角)", muscle_group: "肩" }), "肩");
+  assert.equal(classifyVolumeMuscle({ name: "游泳", muscle_group: "游泳" }), null);
+
+  const exs = [
+    { id: "b", name: "槓鈴臥推", muscle_group: "胸" },
+    { id: "c", name: "啞鈴槌式彎舉", muscle_group: "背" },
+  ] as unknown as Exercise[];
+  const sess = [
+    { id: "s1", date: "2026-12-15" },
+    { id: "s2", date: "2026-12-08" },
+    { id: "s3", date: "2026-12-16", deleted_at: "x" },
+  ] as unknown as WorkoutSession[];
+  const mk = (id: string, session_id: string, exercise_id: string, extra: Partial<SetItem> = {}) =>
+    ({ id, session_id, exercise_id, set_order: 1, set_type: "normal", weight_kg: 50, reps: 8, raw_text: "set 1: 50Kg x8", ...extra }) as SetItem;
+  const rows = computeWeeklyVolume(
+    sess,
+    [
+      mk("1", "s1", "b"),
+      mk("2", "s1", "b"),
+      mk("3", "s1", "b", { set_type: "warmup", raw_text: "20Kg x12 熱身" }),
+      mk("4", "s1", "c"),
+      mk("5", "s1", "b", { is_completed: false }),
+      mk("6", "s2", "b"),
+      mk("7", "s3", "b"),
+    ],
+    exs,
+    2,
+    "2026-12-16"
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].weekStart, "2026-12-07");
+  assert.equal(rows[0].counts["胸"], 1);
+  assert.equal(rows[1].weekStart, "2026-12-14");
+  assert.equal(rows[1].counts["胸"], 2);
+  assert.equal(rows[1].counts["手臂"], 1);
+  assert.equal(rows[1].total, 3);
 }
 
 console.log("workout-blocks tests passed");
