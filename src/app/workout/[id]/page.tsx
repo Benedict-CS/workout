@@ -4,38 +4,14 @@ import { useEffect, useState, use, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
-  ArrowLeft,
   Plus,
-  Trash2,
-  TrendingUp,
-  History,
-  Timer,
-  Play,
-  Pause,
-  RotateCcw,
   X,
-  Dumbbell,
-  Pencil,
-  MapPin,
-  Copy,
-  FileText,
   Repeat,
   Check,
-  ChevronUp,
-  ChevronDown,
-  RefreshCw,
-  Search,
-  Zap,
   AlertTriangle,
-  Trophy,
-  Sparkles,
-  Calculator,
-  Maximize2,
-  Minimize2,
 } from "lucide-react";
 import {
   RestTimerHud,
-  HeaderRestTimerButton,
   isRestTimerActiveInStorage,
 } from "@/components/RestTimerHud";
 import {
@@ -52,15 +28,12 @@ import {
 import {
   deleteSessionAndReconcile,
   getLastExerciseSets,
-  getPreviousSessionTemplate,
 } from "@/lib/db/crud";
-import { formatSessionToMarkdown, formatSessionToPlainText } from "@/lib/markdown-generator";
+import { formatSessionToMarkdown } from "@/lib/markdown-generator";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import {
-  cleanSessionTitle,
   collectReconciledMonthSessions,
   computeMonthlyIndices,
-  computeOrderMatchedExercisePR,
   findContiguousBlockSets,
   getPrimaryMuscle,
   getExerciseDisplayName,
@@ -76,77 +49,40 @@ import {
   getDefaultRestSeconds,
 } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
+import {
+  computeExercisePR,
+  currentTimeMs,
+  generateCustomExerciseId,
+  generateRandomSetId,
+  renumberSetLabels,
+  type ExercisePRTarget,
+} from "@/lib/workout-page-helpers";
+import { NewExerciseModal } from "@/components/workout/NewExerciseModal";
+import { EditSessionModal } from "@/components/workout/EditSessionModal";
+import { PRCelebrationBanner } from "@/components/workout/PRCelebrationBanner";
+import { CelebrationSummaryModal } from "@/components/workout/CelebrationSummaryModal";
+import { FinishSessionModal } from "@/components/workout/FinishSessionModal";
+import { ExitSessionModal } from "@/components/workout/ExitSessionModal";
+import { SwapExerciseModal } from "@/components/workout/SwapExerciseModal";
+import { MarkdownViewModal } from "@/components/workout/MarkdownViewModal";
+import { EditSetModal } from "@/components/workout/EditSetModal";
+import { SwimLogPanel } from "@/components/workout/SwimLogPanel";
+import { CardioLogPanel } from "@/components/workout/CardioLogPanel";
+import { DockExercisePicker } from "@/components/workout/DockExercisePicker";
+import { SetTypeToggle } from "@/components/workout/SetTypeToggle";
+import { LastSessionFillBar } from "@/components/workout/LastSessionFillBar";
+import { SetInputFields } from "@/components/workout/SetInputFields";
+import { PlateCalculator } from "@/components/workout/PlateCalculator";
+import { SubFieldsEditor } from "@/components/workout/SubFieldsEditor";
+import { BackfillBlockHint } from "@/components/workout/BackfillBlockHint";
+import { DockActionButtons } from "@/components/workout/DockActionButtons";
+import { ExerciseBlockHeader } from "@/components/workout/ExerciseBlockHeader";
+import { SetRow } from "@/components/workout/SetRow";
+import { AddOneMoreSetButton } from "@/components/workout/AddOneMoreSetButton";
+import { WorkoutHeader } from "@/components/workout/WorkoutHeader";
+import { SessionNotesCard } from "@/components/workout/SessionNotesCard";
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
-
-// 依「連續同動作段落」重新編號 raw_text 的「set N:」前綴（移動 / 刪除組數後避免文字組號錯亂）
-function renumberSetLabels(list: SetItem[], now: string): SetItem[] {
-  const sorted = [...list].sort((a, b) => a.set_order - b.set_order);
-  let prevEx: string | null = null;
-  let idx = 0;
-  return sorted.map((st) => {
-    if (st.exercise_id !== prevEx) {
-      prevEx = st.exercise_id;
-      idx = 0;
-    }
-    const m = /^set\s*(\d+):/i.exec(st.raw_text || "");
-    if (!m) return st;
-    idx++;
-    if (Number(m[1]) === idx) return st;
-    return {
-      ...st,
-      raw_text: (st.raw_text || "").replace(/^set\s*\d+:/i, `set ${idx}:`),
-      updated_at: now,
-    };
-  });
-}
-
-function currentTimeMs(): number {
-  return Date.now();
-}
-
-function generateRandomSetId(): string {
-  return `set-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function generateCustomExerciseId(): string {
-  return `custom-ex-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-}
-
-interface ExercisePRTarget {
-  bestWeight: number;
-  bestReps: number;
-  isAssisted: boolean;
-}
-
-function computeExercisePR(
-  allSets: SetItem[],
-  allSessions: WorkoutSession[],
-  allExercises: Exercise[],
-  exId: string,
-  excludeSessionId: string,
-  sessLoc?: string,
-  targetBlockIndex?: number,
-  compareBeforeSession?: WorkoutSession
-): ExercisePRTarget | null {
-  return computeOrderMatchedExercisePR(
-    allSets,
-    allSessions,
-    allExercises,
-    exId,
-    excludeSessionId,
-    resolveCanonicalExerciseId,
-    sessLoc,
-    targetBlockIndex,
-    compareBeforeSession
-  );
-}
-
-const LOCATION_OPTIONS = [
-  "三健客",
-  "交大健身房",
-  "交大游泳池",
-];
 
 export default function WorkoutDetailPage({
   params,
@@ -313,33 +249,6 @@ export default function WorkoutDetailPage({
   // 槓片速算小工具狀態
   const [showPlateCalc, setShowPlateCalc] = useState(false);
   const [barWeight, setBarWeight] = useState<number>(20); // 預設 20kg 標準奧槓
-
-  // 🏋️ 奧運槓槓片速算 (Barbell Plate Calculator)
-  function calculateBarbellPlates(totalWeight: number, bar: number = 20) {
-    if (totalWeight <= 0) return null;
-    if (totalWeight <= bar) {
-      return { perSide: 0, plates: [], isBarOnly: true, remainder: 0 };
-    }
-    const targetPerSide = (totalWeight - bar) / 2;
-    const availablePlates = [25, 20, 15, 10, 5, 2.5, 1.25, 0.5];
-    let remaining = targetPerSide;
-    const plates: { weight: number; count: number }[] = [];
-
-    for (const p of availablePlates) {
-      if (remaining >= p) {
-        const count = Math.floor(remaining / p);
-        plates.push({ weight: p, count });
-        remaining = Math.round((remaining - count * p) * 100) / 100;
-      }
-    }
-
-    return {
-      perSide: targetPerSide,
-      plates,
-      isBarOnly: false,
-      remainder: remaining,
-    };
-  }
 
   // 🏆 觸發 PR 突破個人紀錄慶祝與卡片高光微動畫反饋
   function triggerPRCelebration(
@@ -2642,153 +2551,24 @@ export default function WorkoutDetailPage({
   return (
     <div className="space-y-4 pb-24 max-w-3xl lg:max-w-4xl mx-auto">
       {/* 頂部導覽列 — 手機版改為上下兩列佈局避免擠壓 */}
-      <div className="space-y-2">
-        {/* 第一列：返回 + 標題 */}
-        <div className="flex items-start gap-2.5">
-          <button
-            type="button"
-            onClick={handleExitClick}
-            className="p-2.5 bg-[#12141c] hover:bg-[#181b26] border border-[#262b3d] rounded-xl text-gray-300 shrink-0 mt-0.5 active:scale-95 transition-all cursor-pointer"
-            title="返回首頁"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <h1 className="text-lg font-black text-white leading-tight break-words">
-                {cleanSessionTitle(
-                  session.display_title,
-                  session.target_muscle,
-                  computedMonthlyIndex ?? session.monthly_index
-                )}
-              </h1>
-              <button
-                type="button"
-                onClick={handleOpenEditSessionModal}
-                className="p-1 text-gray-400 hover:text-amber-400 hover:bg-[#181b26] rounded-lg transition-all cursor-pointer inline-flex items-center gap-1"
-                title="修改訓練標題與場次資訊"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                <span className="text-[10px] text-gray-400 hover:text-amber-300 font-bold hidden sm:inline">修改</span>
-              </button>
-            </div>
-            <div className="flex items-center gap-2 text-xs text-gray-300 mt-1 relative flex-wrap font-medium">
-              <span>{session.date}</span>
-              <span>•</span>
-              <button
-                type="button"
-                onClick={() => setShowLocationQuickPicker((p) => !p)}
-                className="flex items-center gap-1 text-emerald-400 font-bold bg-[#181b26] px-2.5 py-0.5 rounded-lg border border-[#262b3d] active:scale-95"
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                <span>{session.location || "三健客"}</span>
-                <ChevronDown className="w-3 h-3 opacity-60" />
-              </button>
-
-              {/* 切換場地下拉 + 其他自訂場地輸入 */}
-              {showLocationQuickPicker && (
-                <>
-                  <div
-                    className="fixed inset-0 z-20"
-                    onClick={() => setShowLocationQuickPicker(false)}
-                  />
-                  <div className="absolute top-7 left-0 sm:left-12 z-30 bg-[#12141c] border border-emerald-500/40 rounded-xl p-2 shadow-2xl space-y-1.5 text-xs min-w-[220px] max-w-[calc(100vw-2rem)]">
-                    {LOCATION_OPTIONS.map((loc) => (
-                      <button
-                        key={loc}
-                        type="button"
-                        onClick={() => handleQuickUpdateLocation(loc)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs cursor-pointer ${
-                          session.location === loc
-                            ? "bg-emerald-500 text-black font-black"
-                            : "text-gray-300 hover:bg-[#181b26]"
-                        }`}
-                      >
-                        {loc}
-                      </button>
-                    ))}
-                    <div className="pt-1 border-t border-[#262b3d] flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={quickCustomLocation}
-                        onChange={(e) => setQuickCustomLocation(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && quickCustomLocation.trim()) {
-                            e.preventDefault();
-                            void handleQuickUpdateLocation(quickCustomLocation.trim());
-                            setQuickCustomLocation("");
-                          }
-                        }}
-                        placeholder="其他場地（如：操場）..."
-                        className="flex-1 min-w-0 bg-[#181b26] border border-[#262b3d] rounded-lg px-2 py-1 text-xs text-white outline-none focus:border-lime-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!quickCustomLocation.trim()) return;
-                          void handleQuickUpdateLocation(quickCustomLocation.trim());
-                          setQuickCustomLocation("");
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-lime-500 text-black font-black text-[11px] shrink-0 cursor-pointer"
-                      >
-                        套用
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* 第二列：操作按鈕群 — 均分排列，手機完整顯示 */}
-        <div className="flex items-center gap-1.5 pt-0.5">
-          <button
-            type="button"
-            disabled={isFinishing}
-            onClick={handleFinishWorkout}
-            className="flex-1 px-3 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shadow active:scale-95 cursor-pointer"
-            title="完成本次訓練並返回首頁"
-          >
-            <Check className="w-4 h-4 stroke-[3] shrink-0" />
-            <span className="whitespace-nowrap">{isFinishing ? "處理中..." : "完成訓練"}</span>
-          </button>
-
-          {/* 頂部極簡手動啟動/查看休息計時按鈕 */}
-          {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && (
-            <HeaderRestTimerButton
-              sessionId={id}
-              sessionLocation={session.location}
-              sessionTargetMuscle={session.target_muscle}
-              onStartTimer={() => setRestPromptSetId(null)}
-            />
-          )}
-
-          <button
-            onClick={handleCopyMarkdown}
-            className="p-2.5 bg-[#12141c] hover:bg-[#181b26] border border-[#262b3d] text-emerald-400 rounded-xl flex items-center gap-1 active:scale-95 shrink-0"
-            title="複製 Markdown"
-          >
-            <Copy className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={() => setShowMarkdownModal(true)}
-            className="p-2.5 bg-[#12141c] hover:bg-[#181b26] border border-[#262b3d] text-gray-300 rounded-xl active:scale-95 shrink-0"
-            title="檢視 Markdown"
-          >
-            <FileText className="w-4 h-4" />
-          </button>
-
-          <button
-            onClick={handleDeleteEntireSession}
-            className="p-2.5 bg-[#12141c] hover:bg-red-950/40 border border-[#262b3d] text-gray-400 hover:text-red-400 rounded-xl active:scale-95 shrink-0"
-            title="刪除訓練"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
+      <WorkoutHeader
+        id={id}
+        session={session}
+        computedMonthlyIndex={computedMonthlyIndex}
+        handleExitClick={handleExitClick}
+        handleOpenEditSessionModal={handleOpenEditSessionModal}
+        showLocationQuickPicker={showLocationQuickPicker}
+        setShowLocationQuickPicker={setShowLocationQuickPicker}
+        quickCustomLocation={quickCustomLocation}
+        setQuickCustomLocation={setQuickCustomLocation}
+        handleQuickUpdateLocation={handleQuickUpdateLocation}
+        isFinishing={isFinishing}
+        handleFinishWorkout={handleFinishWorkout}
+        setRestPromptSetId={setRestPromptSetId}
+        handleCopyMarkdown={handleCopyMarkdown}
+        setShowMarkdownModal={setShowMarkdownModal}
+        handleDeleteEntireSession={handleDeleteEntireSession}
+      />
 
       {copyToast && (
         <div className="bg-emerald-500 text-black px-4 py-2.5 rounded-xl text-xs font-black shadow-2xl flex items-center gap-2">
@@ -2798,91 +2578,16 @@ export default function WorkoutDetailPage({
       )}
 
       {/* 📝 今日整體訓練備註與狀態感受度 (例如：睡眠不足、感受度佳、肩膀微痠等) */}
-      <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3.5 space-y-2 shadow-sm transition-all">
-        <div
-          onClick={() => setShowSessionNotesCard((prev) => !prev)}
-          className="flex items-center justify-between cursor-pointer select-none"
-        >
-          <div className="flex items-center gap-2">
-            <span className="text-amber-400 font-bold text-xs flex items-center gap-1.5">
-              <span>📝</span>
-              <span>今日訓練備註 / 整體狀態感受度</span>
-            </span>
-            {sessionNotes?.trim() ? (
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full font-bold">
-                已記錄
-              </span>
-            ) : (
-              <span className="text-[10px] text-gray-400 font-normal">
-                (選填)
-              </span>
-            )}
-          </div>
-          <span className="text-xs text-gray-400 font-bold hover:text-white transition-all">
-            {showSessionNotesCard ? "收起 ▲" : "展開 ▼"}
-          </span>
-        </div>
-
-        {showSessionNotesCard ? (
-          <div className="space-y-2 pt-1 animate-in fade-in duration-150">
-            <textarea
-              rows={2}
-              value={sessionNotes}
-              onChange={(e) => {
-                sessionNotesDirtyRef.current = true;
-                latestSessionNotesRef.current = e.target.value;
-                setSessionNotes(e.target.value);
-              }}
-              onBlur={() => handleSaveSessionNotes(sessionNotes)}
-              placeholder="記錄今天的精神狀態、睡眠情況、肌肉痠痛或特別感受 (例：睡眠充足精力充沛，今天上斜臥推感受度極佳)..."
-              className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-amber-400/80 placeholder-gray-500 resize-none font-medium leading-relaxed"
-            />
-            <div className="flex items-center justify-between gap-1 flex-wrap">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {[
-                  { label: "睡眠充足", cls: "hover:border-emerald-500/50 hover:text-emerald-300" },
-                  { label: "睡眠不足", cls: "hover:border-amber-500/50 hover:text-amber-300" },
-                  { label: "精神飽滿", cls: "hover:border-emerald-500/50 hover:text-emerald-300" },
-                  { label: "稍感疲勞", cls: "hover:border-red-500/50 hover:text-red-300" },
-                  { label: "關節良好", cls: "hover:border-emerald-500/50 hover:text-emerald-300" },
-                  { label: "肌肉微痠", cls: "hover:border-amber-500/50 hover:text-amber-300" },
-                  { label: "感受度極佳", cls: "hover:border-emerald-500/50 hover:text-emerald-300 font-black text-amber-300" },
-                ].map(({ label, cls }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={() => {
-                      const updated = sessionNotes.trim()
-                        ? sessionNotes.includes(label)
-                          ? sessionNotes
-                          : `${sessionNotes.trim()} [${label}]`
-                        : `[${label}]`;
-                      handleSaveSessionNotes(updated);
-                    }}
-                    className={`text-[10px] px-2 py-0.5 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-300 active:scale-95 cursor-pointer font-bold transition-all ${cls}`}
-                  >
-                    +{label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => handleSaveSessionNotes(sessionNotes)}
-                className="text-[11px] font-bold text-amber-400 hover:text-amber-300 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer"
-              >
-                {sessionNotesSavedToast ? "已儲存 ✓" : "儲存備註"}
-              </button>
-            </div>
-          </div>
-        ) : sessionNotes?.trim() ? (
-          <p
-            onClick={() => setShowSessionNotesCard(true)}
-            className="text-xs text-gray-300 bg-[#181b26] px-3 py-1.5 rounded-xl border border-[#262b3d] cursor-pointer hover:border-gray-600 truncate"
-          >
-            {sessionNotes}
-          </p>
-        ) : null}
-      </div>
+      <SessionNotesCard
+        sessionNotes={sessionNotes}
+        setSessionNotes={setSessionNotes}
+        showSessionNotesCard={showSessionNotesCard}
+        setShowSessionNotesCard={setShowSessionNotesCard}
+        sessionNotesSavedToast={sessionNotesSavedToast}
+        sessionNotesDirtyRef={sessionNotesDirtyRef}
+        latestSessionNotesRef={latestSessionNotesRef}
+        handleSaveSessionNotes={handleSaveSessionNotes}
+      />
 
       {/* 已記錄組數區塊 */}
       <div className="space-y-3">
@@ -2906,353 +2611,55 @@ export default function WorkoutDetailPage({
                 key={exSets[0]?.id || `${exercise?.id || "unknown"}-${exIdx}`}
                 className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-2.5 shadow-sm"
               >
-                <div className="border-b border-[#262b3d]/60 pb-2 space-y-2">
-                  {/* 第一行：動作序號 + 完整動作名稱 + PR 徽章（100% 完整寬度，永不擠壓、永不切字） */}
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[11px] font-black bg-[#181b26] text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-lg shrink-0">
-                      #{exIdx + 1}
-                    </span>
-                    <Dumbbell className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <h3 className="font-black text-gray-100 text-sm break-words flex-1 min-w-0 leading-tight">
-                      {exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : "動作")}
-                    </h3>
-                    {exSets.some((s) => isSetNewPR(s, exIdx)) && (
-                      <span className="text-[10px] font-black text-amber-300 bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0 shadow-sm animate-pulse whitespace-nowrap">
-                        <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                        <span>破紀錄 PR</span>
-                      </span>
-                    )}
-                  </div>
-
-                  {/* 第二行：組數標籤（左） + 操作按鈕群（右），自適應排版 */}
-                  <div className="flex items-center justify-between gap-1.5 text-xs pt-0.5">
-                    {/* 組數標籤：區分正式組與熱身組 */}
-                    <div>
-                      {(() => {
-                        if (session.target_muscle === "游泳") {
-                          return (
-                            <span className="text-xs bg-cyan-950/40 text-cyan-300 px-2 py-0.5 rounded border border-cyan-500/30 font-medium">
-                              游泳紀錄
-                            </span>
-                          );
-                        }
-                        if (session.target_muscle === "有氧") {
-                          return (
-                            <span className="text-xs bg-lime-950/40 text-lime-300 px-2 py-0.5 rounded border border-lime-500/30 font-medium">
-                              有氧紀錄
-                            </span>
-                          );
-                        }
-                        const warmupCount = exSets.filter((s) => isWarmupOrActivation(s)).length;
-                        const formalCount = exSets.length - warmupCount;
-                        if (warmupCount > 0) {
-                          return (
-                            <span className="text-xs bg-[#181b26] text-gray-300 px-2 py-0.5 rounded border border-[#262b3d] font-medium">
-                              <span className="text-emerald-400 font-bold">{formalCount}</span> 正式
-                              <span className="text-gray-500 mx-1">•</span>
-                              <span className="text-blue-400 font-bold">{warmupCount}</span> 熱身
-                            </span>
-                          );
-                        }
-                        return (
-                          <span className="text-xs bg-[#181b26] text-gray-400 px-2 py-0.5 rounded border border-[#262b3d]">
-                            {exSets.length} 組
-                          </span>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {/* 換順序按鈕：當健身器材有人使用時可彈性調換 */}
-                      <div className="flex items-center gap-0.5 bg-[#181b26] p-0.5 rounded-lg border border-[#262b3d]">
-                        <button
-                          type="button"
-                          disabled={exIdx === 0}
-                          onClick={() => handleMoveExercise(exIdx, "up")}
-                          className="p-1.5 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
-                          title="動作順序上移"
-                        >
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={exIdx === setsByExercise.length - 1}
-                          onClick={() => handleMoveExercise(exIdx, "down")}
-                          className="p-1.5 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
-                          title="動作順序下移"
-                        >
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {/* 替換動作按鈕 (現場器材有人用時直接一鍵更換器材/動作，保留組數) */}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenSwapModal(exercise, exSets.map((s) => s.id), exSets[0]?.exercise_id)}
-                        className="p-1.5 sm:p-2 bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
-                        title={`替換動作【${exercise?.name || "此動作"}】(保留已排組數)`}
-                      >
-                        <Repeat className="w-3.5 h-3.5" />
-                      </button>
-
-                      {/* 刪除整個動作段落按鈕 (僅移除此卡片段落與組數) */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleDeleteEntireExercise(
-                            exSets,
-                            exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : undefined)
-                          )
-                        }
-                        className="p-1.5 sm:p-2 bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
-                        title={`刪除整個動作段落【${exercise?.name || "此動作"}】及所有組數`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                <ExerciseBlockHeader
+                  exIdx={exIdx}
+                  exercise={exercise}
+                  exSets={exSets}
+                  setsByExercise={setsByExercise}
+                  session={session}
+                  isSetNewPR={isSetNewPR}
+                  handleMoveExercise={handleMoveExercise}
+                  handleOpenSwapModal={handleOpenSwapModal}
+                  handleDeleteEntireExercise={handleDeleteEntireExercise}
+                />
 
                 {/* 組數清單 (一組一組往下做，標示進行中與完成打勾) */}
                 <div className="space-y-1.5">
-                  {exSets.map((s, sIdx) => {
-                    const isDone = isSetCompleted(s, session.date);
-                    const isCurrent = nextUpSet?.id === s.id;
-                    const isWarmup = isWarmupOrActivation(s);
-                    const warmupLabel = isWarmup ? getWarmupLabel(s) : "";
-                    const formalIndex = !isWarmup
-                      ? exSets.slice(0, sIdx + 1).filter((x) => !isWarmupOrActivation(x)).length
-                      : 0;
-                    const matchingGhost = getMatchingGhostSet(s, exSets, ghostSets);
-                    const isPR = isSetNewPR(s, exIdx);
-                    const isRecentPR = recentPRSetId === s.id;
-                    const displayStr = cleanSetDisplay(s, exercise);
-                    const canMoveUp = sIdx > 0 && isWarmup === isWarmupOrActivation(exSets[sIdx - 1]);
-                    const canMoveDown = sIdx < exSets.length - 1 && isWarmup === isWarmupOrActivation(exSets[sIdx + 1]);
-
-                    const cleanNotesText = sanitizeSetNotes(s.notes);
-
-                    return (
-                      <div
-                        key={s.id}
-                        className={`px-2.5 sm:px-3 py-2.5 rounded-xl border transition-all duration-300 relative ${
-                          isPR
-                            ? isCurrent
-                              ? "bg-gradient-to-r from-amber-950/40 via-[#14261f] to-amber-950/40 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.35)] ring-2 ring-amber-400/80"
-                              : isDone
-                              ? "bg-gradient-to-r from-amber-950/30 via-[#141722] to-amber-950/30 border-amber-400/80 shadow-[0_0_16px_rgba(245,158,11,0.25)] ring-1 ring-amber-400/60"
-                              : "bg-gradient-to-r from-amber-950/20 via-[#181b26] to-amber-950/20 border-amber-400/60 shadow-[0_0_12px_rgba(245,158,11,0.2)]"
-                            : isCurrent
-                            ? "bg-[#14261f] border-emerald-500 shadow-md shadow-emerald-950/40 ring-1 ring-emerald-500/50"
-                            : isDone
-                            ? "bg-[#141722] border-[#262b3d]/60 opacity-80"
-                            : "bg-[#181b26] border-[#262b3d]/80"
-                        } ${isRecentPR ? "animate-pulse ring-2 ring-amber-400 shadow-[0_0_28px_rgba(245,158,11,0.55)] scale-[1.01]" : ""}`}
-                      >
-                        {/* 主行：勾 + 序號 + 重量文字 + 右側按鈕 */}
-                        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-                          {/* 打勾按鈕 — w-8 h-8 提升健身房單手點擊體驗 */}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleSetCompleted(s.id)}
-                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                              isDone
-                                ? "bg-emerald-500 text-black border border-emerald-400 shadow"
-                                : isCurrent
-                                ? "bg-emerald-500/20 border-2 border-emerald-400 text-emerald-300 hover:bg-emerald-500 hover:text-black"
-                                : "border border-gray-600 hover:border-emerald-400 text-transparent hover:text-emerald-400"
-                            }`}
-                            title={isDone ? "點擊取消完成" : "點擊標記此組完成"}
-                          >
-                            <Check className="w-5 h-5 stroke-[3]" />
-                          </button>
-
-                          {/* 序號標記 */}
-                          {session.target_muscle === "游泳" ? (
-                            <span className="text-xs text-cyan-400 shrink-0">🏊</span>
-                          ) : session.target_muscle === "有氧" ? (
-                            <span className="text-xs text-lime-400 shrink-0">🏃</span>
-                          ) : isWarmup ? (
-                            <span
-                              className="font-mono text-[10px] sm:text-[11px] font-black px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/40 shrink-0 whitespace-nowrap"
-                              title="熱身/準備組 (不計入正式組序號)"
-                            >
-                              {warmupLabel}
-                            </span>
-                          ) : (
-                            <span
-                              className={`font-mono font-bold ${isCurrent ? "text-emerald-400 font-black" : "text-gray-400"} w-5 shrink-0 text-xs sm:text-sm whitespace-nowrap`}
-                              title={`第 ${formalIndex} 正式組`}
-                            >
-                              #{formalIndex}
-                            </span>
-                          )}
-
-                          {/* 重量文字：稍微放大至 text-sm，允許換行不截斷 */}
-                          <div
-                            className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 flex-wrap cursor-pointer py-1 -my-1"
-                            onClick={() => handleStartEditSet(s)}
-                            title="點擊修改此組"
-                          >
-                            <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
-                              {displayStr}
-                            </span>
-                            {session.target_muscle !== "游泳" &&
-                              session.target_muscle !== "有氧" &&
-                              cleanNotesText &&
-                              !displayStr.includes(cleanNotesText) && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-1.5 py-0.5 rounded-md">
-                                  💬 {cleanNotesText}
-                                </span>
-                              )}
-                          </div>
-
-                          {/* 右側：完成標記（桌機/平板） + 上下微調（平板以上直接顯示，手機移入編輯避免誤刪） + 編輯 + 刪除 */}
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {isCurrent && (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleSetCompleted(s.id)}
-                                className="hidden sm:flex bg-emerald-500 hover:bg-emerald-400 text-black px-2 py-1 rounded-lg text-xs font-black items-center gap-1 cursor-pointer active:scale-95 transition-all shadow"
-                              >
-                                <Check className="w-3 h-3 stroke-[3]" />
-                                <span>完成</span>
-                              </button>
-                            )}
-                            <div className="hidden sm:flex items-center gap-0.5 border-r border-[#262b3d] pr-1.5">
-                              <button
-                                type="button"
-                                disabled={!canMoveUp}
-                                onClick={() => handleMoveSet(s.id, "up")}
-                                className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
-                                title="此組上移"
-                              >
-                                <ChevronUp className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canMoveDown}
-                                onClick={() => handleMoveSet(s.id, "down")}
-                                className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
-                                title="此組下移"
-                              >
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleStartEditSet(s)}
-                              className="text-gray-400 hover:text-amber-400 p-2.5 rounded-lg hover:bg-[#202533] transition-colors cursor-pointer"
-                              title="修改此組"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSet(s.id)}
-                              className="text-gray-400 hover:text-red-400 p-2.5 rounded-lg hover:bg-red-950/30 transition-colors cursor-pointer"
-                              title="刪除"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* 副行：同順位上次紀錄 + 同順位 PR + 進行中/完成 徽章 */}
-                        {(matchingGhost || isPR || isCurrent || isDone || s.set_type === "drop") && (
-                          <div className="flex items-center gap-1.5 sm:gap-2 mt-1.5 ml-8 sm:ml-9 flex-wrap text-xs">
-                            {matchingGhost && (
-                              <span
-                                className={`text-[11px] font-medium break-words ${
-                                  isCurrent ? "text-amber-300 font-bold" : "text-gray-400"
-                                }`}
-                                title={`上次此動作作為第 ${exIdx + 1} 順位時實測：${cleanSetDisplay(matchingGhost)}`}
-                              >
-                                上次第{exIdx + 1}順位{ghostSession?.location ? ` (${ghostSession.location})` : ""}: {cleanSetDisplay(matchingGhost, exercise)}
-                              </span>
-                            )}
-                            {(() => {
-                              const prDetails = getSetPRDetails(s, exIdx);
-                              if (prDetails.isPR) {
-                                return (
-                                  <span
-                                    className="px-2 py-0.5 rounded-lg text-[11px] font-black bg-gradient-to-r from-amber-500/25 via-yellow-500/30 to-amber-500/25 text-amber-300 border border-amber-400/60 flex items-center gap-1 shadow-md shadow-amber-500/10 animate-pulse whitespace-nowrap"
-                                    title={`突破第 ${exIdx + 1} 順位個人歷史紀錄！(原最高：${prDetails.prevText})`}
-                                  >
-                                    <Trophy className="w-3 h-3 text-amber-300 shrink-0" />
-                                    <span>第{exIdx + 1}順位 PR {prDetails.diffText}</span>
-                                  </span>
-                                );
-                              }
-                              return null;
-                            })()}
-                            {s.set_type === "drop" && (
-                              <span className="bg-amber-500/20 text-amber-300 text-[11px] px-1.5 py-0.5 rounded font-bold whitespace-nowrap">
-                                遞減
-                              </span>
-                            )}
-                            {isCurrent && (
-                              <span className="bg-emerald-500 text-black text-[11px] font-black px-1.5 py-0.5 rounded-md animate-pulse whitespace-nowrap">
-                                進行中
-                              </span>
-                            )}
-                            {isDone && (
-                              <span className="text-[11px] text-emerald-400 font-bold whitespace-nowrap">
-                                已完成 ✓
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {/* 剛完成的正式組：一鍵附加「休」或「補」 */}
-                        {lastCompletedFormalSetId === s.id && !(s.sub_fields && s.sub_fields.length > 0) && (
-                          <div className="flex items-center gap-1.5 mt-2 ml-8 sm:ml-9 flex-wrap">
-                            <span className="text-[11px] text-gray-500 font-bold">這組有加做？</span>
-                            {[3, 4, 5].map((n) => (
-                              <button
-                                key={`rest-${n}`}
-                                type="button"
-                                onClick={() => void handleQuickAddSubField(s, { mode: "休", weight_kg: s.weight_kg, reps: n })}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs font-bold active:scale-95 cursor-pointer"
-                              >
-                                休+{n}
-                              </button>
-                            ))}
-                            {[2, 3].map((n) => (
-                              <button
-                                key={`assist-${n}`}
-                                type="button"
-                                onClick={() => void handleQuickAddSubField(s, { mode: "補", reps: n })}
-                                className="px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/40 text-blue-300 text-xs font-bold active:scale-95 cursor-pointer"
-                              >
-                                補{n}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {exSets.map((s, sIdx) => (
+                    <SetRow
+                      key={s.id}
+                      s={s}
+                      sIdx={sIdx}
+                      exSets={exSets}
+                      exIdx={exIdx}
+                      exercise={exercise}
+                      ghostSets={ghostSets}
+                      ghostSession={ghostSession}
+                      session={session}
+                      nextUpSet={nextUpSet}
+                      recentPRSetId={recentPRSetId}
+                      lastCompletedFormalSetId={lastCompletedFormalSetId}
+                      isSetCompleted={isSetCompleted}
+                      getWarmupLabel={getWarmupLabel}
+                      getMatchingGhostSet={getMatchingGhostSet}
+                      isSetNewPR={isSetNewPR}
+                      getSetPRDetails={getSetPRDetails}
+                      cleanSetDisplay={cleanSetDisplay}
+                      handleToggleSetCompleted={handleToggleSetCompleted}
+                      handleStartEditSet={handleStartEditSet}
+                      handleMoveSet={handleMoveSet}
+                      handleDeleteSet={handleDeleteSet}
+                      handleQuickAddSubField={handleQuickAddSubField}
+                    />
+                  ))}
                   {/* 動作卡片底部：多做一組快速加組按鈕 */}
-                  {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && exSets.length > 0 && (() => {
-                    const lastSetInBlock = exSets[exSets.length - 1];
-                    const isBwEx = exercise?.weight_type === "bodyweight" || exercise?.name?.includes("自重");
-                    const labelWeight =
-                      isBwEx && lastSetInBlock.weight_kg === 0 ? "自身體重" : `${lastSetInBlock.weight_kg}Kg`;
-                    return (
-                      <div className="pt-1.5 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleAddOneMoreSet(lastSetInBlock, exSets)}
-                          className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-sm"
-                          title="快速複製上一組的重量與次數加做一組"
-                        >
-                          <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                          <span>多做一組 ({labelWeight} × {lastSetInBlock.reps})</span>
-                        </button>
-                      </div>
-                    );
-                  })()}
+                  {session.target_muscle !== "游泳" && session.target_muscle !== "有氧" && exSets.length > 0 && (
+                    <AddOneMoreSetButton
+                      exSets={exSets}
+                      exercise={exercise}
+                      handleAddOneMoreSet={handleAddOneMoreSet}
+                    />
+                  )}
                 </div>
               </div>
             );
@@ -3262,124 +2669,18 @@ export default function WorkoutDetailPage({
 
       {/* 游泳 / 有氧專用介面 vs 重訓記組介面 */}
       {session.target_muscle === "游泳" ? (
-        <div className="bg-[#12141c] border border-cyan-500/30 rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-black text-cyan-400 flex items-center gap-1.5">
-              <span>🏊</span>
-              <span>游泳記錄 (點選直接新增)</span>
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            {["早上游", "下午游", "晚上游"].map((timeLabel) => (
-              <button
-                key={timeLabel}
-                type="button"
-                onClick={() => handleLogSwim(timeLabel)}
-                className="py-3 px-2 rounded-xl bg-[#181b26] hover:bg-cyan-500 hover:text-black border border-[#262b3d] hover:border-cyan-400 text-gray-200 font-black text-xs transition-all active:scale-95"
-              >
-                {timeLabel}
-              </button>
-            ))}
-          </div>
-
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={handleFinishWorkout}
-              className="w-full bg-cyan-500 hover:bg-cyan-400 text-black font-black py-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow transition-all active:scale-98 cursor-pointer"
-            >
-              <Check className="w-4 h-4 stroke-[3]" />
-              <span>完成並返回訓練日誌</span>
-            </button>
-          </div>
-        </div>
+        <SwimLogPanel handleLogSwim={handleLogSwim} handleFinishWorkout={handleFinishWorkout} />
       ) : session.target_muscle === "有氧" ? (
-        <div className="bg-[#12141c] border border-lime-500/30 rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-black text-lime-400 flex items-center gap-1.5">
-              <span>🏃</span>
-              <span>有氧記錄 (先填距離/配速備註再點項目)</span>
-            </span>
-          </div>
-
-          <input
-            type="text"
-            value={cardioNoteInput}
-            onChange={(e) => setCardioNoteInput(e.target.value)}
-            placeholder="距離 / 時間 / 配速（選填，如：5km 28分、半馬 21K）..."
-            className="w-full bg-[#181b26] border border-[#262b3d] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime-400 placeholder-gray-600"
-          />
-
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-            {["操場跑步", "路跑", "馬拉松", "慢跑", "單車/飛輪", "跳繩"].map((cardioLabel) => (
-              <button
-                key={cardioLabel}
-                type="button"
-                onClick={() => handleLogCardio(cardioLabel)}
-                className="py-2.5 px-2 rounded-xl bg-[#181b26] hover:bg-lime-500 hover:text-black border border-[#262b3d] hover:border-lime-400 text-gray-200 font-black text-xs transition-all active:scale-95 cursor-pointer"
-              >
-                {cardioLabel}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setShowCustomCardioInput((v) => !v)}
-              className={`py-2.5 px-2 rounded-xl border font-black text-xs transition-all active:scale-95 cursor-pointer ${
-                showCustomCardioInput
-                  ? "bg-lime-500 text-black border-lime-400"
-                  : "bg-[#181b26] hover:bg-lime-500/20 border-dashed border-lime-500/50 text-lime-300"
-              }`}
-            >
-              自訂
-            </button>
-          </div>
-
-          {showCustomCardioInput && (
-            <div className="flex items-center gap-2 pt-0.5 animate-in fade-in duration-150">
-              <input
-                type="text"
-                value={customCardioLabel}
-                onChange={(e) => setCustomCardioLabel(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && customCardioLabel.trim()) {
-                    e.preventDefault();
-                    void handleLogCardio(customCardioLabel.trim());
-                    setCustomCardioLabel("");
-                    setShowCustomCardioInput(false);
-                  }
-                }}
-                placeholder="輸入自訂有氧項目（如：登山、划船機、間歇跑...）"
-                className="flex-1 min-w-0 bg-[#181b26] border border-lime-500/40 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime-400 placeholder-gray-500"
-                autoFocus
-              />
-              <button
-                type="button"
-                disabled={!customCardioLabel.trim()}
-                onClick={() => {
-                  if (!customCardioLabel.trim()) return;
-                  void handleLogCardio(customCardioLabel.trim());
-                  setCustomCardioLabel("");
-                  setShowCustomCardioInput(false);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-lime-500 hover:bg-lime-400 disabled:opacity-40 text-black font-black text-xs shrink-0 cursor-pointer disabled:cursor-not-allowed"
-              >
-                新增
-              </button>
-            </div>
-          )}
-
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={handleFinishWorkout}
-              className="w-full bg-lime-500 hover:bg-lime-400 text-black font-black py-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow transition-all active:scale-98 cursor-pointer"
-            >
-              <Check className="w-4 h-4 stroke-[3]" />
-              <span>完成並返回訓練日誌</span>
-            </button>
-          </div>
-        </div>
+        <CardioLogPanel
+          cardioNoteInput={cardioNoteInput}
+          setCardioNoteInput={setCardioNoteInput}
+          showCustomCardioInput={showCustomCardioInput}
+          setShowCustomCardioInput={setShowCustomCardioInput}
+          customCardioLabel={customCardioLabel}
+          setCustomCardioLabel={setCustomCardioLabel}
+          handleLogCardio={handleLogCardio}
+          handleFinishWorkout={handleFinishWorkout}
+        />
       ) : (
         /* 額外組數新增面板 (如加碼動作或臨時加組) */
         <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3.5 sm:p-4 space-y-3 shadow-lg">
@@ -3402,603 +2703,83 @@ export default function WorkoutDetailPage({
           </div>
 
           {/* 部位篩選標籤 + 搜尋 */}
-          <div className="space-y-2">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setDockMuscleFilter("default")}
-                  className={`text-xs px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
-                    dockMuscleFilter === "default"
-                      ? "bg-emerald-500 text-black shadow-sm font-black"
-                      : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
-                  }`}
-                >
-                  推薦 ({getPrimaryMuscle(session.target_muscle)})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDockMuscleFilter("all")}
-                  className={`text-xs px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
-                    dockMuscleFilter === "all"
-                      ? "bg-emerald-500 text-black shadow-sm font-black"
-                      : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
-                  }`}
-                >
-                  全部
-                </button>
-                {(["胸", "背", "腿", "肩", "手臂", "核心", "有氧"] as const).map((mg) => (
-                  <button
-                    key={mg}
-                    type="button"
-                    onClick={() => setDockMuscleFilter(mg)}
-                    className={`text-xs px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
-                      dockMuscleFilter === mg
-                        ? "bg-emerald-500 text-black shadow-sm font-black"
-                        : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
-                    }`}
-                  >
-                    {mg}
-                  </button>
-                ))}
-              </div>
-
-              {/* 動作快速搜尋 */}
-              <div className="relative w-full sm:w-40 shrink-0">
-                <input
-                  type="text"
-                  placeholder="搜尋動作..."
-                  value={dockExerciseSearch}
-                  onChange={(e) => setDockExerciseSearch(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-lg pl-2.5 pr-7 py-1.5 outline-none focus:border-emerald-500 placeholder-gray-500"
-                />
-                {dockExerciseSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setDockExerciseSearch("")}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* 動作切換膠囊 */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
-              {displayExercises.map((ex) => (
-                <button
-                  key={ex.id}
-                  type="button"
-                  onClick={() => handleSelectExercise(ex.id)}
-                  className={`text-xs sm:text-sm px-3.5 py-2 rounded-xl border shrink-0 transition-all font-bold cursor-pointer ${
-                    selectedExId === ex.id
-                      ? "bg-emerald-500 text-black border-emerald-400 shadow-md font-black"
-                      : "bg-[#181b26] border-[#262b3d] text-gray-300 hover:text-white"
-                  }`}
-                >
-                  {ex.name}
-                </button>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => {
-                  const primary = getPrimaryMuscle(session.target_muscle);
-                  const m =
-                    dockMuscleFilter !== "default" && dockMuscleFilter !== "all"
-                      ? dockMuscleFilter
-                      : primary;
-                  const validM: MuscleGroup = (["胸", "背", "腿", "肩", "手臂", "核心", "有氧"].includes(m as any) ? m : "胸") as MuscleGroup;
-                  setNewExMuscle(validM);
-                  setShowNewExerciseModal(true);
-                }}
-                className="text-xs sm:text-sm px-3 py-2 rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 shrink-0 font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
-                title="自訂建立新動作（如啞鈴側平舉）"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>自訂動作</span>
-              </button>
-            </div>
-          </div>
+          <DockExercisePicker
+            session={session}
+            dockMuscleFilter={dockMuscleFilter}
+            setDockMuscleFilter={setDockMuscleFilter}
+            dockExerciseSearch={dockExerciseSearch}
+            setDockExerciseSearch={setDockExerciseSearch}
+            displayExercises={displayExercises}
+            selectedExId={selectedExId}
+            handleSelectExercise={handleSelectExercise}
+            setNewExMuscle={setNewExMuscle}
+            setShowNewExerciseModal={setShowNewExerciseModal}
+          />
 
           {/* 組別模式切換：正式組、熱身組、遞減組 */}
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => setInputType("normal")}
-              className={`py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all ${
-                inputType === "normal"
-                  ? "bg-emerald-500 text-black border-emerald-400 font-black shadow-sm"
-                  : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-              }`}
-            >
-              正式組
-            </button>
-            <button
-              type="button"
-              onClick={() => setInputType("warmup")}
-              className={`py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all ${
-                inputType === "warmup"
-                  ? "bg-blue-600 text-white border-blue-400 font-black shadow-sm"
-                  : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-              }`}
-            >
-              熱身組
-            </button>
-            <button
-              type="button"
-              onClick={() => setInputType("drop")}
-              className={`py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all ${
-                inputType === "drop"
-                  ? "bg-amber-500 text-black border-amber-400 font-black shadow-sm"
-                  : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-              }`}
-            >
-              遞減模式
-            </button>
-          </div>
+          <SetTypeToggle
+            inputType={inputType}
+            setInputType={setInputType}
+          />
 
           {/* 上次同順位實測一鍵帶入快捷條 (區分熱身組與正式組，嚴格比對相同動作順位) */}
-          {(() => {
-            if (!selectedExId) return null;
-            const lastBlock = setsByExercise[setsByExercise.length - 1];
-            const lastBlockExId = lastBlock?.exercise?.id || lastBlock?.sets[0]?.exercise_id;
-            const isContinuingLast = lastBlockExId === selectedExId;
-            let earlierIdx = -1;
-            setsByExercise.forEach((b, idx) => {
-              const bExId = b.exercise?.id || b.sets[0]?.exercise_id;
-              if (bExId === selectedExId && idx < setsByExercise.length - 1) {
-                earlierIdx = idx;
-              }
-            });
-            const activeTargetBlockIdx = isContinuingLast
-              ? setsByExercise.length - 1
-              : dockAppendMode === "backfill_block" && earlierIdx >= 0
-              ? earlierIdx
-              : setsByExercise.length;
-            const targetBlockSets =
-              activeTargetBlockIdx < setsByExercise.length
-                ? setsByExercise[activeTargetBlockIdx].sets
-                : [];
-
-            const compareKey = makeBlockCompareKey(selectedExId, activeTargetBlockIdx);
-            const ghostSets = ghostMap[compareKey];
-            const ghostSess = ghostSessionMap[compareKey];
-
-            if (!ghostSets || ghostSets.length === 0) {
-              return (
-                <div className="text-[11px] text-gray-500 bg-[#141722] border border-[#262b3d]/70 px-3 py-1.5 rounded-xl">
-                  尚無此動作過去在「第 {activeTargetBlockIdx + 1} 順位」的紀錄（不拿其他順位來錯比）
-                </div>
-              );
-            }
-
-            const isWarmupMode = inputType === "warmup";
-            const typedGhosts = isWarmupMode
-              ? ghostSets.filter((s) => isWarmupOrActivation(s))
-              : ghostSets.filter((s) => !isWarmupOrActivation(s));
-            const curTypedCount = isWarmupMode
-              ? targetBlockSets.filter((s) => isWarmupOrActivation(s)).length
-              : targetBlockSets.filter((s) => !isWarmupOrActivation(s)).length;
-
-            const targetGhost = typedGhosts[curTypedCount] || typedGhosts[typedGhosts.length - 1] || ghostSets[0];
-            if (!targetGhost || (!targetGhost.weight_kg && !targetGhost.reps)) return null;
-
-            return (
-              <div className="flex items-center justify-between gap-2 bg-gradient-to-r from-[#141b2b] to-[#121622] border border-cyan-500/30 px-3 py-1.5 rounded-xl text-xs shadow-sm">
-                <div className="flex items-center gap-1.5 text-gray-300 min-w-0 flex-1 flex-wrap">
-                  <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                  <span className="text-[11px] text-gray-400">
-                    上次第{activeTargetBlockIdx + 1}順位{ghostSess?.location ? ` (${ghostSess.location})` : ""}
-                    {isWarmupMode ? " 熱身" : ` 第 ${Math.min(curTypedCount + 1, Math.max(typedGhosts.length, 1))} 組`}：
-                  </span>
-                  <strong className="text-white font-mono font-bold whitespace-nowrap">
-                    {targetGhost.weight_kg > 0 ? `${targetGhost.weight_kg}kg` : "自重"} × {targetGhost.reps}下
-                  </strong>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    let fillWeight = targetGhost.weight_kg;
-                    const completedFormalSets = targetBlockSets.filter(
-                      (s) => !isWarmupOrActivation(s) && isSetCompleted(s, session?.date)
-                    );
-                    if (completedFormalSets.length > 0 && targetGhost.set_type !== "warmup") {
-                      const lastFormalW = completedFormalSets[completedFormalSets.length - 1].weight_kg;
-                      if (lastFormalW > 0 && fillWeight > lastFormalW) {
-                        fillWeight = lastFormalW;
-                      }
-                    }
-                    setInputWeight(fillWeight > 0 ? fillWeight.toString() : "");
-                    if (targetGhost.reps > 0) setInputReps(targetGhost.reps.toString());
-                    if (targetGhost.set_type) setInputType(targetGhost.set_type);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] active:scale-95 transition-all cursor-pointer flex items-center gap-1 shrink-0 whitespace-nowrap"
-                  title="帶入上次第幾順位的實測重量次數"
-                >
-                  <Copy className="w-3 h-3 text-cyan-400" />
-                  <span>帶入上次</span>
-                </button>
-              </div>
-            );
-          })()}
+          <LastSessionFillBar
+            selectedExId={selectedExId}
+            setsByExercise={setsByExercise}
+            dockAppendMode={dockAppendMode}
+            ghostMap={ghostMap}
+            ghostSessionMap={ghostSessionMap}
+            inputType={inputType}
+            setInputType={setInputType}
+            setInputWeight={setInputWeight}
+            setInputReps={setInputReps}
+            isSetCompleted={isSetCompleted}
+            session={session}
+          />
 
           {/* 主輸入框：重量 (Kg) 與 次數 (下) — 極簡乾淨不擠壓 */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="text-xs text-gray-300 font-bold block mb-1">重量 (Kg)</label>
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="60"
-                value={inputWeight}
-                onChange={(e) => setInputWeight(e.target.value)}
-                className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xl font-black rounded-xl p-3 text-center focus:border-emerald-500 outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs text-gray-300 font-bold block mb-1">次數 (下)</label>
-              <input
-                type="number"
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="8"
-                value={inputReps}
-                onChange={(e) => setInputReps(e.target.value)}
-                className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xl font-black rounded-xl p-3 text-center focus:border-emerald-500 outline-none"
-              />
-            </div>
-          </div>
-
-          {/* 💬 當組備註 / 狀態感受度 (太重、剛好、太輕、力竭、肩膀酸等) */}
-          <div className="space-y-1.5 pt-1">
-            <div className="flex items-center justify-between text-xs">
-              <label className="text-[11px] text-gray-300 font-bold flex items-center gap-1">
-                <span>💬 當組備註 / 感受度</span>
-                <span className="text-gray-500 font-normal">(選填)</span>
-              </label>
-              {inputNotes && (
-                <button
-                  type="button"
-                  onClick={() => setInputNotes("")}
-                  className="text-[10px] text-gray-400 hover:text-white cursor-pointer"
-                >
-                  清除
-                </button>
-              )}
-            </div>
-
-            <input
-              type="text"
-              placeholder="當下狀態/感受 (例: 太重、剛好、太輕、力竭、手腕有點酸)..."
-              value={inputNotes}
-              onChange={(e) => setInputNotes(e.target.value)}
-              className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl px-3 py-2 outline-none focus:border-emerald-500 placeholder-gray-500 font-medium"
-            />
-
-            {/* 快速常用感受度標籤 Chips */}
-            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-              {[
-                { label: "剛好", cls: "hover:border-emerald-500/50 hover:text-emerald-300" },
-                { label: "太重", cls: "hover:border-red-500/50 hover:text-red-300" },
-                { label: "太輕", cls: "hover:border-blue-500/50 hover:text-blue-300" },
-                { label: "吃力", cls: "hover:border-amber-500/50 hover:text-amber-300" },
-                { label: "力竭", cls: "hover:border-purple-500/50 hover:text-purple-300" },
-                { label: "感受佳", cls: "hover:border-emerald-500/50 hover:text-emerald-300" },
-                { label: "感受差", cls: "hover:border-red-500/50 hover:text-red-300" },
-                { label: "中間有休", cls: "hover:border-cyan-500/50 hover:text-cyan-300" },
-              ].map(({ label, cls }) => (
-                <button
-                  key={label}
-                  type="button"
-                  onClick={() => {
-                    setInputNotes((prev) => {
-                      if (!prev.trim()) return label;
-                      if (prev.includes(label)) return prev;
-                      return `${prev.trim()} ${label}`;
-                    });
-                  }}
-                  className={`text-[10px] px-2 py-0.5 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-300 transition-all active:scale-95 cursor-pointer font-bold ${cls}`}
-                >
-                  +{label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <SetInputFields
+            inputWeight={inputWeight}
+            setInputWeight={setInputWeight}
+            inputReps={inputReps}
+            setInputReps={setInputReps}
+            inputNotes={inputNotes}
+            setInputNotes={setInputNotes}
+          />
 
           {/* 奧運槓槓片速算切換 */}
-          <div className="flex justify-end pt-0.5">
-            <button
-              type="button"
-              onClick={() => setShowPlateCalc((v) => !v)}
-              className={`text-xs font-bold px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all cursor-pointer select-none active:scale-95 ${
-                showPlateCalc
-                  ? "bg-cyan-500 text-black border-cyan-400 font-black shadow-sm"
-                  : "bg-[#181b26] text-gray-400 hover:text-cyan-300 border-[#262b3d] hover:border-cyan-500/40"
-              }`}
-              title="奧運槓每邊加掛槓片速算"
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>{showPlateCalc ? "收起槓片" : "槓片速算"}</span>
-            </button>
-          </div>
-
-            {/* 🏋️ 槓片速算展開面板 (Barbell Plate Calculator) */}
-            {showPlateCalc && (
-              <div className="bg-[#10131d] border border-cyan-500/40 rounded-xl p-3 space-y-2.5 animate-in fade-in duration-150 shadow-lg">
-                <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
-                  <span className="text-cyan-300 font-bold flex items-center gap-1.5 whitespace-nowrap">
-                    <Calculator className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>槓片速算 (單邊加掛)</span>
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {[20, 15, 10].map((b) => (
-                      <button
-                        key={b}
-                        type="button"
-                        onClick={() => setBarWeight(b)}
-                        className={`text-[10px] px-2 py-0.5 rounded-md font-bold transition-all cursor-pointer ${
-                          barWeight === b
-                            ? "bg-cyan-500 text-black font-black"
-                            : "bg-[#181b26] text-gray-400 border border-[#262b3d] hover:text-white"
-                        }`}
-                      >
-                        {b}kg 槓
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {(() => {
-                  const w = parseFloat(inputWeight) || 0;
-                  const res = calculateBarbellPlates(w, barWeight);
-                  if (!res) {
-                    return (
-                      <p className="text-[11px] text-gray-400">
-                        請輸入大於 0 的重量以試算槓片
-                      </p>
-                    );
-                  }
-                  if (res.isBarOnly) {
-                    return (
-                      <div className="text-xs text-amber-300 font-bold bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 rounded-lg">
-                        🏋️ 目前重量小於或等於槓重 ({barWeight} kg)，無須加掛任何槓片
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div className="space-y-1.5">
-                      <div className="text-xs text-gray-300 flex items-center gap-1.5">
-                        <span>單邊需掛：</span>
-                        <strong className="text-cyan-300 font-mono text-sm font-black">{res.perSide} kg</strong>
-                        {res.remainder > 0 && (
-                          <span className="text-[10px] text-amber-400 font-mono">(餘 {res.remainder}kg)</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {res.plates.map((pl) => (
-                          <span
-                            key={pl.weight}
-                            className={`text-xs px-2 py-1 rounded-lg font-black font-mono border flex items-center gap-1 shadow-sm ${
-                              pl.weight >= 20
-                                ? "bg-blue-950/80 text-blue-300 border-blue-500/50"
-                                : pl.weight >= 15
-                                ? "bg-amber-950/80 text-amber-300 border-amber-500/50"
-                                : pl.weight >= 10
-                                ? "bg-emerald-950/80 text-emerald-300 border-emerald-500/50"
-                                : "bg-gray-800 text-gray-200 border-gray-600/50"
-                            }`}
-                          >
-                            <span>{pl.weight}kg</span>
-                            <span className="text-[10px] opacity-80">×{pl.count}</span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
+          <PlateCalculator
+            showPlateCalc={showPlateCalc}
+            setShowPlateCalc={setShowPlateCalc}
+            barWeight={barWeight}
+            setBarWeight={setBarWeight}
+            inputWeight={inputWeight}
+          />
 
           {/* ⭐ 支援在同一組內增加多個欄位 (休 / 補 / 遞減) */}
-          <div className="space-y-2 pt-1 border-t border-[#262b3d]/60">
-            <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
-              <span className="text-[11px] text-gray-400 font-bold whitespace-nowrap">同一組附加欄位：</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const curW = parseFloat(inputWeight) || 0;
-                    setInputSubFields((prev) => [
-                      ...prev,
-                      { mode: "休", weight_kg: curW, reps: 4 },
-                    ]);
-                  }}
-                  className="px-2.5 py-1 bg-[#181b26] hover:bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 rounded-lg text-xs font-bold active:scale-95"
-                >
-                  ＋ 休
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputSubFields((prev) => [...prev, { mode: "補", reps: 3 }]);
-                  }}
-                  className="px-2.5 py-1 bg-[#181b26] hover:bg-blue-950/40 border border-blue-500/40 text-blue-300 rounded-lg text-xs font-bold active:scale-95"
-                >
-                  ＋ 補
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const curW = parseFloat(inputWeight) || 0;
-                    const dropW = Math.max(0, curW - 5);
-                    setInputSubFields((prev) => [
-                      ...prev,
-                      { mode: "遞減", weight_kg: dropW, reps: 4 },
-                    ]);
-                  }}
-                  className="px-2.5 py-1 bg-[#181b26] hover:bg-amber-950/40 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold active:scale-95"
-                >
-                  ＋ 遞減
-                </button>
-              </div>
-            </div>
-
-            {/* 已加入的同一組子欄位清單 */}
-            {inputSubFields.map((field, idx) => (
-              <div
-                key={idx}
-                className="bg-[#181b26] p-2 rounded-xl border border-[#262b3d] flex items-center justify-between gap-2 text-xs"
-              >
-                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                  <span className={`px-1.5 py-0.5 rounded font-black text-[10px] ${
-                    field.mode === "休" ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" :
-                    field.mode === "補" ? "bg-blue-500/20 text-blue-300 border border-blue-500/40" :
-                    "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                  }`}>
-                    {field.mode}
-                  </span>
-
-                  {field.mode !== "補" ? (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        step="any"
-                        inputMode="decimal"
-                        placeholder="重量"
-                        value={field.weight_kg ?? ""}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const val = raw === "" ? undefined : parseFloat(raw);
-                          setInputSubFields((prev) =>
-                            prev.map((f, i) => (i === idx ? { ...f, weight_kg: Number.isNaN(val as number) ? undefined : val } : f))
-                          );
-                        }}
-                        className="w-16 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
-                      />
-                      <span>Kg ×</span>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        placeholder="次數"
-                        value={field.reps || ""}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
-                          setInputSubFields((prev) =>
-                            prev.map((f, i) => (i === idx ? { ...f, reps: val } : f))
-                          );
-                        }}
-                        className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
-                      />
-                      <span>下</span>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      <span>輔助補</span>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        placeholder="次數"
-                        value={field.reps || ""}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
-                          setInputSubFields((prev) =>
-                            prev.map((f, i) => (i === idx ? { ...f, reps: val } : f))
-                          );
-                        }}
-                        className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
-                      />
-                      <span>下</span>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInputSubFields((prev) => prev.filter((_, i) => i !== idx));
-                  }}
-                  className="text-gray-400 hover:text-red-400 p-1"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
+          <SubFieldsEditor
+            inputWeight={inputWeight}
+            inputSubFields={inputSubFields}
+            setInputSubFields={setInputSubFields}
+          />
 
           {/* 若所選動作在前面段落已做過（中間隔了其他動作），清楚提示將新增在最後並提供一鍵切換 */}
-          {(() => {
-            if (!selectedExId || setsByExercise.length === 0) return null;
-            const lastBlock = setsByExercise[setsByExercise.length - 1];
-            const lastBlockExId = lastBlock?.exercise?.id || lastBlock?.sets[0]?.exercise_id;
-            if (lastBlockExId === selectedExId) return null;
-            let earlierIdx = -1;
-            setsByExercise.forEach((b, idx) => {
-              const bExId = b.exercise?.id || b.sets[0]?.exercise_id;
-              if (bExId === selectedExId && idx < setsByExercise.length - 1) {
-                earlierIdx = idx;
-              }
-            });
-            if (earlierIdx === -1) return null;
-            return (
-              <div className="flex items-center justify-between gap-2 bg-[#181b26] border border-amber-500/35 rounded-xl px-3 py-2 text-[11px]">
-                <span className="text-amber-200/90 font-medium">
-                  {dockAppendMode === "append_end"
-                    ? `前面第 #${earlierIdx + 1} 段已做過此動作，本次將作為最後新段落 (#${setsByExercise.length + 1}) 新增`
-                    : `將補回前面第 #${earlierIdx + 1} 段的最後`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMode = dockAppendMode === "append_end" ? "backfill_block" : "append_end";
-                    setDockAppendMode(nextMode);
-                    void handleSelectExercise(
-                      selectedExId,
-                      nextMode === "backfill_block" ? earlierIdx : setsByExercise.length
-                    );
-                  }}
-                  className="shrink-0 px-2 py-1 rounded-lg bg-[#12141c] border border-[#262b3d] hover:border-amber-400 text-amber-300 font-bold cursor-pointer"
-                >
-                  {dockAppendMode === "append_end"
-                    ? `改補入 #${earlierIdx + 1} 段`
-                    : `改為最後新增 (#${setsByExercise.length + 1})`}
-                </button>
-              </div>
-            );
-          })()}
+          <BackfillBlockHint
+            selectedExId={selectedExId}
+            setsByExercise={setsByExercise}
+            dockAppendMode={dockAppendMode}
+            setDockAppendMode={setDockAppendMode}
+            handleSelectExercise={handleSelectExercise}
+          />
 
           {/* 雙核心做組動作按鈕：新增此組 ＋ 快速複製上一組 */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
-            <button
-              type="button"
-              onClick={handleAddSet}
-              disabled={!inputReps || parseInt(inputReps, 10) <= 0}
-              className="sm:col-span-2 bg-[#181b26] hover:bg-[#202533] border border-emerald-500/40 text-emerald-300 disabled:opacity-40 font-bold py-3.5 rounded-xl transition-all active:scale-[0.98] text-sm flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed shadow-sm"
-            >
-              <Plus className="w-4 h-4 stroke-[3]" />
-              <span>加入此組至紀錄</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleRepeatLastSet}
-              disabled={sets.filter((s) => s.exercise_id === selectedExId).length === 0}
-              className="bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold py-3.5 rounded-xl transition-all active:scale-[0.98] text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed select-none"
-              title="快速複製前一組的重量與次數"
-            >
-              <Repeat className="w-3.5 h-3.5" />
-              <span>同前組 (快速複製)</span>
-            </button>
-          </div>
+          <DockActionButtons
+            handleAddSet={handleAddSet}
+            inputReps={inputReps}
+            handleRepeatLastSet={handleRepeatLastSet}
+            sets={sets}
+            selectedExId={selectedExId}
+          />
         </div>
       )}
 
@@ -4020,957 +2801,104 @@ export default function WorkoutDetailPage({
 
       {/* 修改單組 Modal (包含多欄位編輯，層級拉高至 z-[60] 確保絕不被任何懸浮條遮擋) */}
       {editingSet && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
-          onClick={() => setEditingSet(null)}
-        >
-          <div
-            className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
-              <h3 className="font-bold text-white text-sm">修改第 #{editingSet.set_order} 組紀錄</h3>
-              <button onClick={() => setEditingSet(null)} className="text-gray-400 hover:text-white">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setEditSetType("normal")}
-                className={`py-1 rounded-lg text-xs font-bold border ${
-                  editSetType === "normal"
-                    ? "bg-emerald-500 text-black border-emerald-400"
-                    : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-                }`}
-              >
-                正式組
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditSetType("warmup")}
-                className={`py-1 rounded-lg text-xs font-bold border ${
-                  editSetType === "warmup"
-                    ? "bg-blue-600 text-white border-blue-400"
-                    : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-                }`}
-              >
-                熱身組
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditSetType("drop")}
-                className={`py-1 rounded-lg text-xs font-bold border ${
-                  editSetType === "drop"
-                    ? "bg-amber-500 text-black border-amber-400"
-                    : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-                }`}
-              >
-                遞減組
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[10px] text-gray-400 block mb-1">重量 (Kg)</label>
-                <input
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  value={editSetWeight}
-                  onChange={(e) => setEditSetWeight(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
-                />
-                <div className="grid grid-cols-4 gap-1 mt-1.5">
-                  {[-2.5, -1, 1, 2.5].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() =>
-                        setEditSetWeight((prev) => {
-                          const next = Math.max(0, Math.round(((parseFloat(prev) || 0) + d) * 100) / 100);
-                          return String(next);
-                        })
-                      }
-                      className="h-10 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-200 text-xs font-black active:scale-95 cursor-pointer"
-                    >
-                      {d > 0 ? `+${d}` : d}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] text-gray-400 block mb-1">次數 (下)</label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={editSetReps}
-                  onChange={(e) => setEditSetReps(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
-                />
-                <div className="grid grid-cols-2 gap-1 mt-1.5">
-                  {[-1, 1].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() =>
-                        setEditSetReps((prev) => String(Math.max(0, (parseInt(prev, 10) || 0) + d)))
-                      }
-                      className="h-10 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-200 text-sm font-black active:scale-95 cursor-pointer"
-                    >
-                      {d > 0 ? "+1" : "−1"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* 當組備註 / 感受度 */}
-            <div>
-              <label className="text-[10px] text-gray-300 block mb-1 font-bold">當組備註 / 感受度</label>
-              <input
-                type="text"
-                placeholder="例: 太重、剛好、太輕、力竭、感受度差..."
-                value={editSetNotes}
-                onChange={(e) => setEditSetNotes(e.target.value)}
-                className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base sm:text-xs rounded-xl p-2.5 outline-none focus:border-amber-400"
-              />
-              <div className="flex items-center gap-1 flex-wrap pt-1.5">
-                {["剛好", "太重", "太輕", "吃力", "力竭", "感受佳", "感受差", "中間有休"].map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setEditSetNotes((prev) => prev ? `${prev} ${chip}` : chip)}
-                    className="text-[10px] px-2 py-0.5 rounded-md bg-[#090a0f] text-gray-300 border border-[#262b3d] hover:border-amber-400 active:scale-95"
-                  >
-                    +{chip}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 編輯附加欄位 */}
-            <div className="space-y-2 border-t border-[#262b3d] pt-2">
-              <div className="flex items-center justify-between flex-wrap gap-1.5 text-xs">
-                <span className="text-[11px] text-gray-400 font-bold whitespace-nowrap">同一組附加欄位：</span>
-                <div className="flex gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const curW = parseFloat(editSetWeight) || 0;
-                      setEditSetSubFields((p) => [...p, { mode: "休", weight_kg: curW, reps: 4 }]);
-                    }}
-                    className="px-2 py-0.5 bg-[#181b26] border border-emerald-500/40 text-emerald-300 rounded text-[11px] font-bold"
-                  >
-                    ＋ 休
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditSetSubFields((p) => [...p, { mode: "補", reps: 3 }]);
-                    }}
-                    className="px-2 py-0.5 bg-[#181b26] border border-blue-500/40 text-blue-300 rounded text-[11px] font-bold"
-                  >
-                    ＋ 補
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const curW = parseFloat(editSetWeight) || 0;
-                      setEditSetSubFields((p) => [...p, { mode: "遞減", weight_kg: Math.max(0, curW - 5), reps: 4 }]);
-                    }}
-                    className="px-2 py-0.5 bg-[#181b26] border border-amber-500/40 text-amber-300 rounded text-[11px] font-bold"
-                  >
-                    ＋ 遞減
-                  </button>
-                </div>
-              </div>
-
-              {editSetSubFields.map((field, idx) => (
-                <div
-                  key={idx}
-                  className="bg-[#181b26] p-1.5 rounded-lg border border-[#262b3d] flex items-center justify-between gap-1 text-xs"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-[10px] text-amber-300">{field.mode}</span>
-                    {field.mode !== "補" ? (
-                      <div className="flex items-center gap-1 text-[11px]">
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          value={field.weight_kg ?? ""}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const val = raw === "" ? undefined : parseFloat(raw);
-                            setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, weight_kg: Number.isNaN(val as number) ? undefined : val } : f)));
-                          }}
-                          className="w-16 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
-                        />
-                        <span>Kg ×</span>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          value={field.reps || ""}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
-                            setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, reps: val } : f)));
-                          }}
-                          className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
-                        />
-                        <span>下</span>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1 text-[11px]">
-                        <span>補</span>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          value={field.reps || ""}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
-                            setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, reps: val } : f)));
-                          }}
-                          className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
-                        />
-                        <span>下</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setEditSetSubFields((p) => p.filter((_, i) => i !== idx))}
-                    className="text-gray-500 hover:text-white"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            {/* 組數順序調整 (方便手機單手操作，不受主列窄寬擠壓) */}
-            {(() => {
-              const blk = setsByExercise.find((b) => b.sets.some((s) => s.id === editingSet.id));
-              if (!blk || blk.sets.length <= 1) return null;
-              const idxInBlk = blk.sets.findIndex((s) => s.id === editingSet.id);
-              const isW = isWarmupOrActivation(editingSet);
-              const canUp = idxInBlk > 0 && isW === isWarmupOrActivation(blk.sets[idxInBlk - 1]);
-              const canDown = idxInBlk < blk.sets.length - 1 && isW === isWarmupOrActivation(blk.sets[idxInBlk + 1]);
-              if (!canUp && !canDown) return null;
-              return (
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={!canUp}
-                    onClick={() => void handleMoveSet(editingSet.id, "up")}
-                    className="py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <ChevronUp className="w-3.5 h-3.5" />
-                    <span>上移一組</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canDown}
-                    onClick={() => void handleMoveSet(editingSet.id, "down")}
-                    className="py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <ChevronDown className="w-3.5 h-3.5" />
-                    <span>下移一組</span>
-                  </button>
-                </div>
-              );
-            })()}
-
-            {sets.length > 1 && editingSet.id !== [...sets].sort((a, b) => a.set_order - b.set_order).pop()?.id && (
-              <button
-                type="button"
-                onClick={() => handleMoveSetToEndAsNewBlock(editingSet)}
-                className="w-full bg-[#181b26] hover:bg-[#202533] border border-emerald-500/40 text-emerald-300 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-              >
-                <span>移到本次訓練最後（拆成獨立新動作段落）</span>
-              </button>
-            )}
-
-            <div className="flex gap-2 pt-2">
-              <button
-                onClick={() => setEditingSet(null)}
-                className="flex-1 bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold"
-              >
-                取消
-              </button>
-              <button
-                onClick={() => void handleSaveEditSet(false)}
-                className="flex-1 bg-amber-500 hover:bg-amber-400 text-black py-2.5 rounded-xl text-xs font-black shadow"
-              >
-                儲存修改
-              </button>
-            </div>
-            {!isSetCompleted(editingSet, session.date) && (
-              <button
-                type="button"
-                onClick={() => void handleSaveEditSet(true)}
-                className="w-full bg-emerald-500 hover:bg-emerald-400 text-black py-3 rounded-xl text-sm font-black shadow flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
-              >
-                <Check className="w-4 h-4 stroke-[3]" />
-                儲存並完成這組（開始休息）
-              </button>
-            )}
-          </div>
-        </div>
+        <EditSetModal
+          editingSet={editingSet}
+          setEditingSet={setEditingSet}
+          editSetType={editSetType}
+          setEditSetType={setEditSetType}
+          editSetWeight={editSetWeight}
+          setEditSetWeight={setEditSetWeight}
+          editSetReps={editSetReps}
+          setEditSetReps={setEditSetReps}
+          editSetNotes={editSetNotes}
+          setEditSetNotes={setEditSetNotes}
+          editSetSubFields={editSetSubFields}
+          setEditSetSubFields={setEditSetSubFields}
+          setsByExercise={setsByExercise}
+          sets={sets}
+          session={session}
+          isSetCompleted={isSetCompleted}
+          handleMoveSet={handleMoveSet}
+          handleMoveSetToEndAsNewBlock={handleMoveSetToEndAsNewBlock}
+          handleSaveEditSet={handleSaveEditSet}
+        />
       )}
 
       {/* Markdown 檢視 Modal */}
       {showMarkdownModal && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
-          onClick={() => setShowMarkdownModal(false)}
-        >
-          <div
-            className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-3 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#262b3d] pb-2">
-              <h3 className="font-bold text-white text-sm">Markdown 格式日誌</h3>
-              <button onClick={() => setShowMarkdownModal(false)} className="text-gray-400 hover:text-white">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <textarea
-              readOnly
-              rows={12}
-              value={formatSessionToMarkdown(
-                session,
-                sets,
-                exercises,
-                computedMonthlyIndex ?? session.monthly_index
-              )}
-              className="w-full bg-[#090a0f] border border-[#262b3d] text-emerald-400 text-xs font-mono p-3 rounded-xl outline-none select-all"
-            />
-
-            <div className="flex gap-2">
-              <button
-                onClick={() => setShowMarkdownModal(false)}
-                className="flex-1 bg-[#181b26] text-gray-300 py-2 rounded-xl text-xs font-bold"
-              >
-                關閉
-              </button>
-              <button
-                onClick={handleCopyMarkdown}
-                className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-black py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>複製全文</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <MarkdownViewModal
+          setShowMarkdownModal={setShowMarkdownModal}
+          session={session}
+          sets={sets}
+          exercises={exercises}
+          computedMonthlyIndex={computedMonthlyIndex}
+          handleCopyMarkdown={handleCopyMarkdown}
+        />
       )}
 
       {/* 替換動作 Modal (現場器材有人在用時一鍵替換) */}
       {showSwapModal && swapSourceExercise && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
-          onClick={() => {
-            setShowSwapModal(false);
-            setSwapSourceExercise(null);
-            setSwapTargetSetIds([]);
-          }}
-        >
-          <div
-            className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-3.5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
-              <div>
-                <h3 className="font-bold text-white text-sm flex items-center gap-1.5">
-                  <Repeat className="w-4 h-4 text-amber-400" />
-                  <span>替換動作</span>
-                </h3>
-                <p className="text-[11px] text-gray-400 mt-0.5">
-                  將【<span className="text-amber-300 font-bold">{swapSourceExercise.name}</span>】替換為其他動作，保留已排組數
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSwapModal(false);
-                  setSwapSourceExercise(null);
-                  setSwapTargetSetIds([]);
-                }}
-                className="text-gray-400 hover:text-white p-1"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* 搜尋欄位與部位篩選 */}
-            <div className="space-y-2">
-              <div className="relative">
-                <Search className="w-4 h-4 text-gray-500 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  placeholder="搜尋欲替換之動作名稱..."
-                  value={swapSearchQuery}
-                  onChange={(e) => setSwapSearchQuery(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-gray-500 outline-none focus:border-amber-400"
-                />
-              </div>
-
-              {/* 部位快速篩選膠囊 (方便練腿當天現場切換肩或全部動作) */}
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
-                <button
-                  type="button"
-                  onClick={() => setSwapMuscleFilter("default")}
-                  className={`text-[11px] px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
-                    swapMuscleFilter === "default"
-                      ? "bg-amber-500 text-black shadow-sm font-black"
-                      : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
-                  }`}
-                >
-                  推薦 ({getPrimaryMuscle(session.target_muscle)})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSwapMuscleFilter("all")}
-                  className={`text-[11px] px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
-                    swapMuscleFilter === "all"
-                      ? "bg-amber-500 text-black shadow-sm font-black"
-                      : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
-                  }`}
-                >
-                  全部
-                </button>
-                {(["胸", "背", "腿", "肩", "手臂", "核心", "有氧"] as const).map((mg) => (
-                  <button
-                    key={mg}
-                    type="button"
-                    onClick={() => setSwapMuscleFilter(mg)}
-                    className={`text-[11px] px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
-                      swapMuscleFilter === mg
-                        ? "bg-amber-500 text-black shadow-sm font-black"
-                        : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
-                    }`}
-                  >
-                    {mg}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 動作清單 */}
-            <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
-              {(() => {
-                const query = swapSearchQuery.trim().toLowerCase();
-                const available = exercises.filter((e) => {
-                  if (e.id === swapSourceExercise.id) return false;
-                  if (HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)) return false;
-                  if (query) {
-                    return e.name.toLowerCase().includes(query) || e.muscle_group.toLowerCase().includes(query);
-                  }
-                  if (swapMuscleFilter === "all") return true;
-                  if (swapMuscleFilter === "default") {
-                    const primary = getPrimaryMuscle(session.target_muscle);
-                    return e.muscle_group === primary || session.target_muscle.includes(e.muscle_group);
-                  }
-                  return e.muscle_group === swapMuscleFilter;
-                });
-
-                if (available.length === 0) {
-                  return (
-                    <div className="text-center py-6 text-xs text-gray-500">
-                      查無可替換之動作，請輸入關鍵字搜尋
-                    </div>
-                  );
-                }
-
-                // 依動作名稱去重
-                const seen = new Set<string>();
-                const deduped = available.filter((e) => {
-                  if (seen.has(e.name)) return false;
-                  seen.add(e.name);
-                  return true;
-                });
-
-                return deduped.map((newEx) => (
-                  <button
-                    key={newEx.id}
-                    type="button"
-                    onClick={() => handleConfirmSwapExercise(newEx)}
-                    className="w-full text-left p-2.5 rounded-xl bg-[#181b26] hover:bg-amber-500 hover:text-black border border-[#262b3d] hover:border-amber-400 transition-all group flex items-center justify-between cursor-pointer"
-                  >
-                    <div>
-                      <span className="font-bold text-xs text-gray-100 group-hover:text-black block">
-                        {newEx.name}
-                      </span>
-                      <span className="text-[10px] text-gray-400 group-hover:text-black/80">
-                        {newEx.muscle_group}
-                        {newEx.weight_type === "dumbbell_single" && " • 單邊啞鈴"}
-                        {newEx.weight_type === "bodyweight" && " • 自重"}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-bold text-amber-400 group-hover:text-black shrink-0">
-                      選擇 ➔
-                    </span>
-                  </button>
-                ));
-              })()}
-            </div>
-
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSwapModal(false);
-                  setSwapSourceExercise(null);
-                  setSwapTargetSetIds([]);
-                }}
-                className="w-full bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        </div>
+        <SwapExerciseModal
+          setShowSwapModal={setShowSwapModal}
+          swapSourceExercise={swapSourceExercise}
+          setSwapSourceExercise={setSwapSourceExercise}
+          setSwapTargetSetIds={setSwapTargetSetIds}
+          swapSearchQuery={swapSearchQuery}
+          setSwapSearchQuery={setSwapSearchQuery}
+          swapMuscleFilter={swapMuscleFilter}
+          setSwapMuscleFilter={setSwapMuscleFilter}
+          session={session}
+          exercises={exercises}
+          handleConfirmSwapExercise={handleConfirmSwapExercise}
+        />
       )}
       {/* 退出確認 Modal */}
-      {showExitModal && (() => {
-        const allSetsChecked = sets.length > 0 && sets.every((s) => isSetCompleted(s, session.date));
-        return (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
-          onClick={() => setShowExitModal(false)}
-        >
-          <div
-            className="bg-[#12141c] border border-[#262b3d] rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between border-b border-[#262b3d] pb-3">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
-                <h3 className="font-bold text-white text-base">
-                  {allSetsChecked
-                    ? "是否完成並結束訓練？"
-                    : completedSetsCount === 0
-                    ? "尚未開始訓練"
-                    : "訓練尚未全部完成"}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowExitModal(false)}
-                className="text-gray-400 hover:text-white p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="text-xs text-gray-300 space-y-2">
-              {allSetsChecked ? (
-                <p>
-                  本次訓練所有組數皆已打勾完成！您可以直接「完成訓練」結算戰報，或「先離開（保留進行中）」稍後繼續加練。
-                </p>
-              ) : completedSetsCount === 0 ? (
-                <p>
-                  本次訓練尚未完成任何組數。若現在退出，您可以選擇直接放棄刪除，或保留為待辦草稿。
-                </p>
-              ) : (
-                <p>
-                  本次訓練預排了 <span className="text-white font-bold">{totalSetsCount}</span> 組，目前已打勾完成{" "}
-                  <span className="text-emerald-400 font-bold">{completedSetsCount}</span> 組，還有{" "}
-                  <span className="text-amber-400 font-bold">{totalSetsCount - completedSetsCount}</span> 組尚未完成。
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-2 pt-1">
-              {allSetsChecked ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={handleCompleteSessionQuick}
-                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 disabled:opacity-50 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
-                  >
-                    <div>
-                      <span className="text-xs font-black text-emerald-300 block">
-                        完成訓練
-                      </span>
-                      <span className="text-[11px] text-gray-300">
-                        正式結算本次訓練並產生戰報，標記為已完成
-                      </span>
-                    </div>
-                    <span className="text-xs text-emerald-400 font-bold shrink-0 ml-2">完成結算 ➔</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={handleSaveAsDraftAndExit}
-                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-50 border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
-                  >
-                    <div>
-                      <span className="text-xs font-bold text-amber-300 block">
-                        先離開（保留進行中）
-                      </span>
-                      <span className="text-[11px] text-gray-400">
-                        維持「進行中」狀態返回首頁，方便稍後回來繼續加組
-                      </span>
-                    </div>
-                    <span className="text-xs text-amber-400 font-bold shrink-0 ml-2">保留進行中 ➔</span>
-                  </button>
-                </>
-              ) : completedSetsCount === 0 ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={handleSaveAsDraftAndExit}
-                    className="w-full text-left p-3.5 rounded-xl bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 border border-amber-500/50 transition-all flex items-center justify-between group cursor-pointer shadow-lg"
-                  >
-                    <div>
-                      <span className="text-xs font-black text-amber-300 block">
-                        保留為進行中草稿 (推薦，稍後繼續)
-                      </span>
-                      <span className="text-[11px] text-gray-300">
-                        保留在日誌首頁標記為「進行中」，隨時點進來繼續訓練
-                      </span>
-                    </div>
-                    <span className="text-xs text-amber-400 font-bold shrink-0 ml-2">暫存草稿 ➔</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={handleAbandonSessionAndExit}
-                    className="w-full text-left p-2.5 rounded-xl bg-red-950/20 hover:bg-red-950/50 disabled:opacity-50 border border-red-500/30 transition-all flex items-center justify-between group cursor-pointer"
-                  >
-                    <div>
-                      <span className="text-[11px] font-bold text-red-400 block">放棄並刪除本次訓練</span>
-                      <span className="text-[10px] text-gray-400">清除此場次，不留下任何空白假紀錄（不可復原）</span>
-                    </div>
-                    <span className="text-[11px] text-red-400 shrink-0 ml-2">確認放棄 ➔</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={handlePruneAndFinish}
-                    className="w-full text-left p-3.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 disabled:opacity-50 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer shadow-sm"
-                  >
-                    <div>
-                      <span className="text-xs font-black text-emerald-300 block">
-                        結束訓練，只儲存已做的 {completedSetsCount} 組
-                      </span>
-                      <span className="text-[11px] text-gray-300">
-                        自動清除未做的 {totalSetsCount - completedSetsCount} 組預排組數，忠實記錄訓練
-                      </span>
-                    </div>
-                    <span className="text-xs text-emerald-400 font-bold shrink-0 ml-2">結算保存 ➔</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={handleSaveAsDraftAndExit}
-                    className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-50 border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
-                  >
-                    <div>
-                      <span className="text-xs font-bold text-amber-300 block">
-                        保留為進行中草稿（稍後繼續訓練）
-                      </span>
-                      <span className="text-[11px] text-gray-400">
-                        保留未做組數，首頁標記為「進行中」，方便稍後接續完成
-                      </span>
-                    </div>
-                    <span className="text-xs text-amber-400 font-bold shrink-0 ml-2">暫存草稿 ➔</span>
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowExitModal(false)}
-                className="w-full bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer mt-1"
-              >
-                繼續訓練
-              </button>
-            </div>
-          </div>
-        </div>
-        );
-      })()}
+      {showExitModal && (
+        <ExitSessionModal
+          setShowExitModal={setShowExitModal}
+          sets={sets}
+          session={session}
+          isSetCompleted={isSetCompleted}
+          totalSetsCount={totalSetsCount}
+          completedSetsCount={completedSetsCount}
+          isFinishing={isFinishing}
+          handleCompleteSessionQuick={handleCompleteSessionQuick}
+          handleSaveAsDraftAndExit={handleSaveAsDraftAndExit}
+          handleAbandonSessionAndExit={handleAbandonSessionAndExit}
+          handlePruneAndFinish={handlePruneAndFinish}
+        />
+      )}
 
       {/* 完成訓練確認 Modal (有未完成組數時) */}
       {showFinishModal && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
-          onClick={() => setShowFinishModal(false)}
-        >
-          <div
-            className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between border-b border-[#262b3d] pb-3">
-              <div className="flex items-center gap-2">
-                <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
-                <h3 className="font-bold text-white text-base">結算本次訓練</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowFinishModal(false)}
-                className="text-gray-400 hover:text-white p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="text-xs text-gray-300 space-y-1.5">
-              <p>
-                規劃組數共 <span className="text-white font-bold">{totalSetsCount}</span> 組，目前已完成打勾{" "}
-                <span className="text-emerald-400 font-bold">{completedSetsCount}</span> 組，尚有{" "}
-                <span className="text-amber-400 font-bold">{totalSetsCount - completedSetsCount}</span> 組未完成。
-              </p>
-              <p className="text-gray-400 text-[11px]">
-                請選擇本次訓練的結算方式：
-              </p>
-            </div>
-
-            <div className="space-y-2 pt-1">
-              <button
-                type="button"
-                disabled={isFinishing}
-                onClick={handlePruneAndFinish}
-                className="w-full text-left p-3 rounded-xl bg-emerald-950/40 hover:bg-emerald-900/60 disabled:opacity-50 border border-emerald-500/40 transition-all flex items-center justify-between group cursor-pointer"
-              >
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-black text-emerald-300 block">
-                      清除未做組數，只儲存已完成的 {completedSetsCount} 組
-                    </span>
-                    <span className="text-[10px] bg-emerald-500 text-black px-1.5 py-0.5 rounded font-black">
-                      推薦
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-gray-400 block mt-0.5">
-                    不會把沒做的組數算進紀錄，真實反映今天訓練量
-                  </span>
-                </div>
-                <span className="text-xs text-emerald-400 font-bold shrink-0">確認結算 ➔</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isFinishing}
-                onClick={handleMarkAllCompletedAndFinish}
-                className="w-full text-left p-3 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-50 border border-[#262b3d] transition-all flex items-center justify-between group cursor-pointer"
-              >
-                <div>
-                  <span className="text-xs font-bold text-gray-200 block">
-                    將全部 {totalSetsCount} 組標記為已完成
-                  </span>
-                  <span className="text-[11px] text-gray-400 block mt-0.5">
-                    若現場已全部做完但剛剛忘記打勾，一鍵全部打勾結算
-                  </span>
-                </div>
-                <span className="text-xs text-gray-300 font-bold shrink-0">全部完成 ➔</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowFinishModal(false)}
-                className="w-full bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer mt-1"
-              >
-                返回繼續記錄
-              </button>
-            </div>
-          </div>
-        </div>
+        <FinishSessionModal
+          setShowFinishModal={setShowFinishModal}
+          totalSetsCount={totalSetsCount}
+          completedSetsCount={completedSetsCount}
+          isFinishing={isFinishing}
+          handlePruneAndFinish={handlePruneAndFinish}
+          handleMarkAllCompletedAndFinish={handleMarkAllCompletedAndFinish}
+        />
       )}
 
       {/* 🎉 訓練圓滿完成戰報 Modal */}
       {showCelebrationSummaryModal && summaryReportData && (
-        <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
-          <div className="bg-gradient-to-b from-[#131d17] via-[#10141c] to-[#0c0e14] border-2 border-emerald-500/60 rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-6 space-y-5 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(16,185,129,0.25)] relative">
-            {/* 慶祝綠色光暈 */}
-            <div className="absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-64 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
-
-            <div className="text-center space-y-1 relative">
-              <span className="text-4xl block animate-bounce">🏆</span>
-              <h3 className="text-xl font-black text-white tracking-wide">今日訓練圓滿完成！</h3>
-              <p className="text-xs text-emerald-400 font-bold">
-                {session
-                  ? cleanSessionTitle(
-                      session.display_title,
-                      session.target_muscle,
-                      computedMonthlyIndex ?? session.monthly_index
-                    )
-                  : "今日力量訓練"}
-              </p>
-            </div>
-
-            {/* 3 核心成就指標卡 */}
-            <div className="grid grid-cols-3 gap-2 text-center relative">
-              <div className="bg-[#181b26]/80 border border-[#262b3d] p-3 rounded-2xl">
-                <span className="text-[10px] text-gray-400 block mb-0.5">完成組數</span>
-                <strong className="text-lg font-black text-white font-mono">
-                  {summaryReportData.completedSetsCount}
-                </strong>
-                <span className="text-[10px] text-emerald-400 block mt-0.5 font-bold">
-                  ({summaryReportData.formalSetsCount} 正式組)
-                </span>
-              </div>
-
-              <div className="bg-[#181b26]/80 border border-[#262b3d] p-3 rounded-2xl">
-                <span className="text-[10px] text-gray-400 block mb-0.5">執行動作</span>
-                <strong className="text-lg font-black text-white font-mono">
-                  {summaryReportData.exercisesCount}
-                </strong>
-                <span className="text-[10px] text-gray-400 block mt-0.5 font-bold">個動作</span>
-              </div>
-
-              <div className="bg-[#181b26]/80 border border-amber-500/40 p-3 rounded-2xl bg-amber-500/5">
-                <span className="text-[10px] text-amber-400 block mb-0.5 font-bold">PR 新紀錄</span>
-                <strong className="text-lg font-black text-amber-300 font-mono">
-                  {summaryReportData.prList.length}
-                </strong>
-                <span className="text-[10px] text-amber-400/80 block mt-0.5 font-bold">項突破</span>
-              </div>
-            </div>
-
-            {/* 若有打破 PR 動作，展示高光列表 */}
-            {summaryReportData.prList.length > 0 && (
-              <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 space-y-1.5 relative">
-                <div className="flex items-center gap-1.5 text-xs font-black text-amber-300">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  <span>本次打破個人最佳紀錄 (PR)：</span>
-                </div>
-                <div className="space-y-1">
-                  {summaryReportData.prList.map((pr, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between text-xs bg-[#121008] border border-amber-500/20 px-2.5 py-1.5 rounded-xl"
-                    >
-                      <span className="text-gray-200 font-bold">{pr.exName}</span>
-                      <strong className="text-amber-300 font-mono font-black">
-                        {pr.weight > 0 ? `${pr.weight}kg` : "自重"} × {pr.reps}下 🏆
-                      </strong>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Toast 提示 */}
-            {summaryCopyToast && (
-              <div className="text-center text-xs font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 py-1.5 rounded-xl animate-in fade-in">
-                {summaryCopyToast}
-              </div>
-            )}
-
-            {/* 快捷操作按鈕 */}
-            <div className="space-y-2 pt-1 relative">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const txt = formatSessionToPlainText(
-                      session!,
-                      sets,
-                      exercises,
-                      computedMonthlyIndex ?? session?.monthly_index
-                    );
-                    const ok = await copyTextToClipboard(txt);
-                    setSummaryCopyToast(ok ? "✅ 已複製純文字戰報！可直接貼上至 LINE 或社群" : "複製失敗，請手動複製");
-                    setTimeout(() => setSummaryCopyToast(null), 2500);
-                  }}
-                  className="py-2.5 px-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>複製純文字戰報</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const md = formatSessionToMarkdown(
-                      session!,
-                      sets,
-                      exercises,
-                      computedMonthlyIndex ?? session?.monthly_index
-                    );
-                    const ok = await copyTextToClipboard(md);
-                    setSummaryCopyToast(ok ? "✅ 已複製 Markdown 日誌！" : "複製失敗，請手動複製");
-                    setTimeout(() => setSummaryCopyToast(null), 2500);
-                  }}
-                  className="py-2.5 px-3 rounded-xl bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>複製 Markdown</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCelebrationSummaryModal(false);
-                  router.push("/");
-                }}
-                className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-black shadow-lg shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                <span>太棒了，完成並返回訓練日誌</span>
-                <Check className="w-4 h-4 stroke-[3]" />
-              </button>
-            </div>
-          </div>
-        </div>
+        <CelebrationSummaryModal
+          summaryReportData={summaryReportData}
+          summaryCopyToast={summaryCopyToast}
+          setSummaryCopyToast={setSummaryCopyToast}
+          session={session}
+          sets={sets}
+          exercises={exercises}
+          computedMonthlyIndex={computedMonthlyIndex}
+          setShowCelebrationSummaryModal={setShowCelebrationSummaryModal}
+          router={router}
+        />
       )}
 
       {/* 🏆 PR 突破個人紀錄即時高光慶祝橫幅 (自動浮現 5.5 秒或手動關閉，支援 iOS Safe Area) */}
       {prCelebration && (
-        <div className="fixed top-[calc(4.25rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-[55] w-[92%] max-w-sm animate-in zoom-in-95 duration-200">
-          <div className="bg-gradient-to-b from-[#241a06] via-[#1a1408] to-[#120e06] border-2 border-amber-400/90 backdrop-blur-md rounded-2xl p-4 shadow-2xl shadow-amber-500/30 space-y-2 text-center relative overflow-hidden">
-            {/* 金色光暈背板 */}
-            <div className="absolute -top-10 left-1/2 -translate-x-1/2 w-48 h-48 bg-amber-400/15 rounded-full blur-2xl pointer-events-none" />
-
-            <div className="flex items-center justify-between relative">
-              <div className="flex items-center gap-1.5 text-amber-300 font-black text-xs tracking-wider">
-                <Trophy className="w-4 h-4 text-amber-300 animate-bounce" />
-                <span>突破個人新高 (PR)！🎉</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPrCelebration(null)}
-                className="text-gray-400 hover:text-white p-1 rounded-lg cursor-pointer"
-                title="關閉提示"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="relative space-y-0.5">
-              <h4 className="text-white font-black text-base">
-                {prCelebration.exerciseName}
-              </h4>
-              <div className="text-2xl font-black text-amber-300 tracking-tight">
-                {prCelebration.weight}Kg × {prCelebration.reps}下
-              </div>
-            </div>
-
-            <div className="inline-flex items-center gap-1 bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-bold px-3 py-1 rounded-full relative">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>實質突破 {prCelebration.diffText}（歷史原最高：{prCelebration.prevText}）</span>
-            </div>
-          </div>
-        </div>
+        <PRCelebrationBanner prCelebration={prCelebration} setPrCelebration={setPrCelebration} />
       )}
 
       <RestTimerHud
@@ -4990,219 +2918,34 @@ export default function WorkoutDetailPage({
 
       {/* ✏️ 修改訓練標題與場次資訊 Modal */}
       {showEditSessionModal && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
-          onClick={() => setShowEditSessionModal(false)}
-        >
-          <div
-            className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
-              <h3 className="font-bold text-white text-sm flex items-center gap-2">
-                <Pencil className="w-4 h-4 text-amber-400" />
-                <span>修改訓練場次資訊</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowEditSessionModal(false)}
-                className="text-gray-400 hover:text-white p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="text-gray-300 font-bold block mb-1">自訂訓練標題</label>
-                <input
-                  type="text"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder="例: 11/19 (背) - 三健客 - 第 14 次"
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 outline-none focus:border-amber-400 font-bold"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-gray-300 font-bold block mb-1">訓練日期</label>
-                  <input
-                    type="date"
-                    value={editDate}
-                    onChange={(e) => setEditDate(e.target.value)}
-                    className="w-full min-w-0 max-w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2 outline-none focus:border-amber-400"
-                  />
-                </div>
-                <div>
-                  <label className="text-gray-300 font-bold block mb-1">當月場次 (第幾次)</label>
-                  <div className="w-full bg-[#181b26]/60 border border-[#262b3d] text-gray-300 text-xs rounded-xl p-2 font-bold text-center select-none">
-                    {editTargetMuscle === "游泳" || editTargetMuscle === "有氧"
-                      ? `${editTargetMuscle}場次 (不計入重訓)`
-                      : `依日期自動排序：第 ${computedMonthlyIndex ?? editMonthlyIndex} 次`}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="text-gray-300 font-bold block mb-1">訓練部位</label>
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
-                  {["胸", "背", "腿", "肩", "游泳", "有氧"].map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setEditTargetMuscle(m)}
-                      className={`py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                        editTargetMuscle === m
-                          ? "bg-amber-500 text-black border-amber-400 font-black shadow-sm"
-                          : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-gray-300 font-bold block mb-1">訓練場地</label>
-                <div className="grid grid-cols-2 gap-1.5 mb-1.5">
-                  {LOCATION_OPTIONS.map((loc) => (
-                    <button
-                      key={loc}
-                      type="button"
-                      onClick={() => setEditLocation(loc)}
-                      className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition-all truncate text-center cursor-pointer ${
-                        editLocation === loc
-                          ? "bg-emerald-500 text-black border-emerald-400 font-black"
-                          : "bg-[#181b26] text-gray-400 border-[#262b3d]"
-                      }`}
-                    >
-                      {loc}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  value={editLocation}
-                  onChange={(e) => setEditLocation(e.target.value)}
-                  placeholder="自訂場地名稱..."
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2 outline-none focus:border-amber-400"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowEditSessionModal(false)}
-                className="flex-1 bg-[#181b26] text-gray-400 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveSessionDetails}
-                className="flex-1 bg-amber-500 hover:bg-amber-400 text-black py-2.5 rounded-xl text-xs font-black shadow-lg cursor-pointer active:scale-95 transition-all"
-              >
-                儲存修改
-              </button>
-            </div>
-          </div>
-        </div>
+        <EditSessionModal
+          setShowEditSessionModal={setShowEditSessionModal}
+          editTitle={editTitle}
+          setEditTitle={setEditTitle}
+          editDate={editDate}
+          setEditDate={setEditDate}
+          editTargetMuscle={editTargetMuscle}
+          setEditTargetMuscle={setEditTargetMuscle}
+          editLocation={editLocation}
+          setEditLocation={setEditLocation}
+          editMonthlyIndex={editMonthlyIndex}
+          computedMonthlyIndex={computedMonthlyIndex}
+          handleSaveSessionDetails={handleSaveSessionDetails}
+        />
       )}
 
       {/* 現場自訂建立新動作 Modal (隨時自訂啞鈴側平舉等新器材/動作) */}
       {showNewExerciseModal && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
-          onClick={() => setShowNewExerciseModal(false)}
-        >
-          <div
-            className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#262b3d] pb-3">
-              <div className="flex items-center gap-2">
-                <Plus className="w-5 h-5 text-emerald-400 stroke-[3]" />
-                <h3 className="font-bold text-white text-base">現場自訂新動作</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowNewExerciseModal(false)}
-                className="text-gray-400 hover:text-white p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs text-gray-300 block mb-1 font-bold">動作名稱</label>
-                <input
-                  type="text"
-                  placeholder="例如：啞鈴側平舉、羅馬尼亞硬舉"
-                  value={newExName}
-                  onChange={(e) => setNewExName(e.target.value)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-sm rounded-xl p-3 focus:border-emerald-500 outline-none font-bold"
-                  autoFocus
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-gray-300 block mb-1 font-bold">訓練部位</label>
-                <select
-                  value={newExMuscle}
-                  onChange={(e) => setNewExMuscle(e.target.value as MuscleGroup)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 focus:border-emerald-500 outline-none"
-                >
-                  <option value="胸">胸部</option>
-                  <option value="背">背部</option>
-                  <option value="腿">腿部</option>
-                  <option value="肩">肩部</option>
-                  <option value="手臂">手臂 (二頭 / 三頭)</option>
-                  <option value="核心">核心 (腹肌 / 下背)</option>
-                  <option value="有氧">有氧 (跑步 / 心肺)</option>
-                  <option value="其他">其他 / 全身綜合</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs text-gray-300 block mb-1 font-bold">重量類型</label>
-                <select
-                  value={newExType}
-                  onChange={(e) => setNewExType(e.target.value as WeightType)}
-                  className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 focus:border-emerald-500 outline-none"
-                >
-                  <option value="dumbbell_single">啞鈴重量 (單邊，如側平舉)</option>
-                  <option value="barbell_total">槓鈴標準總重 (包含 20Kg 槓重)</option>
-                  <option value="machine_stack">機械插銷重量 (總重)</option>
-                  <option value="machine_single">機械掛片單邊重量</option>
-                  <option value="bodyweight">自身體重 (自重引體/伏地挺身)</option>
-                  <option value="assisted_inverse">輔助反向機 (配重越重越輕鬆)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowNewExerciseModal(false)}
-                className="flex-1 bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!newExName.trim()}
-                onClick={handleCreateCustomExercise}
-                className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black py-2.5 rounded-xl text-xs font-black shadow transition-all cursor-pointer"
-              >
-                建立並立即選取
-              </button>
-            </div>
-          </div>
-        </div>
+        <NewExerciseModal
+          setShowNewExerciseModal={setShowNewExerciseModal}
+          newExName={newExName}
+          setNewExName={setNewExName}
+          newExMuscle={newExMuscle}
+          setNewExMuscle={setNewExMuscle}
+          newExType={newExType}
+          setNewExType={setNewExType}
+          handleCreateCustomExercise={handleCreateCustomExercise}
+        />
       )}
     </div>
   );
