@@ -743,6 +743,17 @@ export default function WorkoutDetailPage({
       return;
     }
 
+    // 同順位沒有紀錄：用任何順位最近一次的正式組帶入，避免輸入欄空白
+    try {
+      const anyRank = await getLastExerciseSets(exId, session?.id, session?.location, undefined, session ?? undefined);
+      const firstNormal = anyRank?.sets.find((s) => !isWarmupOrActivation(s)) || anyRank?.sets[0];
+      if (firstNormal) {
+        setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
+        setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
+        return;
+      }
+    } catch {}
+
     setInputWeight("");
     setInputReps("");
   }

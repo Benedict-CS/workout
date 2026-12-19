@@ -96,7 +96,7 @@ export function SetRow({
             isDone
               ? "bg-emerald-500 text-black border border-emerald-400 shadow"
               : isCurrent
-              ? "bg-emerald-500/20 border-2 border-emerald-400 text-emerald-300 hover:bg-emerald-500 hover:text-black"
+              ? "bg-emerald-500/10 border-2 border-emerald-400 text-emerald-400/25 hover:bg-emerald-500 hover:text-black"
               : "border border-gray-600 hover:border-emerald-400 text-transparent hover:text-emerald-400"
           }`}
           title={isDone ? "點擊取消完成" : "點擊標記此組完成"}
