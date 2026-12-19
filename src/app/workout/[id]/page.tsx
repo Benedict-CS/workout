@@ -832,6 +832,10 @@ export default function WorkoutDetailPage({
         newExGhostSets = res.sets;
         setGhostMap((prev) => ({ ...prev, [newCompareKey]: res.sets }));
         setGhostSessionMap((prev) => ({ ...prev, [newCompareKey]: res.session }));
+      } else {
+        // 新動作從沒在這個順位做過：改用任何順位的最近一次紀錄帶入重量，避免變成 0Kg
+        const anyRank = await getLastExerciseSets(newEx.id, id, session?.location, undefined, session ?? undefined);
+        if (anyRank && anyRank.sets.length > 0) newExGhostSets = anyRank.sets;
       }
     } catch {}
 
