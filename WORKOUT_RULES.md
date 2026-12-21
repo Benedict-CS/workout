@@ -107,6 +107,6 @@
 ## 10. 驗證與部署
 
 - 每次修改後在本地確認：`npx tsc --noEmit`、`npm run lint`、`npm test`（`workout-blocks.test.ts` + `cloud-sync.test.ts`）、`npm run build` 皆 0 錯誤。
-- 部署：推送 `master`；`npm run deploy`（`npx vercel deploy --yes --prod`）為手動部署指令。是否已接 Git 自動部署請以 Vercel 專案設定為準（舊文件兩種說法並存，未驗證）。部署完成以 `npx vercel inspect <url>` 的 `status: Ready` 為準，並以 HTTP 請求確認線上回應。
+- 部署：已驗證 push `master` 會自動部署到 Vercel Production（約 30 秒，`vercel ls` 可見）；不需要手動 `npm run deploy`（僅作備援）。部署完成以 `npx vercel inspect <url>` 的 `status: Ready` 為準，並以 HTTP 請求確認線上回應。
 - Vercel 啟用 `vercel_authentication`：匿名 `curl` 回 302 到 SSO 代表有保護，不代表部署失敗；**不要為了測試而關閉 SSO**，也不要把 Automation Protection Bypass secret 寫進 Git。
 - 專案根目錄不要再新增 AI 規則文件；新規則補在本文件。
