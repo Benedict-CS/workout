@@ -101,7 +101,7 @@
 ## 9. PWA、iOS 安全區與快取
 
 - 頂部元素須有 `pt-[max(...,env(safe-area-inset-top))]`（避開瀏海／動態島）；底部浮動元素須有 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`（避開 Home Bar）。
-- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v23`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
+- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v24`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
 - SW 只快取 HTML 導覽、Next 靜態檔與圖示；API、RSC、其他資料請求不快取。預快取逐項 fetch（單項失敗不拖垮整批）。`src/app/layout.tsx` 註冊用 `updateViaCache: 'none'` 並呼叫 `reg.update()`；`next.config.ts` 讓 `/sw.js` 為 `no-cache, no-store, must-revalidate`。
 
 ## 10. 驗證與部署

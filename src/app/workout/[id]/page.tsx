@@ -36,7 +36,6 @@ import {
   computeMonthlyIndices,
   findContiguousBlockSets,
   getPrimaryMuscle,
-  getExerciseDisplayName,
   getLocalDateString,
   groupSetsIntoExerciseBlocks,
   isAssistedExercise,
@@ -56,7 +55,6 @@ import {
   formatSetRawText,
   getMatchingGhostSet,
   getWarmupLabel,
-  currentTimeMs,
   generateCustomExerciseId,
   generateRandomSetId,
   renumberSetLabels,
@@ -66,6 +64,8 @@ import { NewExerciseModal } from "@/components/workout/NewExerciseModal";
 import { EditSessionModal } from "@/components/workout/EditSessionModal";
 import { usePRCelebration } from "./hooks/usePRCelebration";
 import { useSessionNotes } from "./hooks/useSessionNotes";
+import { useRestPrompt } from "./hooks/useRestPrompt";
+import { useExerciseSwap } from "./hooks/useExerciseSwap";
 import { PRCelebrationBanner } from "@/components/workout/PRCelebrationBanner";
 import { CelebrationSummaryModal } from "@/components/workout/CelebrationSummaryModal";
 import { FinishSessionModal } from "@/components/workout/FinishSessionModal";
@@ -161,39 +161,12 @@ export default function WorkoutDetailPage({
   // 當選取的動作在前面段落已做過，預設為「在本次訓練最後追加為新段落」（如收尾挑戰組），亦可切換補入前段
   const [dockAppendMode, setDockAppendMode] = useState<"append_end" | "backfill_block">("append_end");
 
-  // 做組打勾完成後的快速休息氣泡
-  // 設為某組 ID 時，RestTimerHud 會直接開始休息倒數
-  const [restPromptSetId, setRestPromptSetId] = useState<string | null>(null);
-  // 記錄是哪一組觸發了休息倒數：誤勾後馬上取消（或刪除該組）時，一併停止倒數
-  const lastRestTriggerRef = useRef<{ setId: string; at: number } | null>(null);
-
-  function triggerRestForSet(setId: string) {
-    lastRestTriggerRef.current = { setId, at: currentTimeMs() };
-    setRestPromptSetId(setId);
-  }
-
-  function cancelRestTriggeredBySet(setId: string) {
-    setRestPromptSetId((cur) => (cur === setId ? null : cur));
-    const last = lastRestTriggerRef.current;
-    if (!last || last.setId !== setId || currentTimeMs() - last.at > 60_000) return;
-    lastRestTriggerRef.current = null;
-    try {
-      localStorage.removeItem("workout_timer_end");
-      localStorage.removeItem("workout_timer_info");
-    } catch {}
-    window.dispatchEvent(new Event("workout_timer_stop"));
-    window.dispatchEvent(new Event("workout_timer_update"));
-  }
+  // 做組打勾完成後的快速休息倒數 (state / ref / trigger / cancel 都在 hook 內)
+  const { restPromptSetId, setRestPromptSetId, triggerRestForSet, cancelRestTriggeredBySet } = useRestPrompt();
 
   // 避免重複查詢不存在歷史順位紀錄的快取記號
   const queriedCompareKeysRef = useRef<Set<string>>(new Set());
 
-  // 替換動作 Modal
-  const [showSwapModal, setShowSwapModal] = useState(false);
-  const [swapSourceExercise, setSwapSourceExercise] = useState<Exercise | null>(null);
-  const [swapTargetSetIds, setSwapTargetSetIds] = useState<string[]>([]);
-  const [swapSearchQuery, setSwapSearchQuery] = useState("");
-  const [swapMuscleFilter, setSwapMuscleFilter] = useState<string>("default");
   const [sessionNotFound, setSessionNotFound] = useState(false);
 
   // 防連續快點重送 (防重複記組 / 防連點結算) Lock Refs
@@ -226,6 +199,37 @@ export default function WorkoutDetailPage({
     sessionNotesSavedToast,
     handleSaveSessionNotes,
   } = useSessionNotes(session, setSession);
+
+  // 替換動作 Modal (state / 開啟 / 確認替換 handler 都在 hook 內)
+  const {
+    showSwapModal,
+    setShowSwapModal,
+    swapSourceExercise,
+    setSwapSourceExercise,
+    setSwapTargetSetIds,
+    swapSearchQuery,
+    setSwapSearchQuery,
+    swapMuscleFilter,
+    setSwapMuscleFilter,
+    handleOpenSwapModal,
+    handleConfirmSwapExercise,
+  } = useExerciseSwap({
+    id,
+    session,
+    sets,
+    exercises,
+    getSetsByExercise: () => setsByExercise,
+    queriedCompareKeysRef,
+    selectedExId,
+    setSelectedExId,
+    setInputWeight,
+    setInputReps,
+    setSets,
+    setExercises,
+    setGhostMap,
+    setGhostSessionMap,
+    setPrMap,
+  });
 
   useEffect(() => {
     selectedExIdRef.current = selectedExId;
@@ -690,163 +694,6 @@ export default function WorkoutDetailPage({
 
     setInputWeight("");
     setInputReps("");
-  }
-
-  // 開啟替換動作 Modal (現場器材有人用時一鍵替換該動作段落)
-  function handleOpenSwapModal(ex?: Exercise, blockSetIds?: string[], fallbackExId?: string) {
-    const resolvedId = ex?.id || fallbackExId;
-    if (!resolvedId) return;
-    const targetEx: Exercise = ex || {
-      id: resolvedId,
-      name: getExerciseDisplayName(resolvedId),
-      muscle_group: (session?.target_muscle as MuscleGroup) || "胸",
-      weight_type: "machine_stack",
-      created_at: "",
-      updated_at: "",
-      sync_status: "synced",
-    };
-    setSwapSourceExercise(targetEx);
-    setSwapTargetSetIds(blockSetIds || []);
-    setSwapSearchQuery("");
-    setSwapMuscleFilter("default");
-    setShowSwapModal(true);
-  }
-
-  // 確認替換動作：僅替換指定動作段落的組數，智慧重設重量為新動作歷史水準
-  async function handleConfirmSwapExercise(newEx: Exercise) {
-    if (!swapSourceExercise || swapSourceExercise.id === newEx.id) {
-      setShowSwapModal(false);
-      setSwapTargetSetIds([]);
-      return;
-    }
-
-    const oldExId = swapSourceExercise.id;
-    const swappedBlockIdx = setsByExercise.findIndex((b) =>
-      swapTargetSetIds.length > 0
-        ? b.sets.some((s) => swapTargetSetIds.includes(s.id))
-        : (b.exercise?.id || b.sets[0]?.exercise_id) === oldExId
-    );
-    const effectiveBlockIdx = swappedBlockIdx >= 0 ? swappedBlockIdx : 0;
-    const targetSets =
-      swapTargetSetIds.length > 0
-        ? sets.filter((s) => swapTargetSetIds.includes(s.id))
-        : sets.filter((s) => s.exercise_id === oldExId);
-    if (targetSets.length === 0) {
-      setShowSwapModal(false);
-      setSwapTargetSetIds([]);
-      return;
-    }
-
-    // 取得新動作在「相同順位與相同健身房」的歷史做組水準
-    let newExGhostSets: SetItem[] = [];
-    const newCompareKey = makeBlockCompareKey(newEx.id, effectiveBlockIdx);
-    try {
-      queriedCompareKeysRef.current.add(`${newCompareKey}::${session?.location || ""}`);
-      const res = await getLastExerciseSets(newEx.id, id, session?.location, effectiveBlockIdx, session ?? undefined);
-      if (res && res.sets.length > 0) {
-        newExGhostSets = res.sets;
-        setGhostMap((prev) => ({ ...prev, [newCompareKey]: res.sets }));
-        setGhostSessionMap((prev) => ({ ...prev, [newCompareKey]: res.session }));
-      } else {
-        // 新動作從沒在這個順位做過：改用任何順位的最近一次紀錄帶入重量，避免變成 0Kg
-        const anyRank = await getLastExerciseSets(newEx.id, id, session?.location, undefined, session ?? undefined);
-        if (anyRank && anyRank.sets.length > 0) newExGhostSets = anyRank.sets;
-      }
-    } catch {}
-
-    const orderedTargetSets = [...targetSets].sort((a, b) => {
-      const aW = isWarmupOrActivation(a);
-      const bW = isWarmupOrActivation(b);
-      if (aW && !bW) return -1;
-      if (!aW && bW) return 1;
-      return a.set_order - b.set_order;
-    });
-    const ghostWarmups = newExGhostSets.filter((g) => isWarmupOrActivation(g));
-    const ghostFormals = newExGhostSets.filter((g) => !isWarmupOrActivation(g));
-    let warmupIdx = 0;
-    let formalIdx = 0;
-
-    const updatedSets: SetItem[] = orderedTargetSets.map((s) => {
-      const isWarmup = isWarmupOrActivation(s);
-      let ghostForThis: SetItem | undefined;
-      let nextFormalIndex = 0;
-      if (isWarmup) {
-        ghostForThis = ghostWarmups[warmupIdx] || ghostWarmups[ghostWarmups.length - 1];
-        warmupIdx += 1;
-      } else {
-        ghostForThis = ghostFormals[formalIdx] || ghostFormals[ghostFormals.length - 1];
-        formalIdx += 1;
-        nextFormalIndex = formalIdx;
-      }
-
-      const newWeight = newEx.weight_type === "bodyweight" ? 0 : ghostForThis ? ghostForThis.weight_kg : 0;
-      const newReps = ghostForThis ? ghostForThis.reps : s.reps;
-      const raw = formatSetRawText(nextFormalIndex, s.set_type, newWeight, newReps, [], "");
-
-      return {
-        ...s,
-        exercise_id: newEx.id,
-        weight_kg: newWeight,
-        reps: newReps,
-        raw_text: raw,
-        notes: undefined,
-        sub_fields: undefined, // 清除上一動作的特殊加減組欄位
-        rest_pause_detail: undefined,
-        is_completed: false, // 換動作後組數重設為未打勾，等待現場重新輸入打勾
-        updated_at: new Date().toISOString(),
-        sync_status: "synced" as const,
-      };
-    });
-
-    try {
-      await upsertCloudSets(updatedSets);
-    } catch (err: any) {
-      alert(`雲端替換動作失敗：${err?.message || err}`);
-      return;
-    }
-    setSets((prev) =>
-      prev.map((s) => {
-        const found = updatedSets.find((u) => u.id === s.id);
-        return found || s;
-      })
-    );
-
-    // 載入新動作同順位歷史 PR (統一 Canonical ID 並正確支援反向輔助機與同場地匹配)
-    const exercisesWithNew = exercises.some((e) => e.id === newEx.id)
-      ? exercises
-      : [...exercises, newEx];
-    const snap = await fetchCloudSnapshot();
-    const prTarget = computeExercisePR(
-      snap.sets,
-      snap.sessions,
-      exercisesWithNew,
-      newEx.id,
-      id,
-      session?.location,
-      effectiveBlockIdx,
-      session ?? undefined
-    );
-    if (prTarget) {
-      setPrMap((prev) => ({ ...prev, [newCompareKey]: prTarget }));
-    }
-
-    if (!exercises.some((e) => e.id === newEx.id)) {
-      setExercises((prev) => [...prev, newEx]);
-    }
-
-    // 若底欄正選中該動作，同步更新預設重量
-    if (selectedExId === oldExId) {
-      setSelectedExId(newEx.id);
-      const firstFormal = updatedSets.find((s) => !isWarmupOrActivation(s)) || updatedSets[0];
-      if (firstFormal) {
-        setInputWeight(firstFormal.weight_kg > 0 ? firstFormal.weight_kg.toString() : "");
-        setInputReps(firstFormal.reps > 0 ? firstFormal.reps.toString() : "");
-      }
-    }
-
-    setShowSwapModal(false);
-    setSwapSourceExercise(null);
-    setSwapTargetSetIds([]);
   }
 
   // 現場自訂建立新動作 (如啞鈴側平舉) 並直接選取
