@@ -65,6 +65,7 @@ import {
 import { NewExerciseModal } from "@/components/workout/NewExerciseModal";
 import { EditSessionModal } from "@/components/workout/EditSessionModal";
 import { usePRCelebration } from "./hooks/usePRCelebration";
+import { useSessionNotes } from "./hooks/useSessionNotes";
 import { PRCelebrationBanner } from "@/components/workout/PRCelebrationBanner";
 import { CelebrationSummaryModal } from "@/components/workout/CelebrationSummaryModal";
 import { FinishSessionModal } from "@/components/workout/FinishSessionModal";
@@ -214,14 +215,17 @@ export default function WorkoutDetailPage({
   // 🏆 PR 突破個人紀錄慶祝 (state / timers / trigger 都在 hook 內)
   const { prCelebration, setPrCelebration, recentPRSetId, triggerPRCelebration } = usePRCelebration();
 
-  // 場次整體備註 (例如當天感受度、狀態、疲勞度等)
-  const [sessionNotes, setSessionNotes] = useState<string>("");
-  const latestSessionNotesRef = useRef<string>("");
-  const sessionNotesDirtyRef = useRef<boolean>(false);
-  // 備註儲存依序排隊：輸入框失焦與點快捷標籤會連續觸發兩次儲存，避免較舊的那次後到而蓋掉新內容
-  const sessionNotesSaveChainRef = useRef<Promise<void>>(Promise.resolve());
-  const [showSessionNotesCard, setShowSessionNotesCard] = useState<boolean>(false);
-  const [sessionNotesSavedToast, setSessionNotesSavedToast] = useState(false);
+  // 場次整體備註 (state / refs / 儲存排隊 / 儲存 handler 都在 hook 內)
+  const {
+    sessionNotes,
+    setSessionNotes,
+    latestSessionNotesRef,
+    sessionNotesDirtyRef,
+    showSessionNotesCard,
+    setShowSessionNotesCard,
+    sessionNotesSavedToast,
+    handleSaveSessionNotes,
+  } = useSessionNotes(session, setSession);
 
   useEffect(() => {
     selectedExIdRef.current = selectedExId;
@@ -430,37 +434,7 @@ export default function WorkoutDetailPage({
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("workout:data_changed", handleDataChanged);
     };
-  }, [id, router]);
-
-  // 儲存整場訓練備註 (直接寫入雲端)
-  async function handleSaveSessionNotes(newNotes: string) {
-    latestSessionNotesRef.current = newNotes;
-    setSessionNotes(newNotes);
-    if (!session) return;
-    if (newNotes === (session.notes || "")) {
-      sessionNotesDirtyRef.current = false;
-      return;
-    }
-    const updated: WorkoutSession = {
-      ...session,
-      notes: newNotes,
-      updated_at: new Date().toISOString(),
-      sync_status: "synced",
-    };
-    setSession(updated);
-    try {
-      const run = sessionNotesSaveChainRef.current.then(() => upsertCloudSession(updated).then(() => undefined));
-      sessionNotesSaveChainRef.current = run.catch(() => undefined);
-      await run;
-      if (latestSessionNotesRef.current === newNotes) {
-        sessionNotesDirtyRef.current = false;
-      }
-      setSessionNotesSavedToast(true);
-      setTimeout(() => setSessionNotesSavedToast(false), 1800);
-    } catch (err: any) {
-      alert(`雲端儲存備註失敗：${err?.message || err}`);
-    }
-  }
+  }, [id, router, latestSessionNotesRef, sessionNotesDirtyRef, setSessionNotes, setShowSessionNotesCard]);
 
   // 開啟修改場次標題與資訊 Modal
   function handleOpenEditSessionModal() {
