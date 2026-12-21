@@ -50,7 +50,12 @@ import {
 } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 import {
+  cleanSetDisplayFor,
   computeExercisePR,
+  computeSetPRDetails,
+  formatSetRawText,
+  getMatchingGhostSet,
+  getWarmupLabel,
   currentTimeMs,
   generateCustomExerciseId,
   generateRandomSetId,
@@ -59,6 +64,7 @@ import {
 } from "@/lib/workout-page-helpers";
 import { NewExerciseModal } from "@/components/workout/NewExerciseModal";
 import { EditSessionModal } from "@/components/workout/EditSessionModal";
+import { usePRCelebration } from "./hooks/usePRCelebration";
 import { PRCelebrationBanner } from "@/components/workout/PRCelebrationBanner";
 import { CelebrationSummaryModal } from "@/components/workout/CelebrationSummaryModal";
 import { FinishSessionModal } from "@/components/workout/FinishSessionModal";
@@ -205,17 +211,8 @@ export default function WorkoutDetailPage({
   const [prMap, setPrMap] = useState<Record<string, ExercisePRTarget>>({});
   const [computedMonthlyIndex, setComputedMonthlyIndex] = useState<number | undefined>(undefined);
 
-  // 🏆 PR 突破個人紀錄即時高光慶祝與卡片發光 ID
-  const [prCelebration, setPrCelebration] = useState<{
-    exerciseName: string;
-    weight: number;
-    reps: number;
-    diffText: string;
-    prevText: string;
-  } | null>(null);
-  const prCelebrationTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const [recentPRSetId, setRecentPRSetId] = useState<string | null>(null);
-  const recentPRTimerRef = useRef<NodeJS.Timeout | null>(null);
+  // 🏆 PR 突破個人紀錄慶祝 (state / timers / trigger 都在 hook 內)
+  const { prCelebration, setPrCelebration, recentPRSetId, triggerPRCelebration } = usePRCelebration();
 
   // 場次整體備註 (例如當天感受度、狀態、疲勞度等)
   const [sessionNotes, setSessionNotes] = useState<string>("");
@@ -249,43 +246,6 @@ export default function WorkoutDetailPage({
   // 槓片速算小工具狀態
   const [showPlateCalc, setShowPlateCalc] = useState(false);
   const [barWeight, setBarWeight] = useState<number>(20); // 預設 20kg 標準奧槓
-
-  // 🏆 觸發 PR 突破個人紀錄慶祝與卡片高光微動畫反饋
-  function triggerPRCelebration(
-    exerciseName: string,
-    weight: number,
-    reps: number,
-    diffText: string,
-    prevText: string,
-    setId?: string
-  ) {
-    setPrCelebration({
-      exerciseName,
-      weight,
-      reps,
-      diffText,
-      prevText,
-    });
-
-    if (setId) {
-      setRecentPRSetId(setId);
-      if (recentPRTimerRef.current) clearTimeout(recentPRTimerRef.current);
-      recentPRTimerRef.current = setTimeout(() => {
-        setRecentPRSetId(null);
-      }, 6000);
-    }
-
-    if (typeof window !== "undefined" && "vibrate" in navigator) {
-      try {
-        navigator.vibrate([100, 60, 150, 60, 300]);
-      } catch {}
-    }
-
-    if (prCelebrationTimerRef.current) clearTimeout(prCelebrationTimerRef.current);
-    prCelebrationTimerRef.current = setTimeout(() => {
-      setPrCelebration(null);
-    }, 5500);
-  }
 
   function updateActiveSessionStorage(newId?: string, title?: string) {
     try {
@@ -758,36 +718,6 @@ export default function WorkoutDetailPage({
     setInputReps("");
   }
 
-  // 取得熱身組徽章標籤 (如：熱身、激發、試重)
-  function getWarmupLabel(s: SetItem): string {
-    const text = `${s.raw_text || ""} ${s.notes || ""}`;
-    if (text.includes("神經激發") || text.includes("激發")) return "激發";
-    if (text.includes("試重")) return "試重";
-    return "熱身";
-  }
-
-  // 取得單組對應的上次做組紀錄 (Ghost Set 緊密對比)
-  function getMatchingGhostSet(
-    targetSet: SetItem,
-    exSets: SetItem[],
-    ghostSets?: SetItem[]
-  ): SetItem | null {
-    if (!ghostSets || ghostSets.length === 0) return null;
-    const isWarmup = isWarmupOrActivation(targetSet);
-
-    if (isWarmup) {
-      const warmupSets = exSets.filter((s) => isWarmupOrActivation(s));
-      const wIdx = warmupSets.findIndex((s) => s.id === targetSet.id);
-      const ghostWarmups = ghostSets.filter((s) => isWarmupOrActivation(s));
-      return ghostWarmups[wIdx] || null;
-    } else {
-      const formalSets = exSets.filter((s) => !isWarmupOrActivation(s));
-      const fIdx = formalSets.findIndex((s) => s.id === targetSet.id);
-      const ghostFormals = ghostSets.filter((s) => !isWarmupOrActivation(s));
-      return ghostFormals[fIdx] || null;
-    }
-  }
-
   // 開啟替換動作 Modal (現場器材有人用時一鍵替換該動作段落)
   function handleOpenSwapModal(ex?: Exercise, blockSetIds?: string[], fallbackExId?: string) {
     const resolvedId = ex?.id || fallbackExId;
@@ -985,156 +915,13 @@ export default function WorkoutDetailPage({
     s: SetItem,
     blockIdx?: number,
     setsSnapshot: SetItem[] = sets
-  ): { isPR: boolean; type: "weight" | "reps" | null; diffText: string; prevText: string } {
-    const resolvedIdx =
-      blockIdx !== undefined
-        ? blockIdx
-        : Math.max(
-            0,
-            groupSetsIntoExerciseBlocks(setsSnapshot).findIndex((b) => b.sets.some((x) => x.id === s.id))
-          );
-    const canonicalExId = resolveCanonicalExerciseId(s.exercise_id);
-    const exObj =
-      exercises.find((e) => e.id === s.exercise_id) ||
-      exercises.find((e) => resolveCanonicalExerciseId(e.id) === canonicalExId);
-    const historyPR =
-      prMap[makeBlockCompareKey(s.exercise_id, resolvedIdx)] ||
-      prMap[makeBlockCompareKey(canonicalExId, resolvedIdx)];
-    const isAssisted = Boolean(historyPR?.isAssisted ?? isAssistedExercise(exObj));
-
-    if (!s.reps || s.reps <= 0) {
-      return { isPR: false, type: null, diffText: "", prevText: "" };
-    }
-    if (isAssisted ? s.weight_kg < 0 : s.weight_kg <= 0) {
-      return { isPR: false, type: null, diffText: "", prevText: "" };
-    }
-    if (isWarmupOrActivation(s)) {
-      return { isPR: false, type: null, diffText: "", prevText: "" }; // 熱身組不計入 PR
-    }
-
-    if (!historyPR || (!isAssisted && historyPR.bestWeight <= 0)) {
-      return { isPR: false, type: null, diffText: "", prevText: "" };
-    }
-
-    const beatsTarget = (w: number, r: number, targetW: number, targetR: number) =>
-      isAssisted
-        ? w < targetW || (w === targetW && r > targetR)
-        : w > targetW || (w === targetW && r > targetR);
-
-    if (!beatsTarget(s.weight_kg, s.reps, historyPR.bestWeight, historyPR.bestReps)) {
-      return { isPR: false, type: null, diffText: "", prevText: "" };
-    }
-
-    // 同段落內若前面已有更佳或同等級的已完成組，不得重複觸發 PR 慶祝/徽章
-    const currentBlocks = groupSetsIntoExerciseBlocks(setsSnapshot);
-    const currentBlock = currentBlocks[resolvedIdx];
-    const earlierSetsInBlock = currentBlock
-      ? currentBlock.sets
-      : findContiguousBlockSets(setsSnapshot, s.id);
-    for (const st of earlierSetsInBlock) {
-      if (
-        st.id !== s.id &&
-        st.set_order < s.set_order &&
-        !isWarmupOrActivation(st) &&
-        (st.is_completed === true || isSetCompleted(st, session?.date)) &&
-        st.reps > 0 &&
-        (isAssisted ? st.weight_kg >= 0 : st.weight_kg > 0)
-      ) {
-        if (!beatsTarget(s.weight_kg, s.reps, st.weight_kg, st.reps)) {
-          return { isPR: false, type: null, diffText: "", prevText: "" };
-        }
-      }
-    }
-
-    if (isAssisted) {
-      if (s.weight_kg < historyPR.bestWeight) {
-        const diff = Math.round((historyPR.bestWeight - s.weight_kg) * 10) / 10;
-        return {
-          isPR: true,
-          type: "weight",
-          diffText: `-${diff}Kg (減輕輔助)`,
-          prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
-        };
-      }
-      const diff = s.reps - historyPR.bestReps;
-      return {
-        isPR: true,
-        type: "reps",
-        diffText: `+${diff}下`,
-        prevText: `輔助 ${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
-      };
-    }
-
-    // 1. 重量直接突破歷史最高
-    if (s.weight_kg > historyPR.bestWeight) {
-      const diff = Math.round((s.weight_kg - historyPR.bestWeight) * 10) / 10;
-      return {
-        isPR: true,
-        type: "weight",
-        diffText: `+${diff}Kg`,
-        prevText: `${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
-      };
-    }
-
-    // 2. 重量同歷史最高，但次數超越歷史最高次數
-    const diff = s.reps - historyPR.bestReps;
-    return {
-      isPR: true,
-      type: "reps",
-      diffText: `+${diff}下`,
-      prevText: `${historyPR.bestWeight}Kg × ${historyPR.bestReps}下`,
-    };
+  ) {
+    return computeSetPRDetails(s, blockIdx, setsSnapshot, exercises, prMap, (st) => isSetCompleted(st, session?.date));
   }
 
   // 判斷某組是否突破同順位個人歷史紀錄 (新 PR)
   function isSetNewPR(s: SetItem, blockIdx?: number): boolean {
     return getSetPRDetails(s, blockIdx).isPR;
-  }
-
-  // 格式化組數 raw_text
-  function formatSetRawText(
-    formalIndex: number,
-    setType: SetType,
-    weight: number,
-    reps: number,
-    subFields: SetSubField[] = [],
-    notes = ""
-  ): string {
-    let mainPart = "";
-    if (setType === "warmup") {
-      if (notes.includes("激發") || notes.includes("試重")) {
-        mainPart = `${weight}Kg x${reps}`;
-      } else {
-        mainPart = `${weight}Kg x${reps} 熱身`;
-      }
-    } else if (setType === "drop" && subFields.length === 0) {
-      mainPart = `set ${formalIndex}: ${weight}Kg x${reps} (遞減組)`;
-    } else {
-      mainPart = `set ${formalIndex}: ${weight}Kg x${reps}`;
-    }
-
-    const subParts = subFields.map((sub) => {
-      if (sub.mode === "休") {
-        // ⭐ 若加強休組重量同主組重量或為 0/未填，重量無須重複出現，統一為 "+ 休 + 5"
-        if (sub.weight_kg !== undefined && sub.weight_kg > 0 && sub.weight_kg !== weight) {
-          return `+ 休 + ${sub.weight_kg}Kg x${sub.reps}`;
-        }
-        return `+ 休 + ${sub.reps}`;
-      }
-      if (sub.mode === "補") {
-        return `+ 補${sub.reps}`;
-      }
-      if (sub.mode === "遞減") {
-        return `+ ${sub.weight_kg || 0}Kg x${sub.reps} (遞減組)`;
-      }
-      return "";
-    }).filter(Boolean);
-
-    let full = [mainPart, ...subParts].join(" ");
-    if (notes.trim()) {
-      full += ` ${notes.trim()}`;
-    }
-    return full;
   }
 
   // 快速新增單組 (熱身組自動插入至熱身區，正式組依序遞增，防重複點擊)
@@ -1664,16 +1451,7 @@ export default function WorkoutDetailPage({
 
   // 乾淨格式化組數文字（過濾殘留 set X: 與新舊休/遞減語法差異，統一為現行標準顯示）
   function cleanSetDisplay(s: SetItem, ex?: Exercise): string {
-    const exObj = ex || exercises.find((e) => e.id === s.exercise_id);
-    const isBodyweight = exObj?.weight_type === "bodyweight" || exObj?.name.includes("自重");
-
-    if (s.raw_text) {
-      const normalized = normalizeSetBodyText(s.raw_text, isBodyweight);
-      if (normalized) return normalized;
-    }
-
-    const wPart = isBodyweight && s.weight_kg === 0 ? "自身體重" : `${s.weight_kg}Kg`;
-    return `${wPart} x${s.reps}`;
+    return cleanSetDisplayFor(s, exercises, ex);
   }
 
   function buildSessionSummaryReport(finalSets: SetItem[]) {

@@ -1,1 +1,2 @@
 @AGENTS.md
+@WORKOUT_RULES.md

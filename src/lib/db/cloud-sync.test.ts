@@ -550,7 +550,7 @@ async function main() {
   });
 
   // -------------------------------------------------------------------------
-  // Known bugs (documented, not failing the suite)
+  // Sync race regressions (previously known bugs, now guarded by localTouchedAt in cloud.ts)
   // -------------------------------------------------------------------------
   await test(
     "regression: local edit of the SAME set during in-flight delta is overwritten by the stale delta row",

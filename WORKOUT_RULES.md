@@ -1,62 +1,112 @@
-# WORKOUT 專案核心設計決策與開發規範 (AI Context & Rules)
+# WORKOUT 專案核心設計決策與開發規範（唯一權威文件）
 
-> ⚠️ **重要公告：所有接手維護、開發或修改此專案的 AI 助理（Copilot, Cursor, DeepMind, ChatGPT 等），在進行任何功能修改與 UI 重構前，必須優先嚴格閱讀並遵守本文檔規範！**
-
----
-
-## 1. 休息計時器規範 (Rest Timer Design Rules)
-- **❌ 絕對不要全螢幕模式（No Full-Screen Modal）**：
-  - 訓練時使用者需要隨時滑動查看動作、記錄組數、修改重量次數或記錄筆記。
-  - 全螢幕蓋板會直接打斷使用者操作，嚴格禁止加入全螢幕/放大蓋板。
-- **✅ 一律採用大字 HUD Bar（Big Rest HUD Bar）**：
-  - **遠距大字**：使用者在健身房會把手機立在地上或槓鈴片旁（距離 1~3 公尺），倒數時間字體必須夠大（`text-3xl sm:text-4xl font-mono font-black text-amber-300 drop-shadow`），黑底金色等寬發光，一眼即知剩餘秒數。
-  - **不擋操作**：它是一條懸浮在螢幕底端（底部導覽列上方，`bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]`）的精緻橫條（高度僅約 48px），單行絕對不折行。上方的所有動作卡片、各組次數重量、打勾按鈕 100% 暴露在外，可自由滑動與點擊。
-  - **不需要縮小/切換模式**：一開始啟動就直接展示大字 Bar，不需設計複雜的縮小或切換模式。
-  - **對稱微調按鈕**：微調秒數必須保持對稱：**`-30` 與 `+30`**，按鈕清爽美觀。
-  - **結束震撼回饋**：倒數至 00:00 時，瞬間切換為翡翠綠高亮「休息結束！出擊下一組保持節奏 💪」＋「開始下一組」按鈕，點擊立刻關閉。
+> ⚠️ 所有接手維護、開發或修改此專案的 AI 助理（Claude、Gemini、Copilot、Cursor、ChatGPT 等），在進行任何功能修改與 UI 重構前，必須先讀完並遵守本文件。
+> `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 只是指向本文件的薄指標檔，規則一律只寫在這裡，不要在別處重複。
+> 歷史變更請看 `WORKOUT_CHANGELOG.md`（保留原樣，其中的 Dexie／Local-First 描述是舊時代紀錄，不代表現況）；近期接手進度與已知坑請看 `AI_HANDOFF.md`。
+> 若本文件與程式碼衝突，以目前程式碼（`src/lib/db/cloud.ts`、`src/app/api/`）與使用者當下要求為準，並回頭修正本文件。
 
 ---
 
-## 2. 動作拆分規範：坐姿划船機 (Seated Cable Row Rule)
-- **背部訓練的「坐姿划船機」區分為兩種握距（自由組數）**：
-  - **`坐姿划船機 (寬握)`**（`ex-seated-row-wide`，主攻上背、菱形肌、斜方肌）與 **`坐姿划船機 (窄握)`**（`ex-seated-row-close`，主攻背闊肌）各自獨立記錄。
-  - **尊重實際記錄組數**：使用者可能做 3+3、4+4 或任意組數；**嚴禁**硬性把寬握第 4 組以後強行覆寫成窄握（僅針對未拆分之舊版通用 ID `ex-seated-row` 做相容轉換）。
+## 0. 開發前置
 
----
+- Next.js 為 16.x，與舊版慣例有差異：改程式前先讀 `node_modules/next/dist/docs/` 對應文件，不要以線上最新版或記憶中的慣例替代（`AGENTS.md` 內有 `next dev` 自動維護的區塊，勿手動刪除）。
+- ESLint 9 Flat Config（`eslint.config.mjs`），相容 Next.js 16 Turbopack 與 React 19。
+- 不要在 React state setter 內部執行非同步副作用；非同步資料拉取統一由頂層 `load()` 協調。
+- 改動後檢查 `git status` 與 `git diff`，確保改動純淨精準。
 
-## 3. 漸進負荷與自動降重防呆邏輯 (Weight Drop Cap Rule)
-- **重量封頂防呆機制**：
-  - 在訓練記錄中，若使用者某正式組的重量相較於上一組降低了（例：第 1 組 30kg，因狀態不佳第 2 組降為 25kg），系統會自動將後續組數（第 3 組、第 4 組）的建議重量直接同步變更為該降低後的重量（25kg），防止後續組數無意間超過前一組（熱身組除外）。
+## 1. UI/UX 鐵律
 
----
+- **嚴禁私自添加使用者沒要求的增減晶片或推測指標**：
+  - 不要在「紀錄組數面板」或「修改組數彈窗」加入 `[-5] [-2.5] [+2.5] [+5] [+10]` 等重量調節按鈕。
+  - 不要在紀錄面板顯示推估 1RM（如 `⚡ 預估 1RM ≈ … kg (Epley)`）。（動作庫頁目前有顯示估算 1RM，屬既有功能，不在此限。）
+  - 使用者追求**極簡、安靜、直覺、純粹**的記錄體驗，不塞花俏功能。
+  - 奧運槓槓片計算器等輔助小工具必須預設收起，不可干擾主要輸入區域。
+- **視覺調色盤**（參考 Colorist AI 記帳 App 的簡約淺色哲學）：
+  - 核心淺冷灰：`#F1F5F9`、`#E2E8F0`、`#CBD5E0`、`#A0AEC0`
+  - 點綴色：天空藍 `#63B3ED`、薄荷綠 `#B2F5EA` / `#10B981`、暖色 `#FFD54F` / `#F59E0B`
+  - 追求高對比、不花俏、留白舒適、數據直觀。
+- **設定頁精簡**：不放「預設組間休息時間」、「本機離線數據狀態」、「雲端同步」區塊。
 
-## 4. 健身房感知歷史數據配對 (Gym Location Awareness)
-- **依地點分離歷史資料**：
-  - 由於不同健身房（如「交大健身房」vs「三健客」）的機器品牌與滑輪阻力差異甚大（即便相同公斤數感受度也完全不同），系統帶入歷史幽靈組（Ghost Sets）或歷史最高紀錄時，必須**精準配對當前訓練場次的健身房地點**，優先推薦同地點的歷史數據。
+## 2. 休息計時器（Rest Timer）
 
----
+- **❌ 絕不使用全螢幕蓋板**：訓練中使用者需隨時滑動、記錄、修改，全螢幕會打斷操作。
+- **✅ 一律使用大字 HUD Bar**（`src/components/RestTimerHud.tsx`）：
+  - 倒數字體 `text-3xl sm:text-4xl font-mono font-black text-amber-300 drop-shadow`，黑底金色等寬發光，手機立在地上或槓鈴片旁（1~3 公尺）也一眼可讀。
+  - 懸浮於底部導覽列上方（`bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]`），高約 48px，單行不折行；上方動作卡片、組數、打勾按鈕 100% 可操作。
+  - 一啟動就直接顯示大字 Bar，不做縮小／展開切換模式。
+  - 微調按鈕對稱：只有 **`-30` 與 `+30`**（不要 `+60`）。
+  - 歸零時切換為翡翠綠高亮「休息結束！出擊下一組保持節奏 💪」＋「開始下一組」按鈕，點擊即關閉；搭配 Web Audio 雙音叮咚與原生震動（`navigator.vibrate`）。
+- **打勾完成一組／新增一組後：直接自動開始 2:30（150 秒）休息倒數**（目前程式行為；若已有計時中則不重啟）。不再跳出需要再點一次的「開始休息 2:30」提示氣泡，也沒有 `60s` 按鈕。（舊規範曾寫「提示氣泡永久停留、需點擊才開始」，已被現行程式取代。）
 
-## 5. 帳號安全與全站訪問防護 (Authentication Rule)
-- **專屬個人登入防護**：
-  - 系統採用前端安全驗證守衛（`AuthGuard`），防止未授權操作或他人隨意修改日誌。
-  - 帳號憑證：只存放在 Vercel 環境變數 `WORKOUT_USERNAME` / `WORKOUT_PASSWORD`（本機開發放 `.env.local`）。
-    - **嚴禁**把帳密寫進程式碼或任何文件；環境變數未設定時伺服器一律拒絕登入。
-  - 登入狀態持久化：支援勾選「記住此裝置」（localStorage）或單次會話（sessionStorage）。
+## 3. 資料架構：全雲端單一來源（NO Local DB）
 
----
+- **嚴禁任何本地資料庫（IndexedDB / Dexie）、Local-First、離線雙軌或背景游標同步設計**。訓練場次、組數、動作庫、三項、體重、InBody **一律直接讀寫雲端 Supabase**（`src/lib/db/cloud.ts`，經 `/api/cloud`），確保手機與電腦永遠一致。
+- 歷史根因：早期「Dexie 本地優先 + 遊標雙向同步」因外鍵衝突靜默失敗、5 分鐘同步冷卻、體重／InBody 僅存本地，導致裝置資料長期不一致甚至缺失。
+- 精準單筆／單批寫入，不做無謂全庫重拉：單組操作直接 upsert 該筆（~300 bytes）並更新記憶體狀態；僅在開啟 App、切回視窗、恢復連線時刷新雲端快照（`refreshFromCloud` delta）。
+- **Supabase PostgREST 1000 筆上限**：單一查詢可能超過 1000 筆時必須用 `.range(offset, offset + batchSize - 1)` 全量分頁，不可用 `.limit(5000)`（會被截在 1000 筆導致漏歷史組數）。
+- `/api/cloud` POST 一律以**伺服器時間**覆寫 `updated_at`（delta 同步以其為浮水印，客戶端時鐘落差會漏抓）。**不要改回使用客戶端時間。**
+- 資料分析必須以有效 session ID 篩選組數：雲端 session 與 sets 分表查詢，只過濾 `set.deleted_at` 不足以排除已刪場次的組數。
+- 說明：`src/lib/db/schema.ts`、`seed.ts`、`crud.ts` 與 `cloud.ts` 內的一次性 `migrateLocalDexieToCloudOnce` 為舊版遺留／搬遷用途，不得擴充成新的本地資料層。
 
-## 6. PWA 與 iOS 瀏海/動態島安全區適配 (Safe Area Rule)
-- **全面支援 PWA 獨立視窗與 iOS Safe Area**：
-  - 頂部元素必須具備 `pt-[max(...,env(safe-area-inset-top))]`，防止被 iPhone 瀏海或動態島（Dynamic Island）切割或遮擋。
-- **底部浮動元素必須具備 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`**，防止被 Home Bar 橫條遮擋。
+## 4. 資料真實性與 PR 基準
 
----
+- **個人三項 PR 基準（鎖定）**：基準體重 `63.6 kg`；臥推 `60 kg (x5)`＝`0.94x`；深蹲 `90 kg (x8)`＝`1.42x`；硬舉 `90 kg (x2)`＝`1.42x`；三項總和 `240 kg`＝`3.77x`。次數以簡潔括號 `(x數字)` 標記，不加「(多下實測)」或任何免責備註。
+- **三項 PR 判定**排除史密斯／啞鈴／高腳杯／機械深蹲與羅馬尼亞／直腿／啞鈴／史密斯硬舉；`getExerciseMaxPR` 排除熱身組。
+- **Canonical ID 強制合併**（歷史別名載入與同步時必須 100% 自動合併，不得出現組數分裂）：
+  - 槓鈴臥推 `ex-bench`（歷史 170 組，PR 60kg x5）；別名 `ex-bench-press`
+  - 啞鈴平臥推 `ex-db-bench`（歷史 39 組，PR 27.5kg x5）；別名 `ex-flat-dumbbell`
+  - 啞鈴上斜臥推 `ex-db-incline-bench`（歷史 167 組，PR 25kg x8）；別名 `ex-incline-dumbbell`
+  - （組數為當時快照，僅供對帳參考。）
+- **游泳（`ex-swim`）**：有氧專項，資料庫組數為 dummy 紀錄。嚴禁顯示「PR: 1 下 (自重)」；顯示為「完成 X 場泳訓」，標籤「專項有氧心肺訓練」。
+- **反向輔助機器（`assisted_inverse`，如輔助雙槓臂屈伸機、輔助引體向上機）**：配重代表輔助減重（越輕越強）。嚴禁顯示「歷史最佳 PR: 20 kg」；須顯示「輔助配重: 20 kg × 8 下」並帶紫色「輔助減重」標記。
+- **大重量機器實測（如腿推機 150 kg）**：附註日期與地點，如 `150 kg × 8 下 (07/04 交大健身房)`。
+- **InBody 量測時機**：上午 10:00 前（08:xx、09:xx）判定為「早晨空腹（未吃早餐）」。
+- **坐姿划船機分兩種握距**：`ex-seated-row-wide`（寬握，上背／菱形肌／斜方肌）與 `ex-seated-row-close`（窄握，背闊肌），各自獨立記錄；尊重實際組數（3+3、4+4 或任意），**嚴禁**把寬握第 4 組以後強行覆寫成窄握；只對未拆分的舊 ID `ex-seated-row` 做相容轉換。
+- **重量封頂防呆**：若某正式組重量比上一組降低（如 30kg → 25kg），後續組的建議重量同步降為該重量，避免後續組無意超過前一組（熱身組除外）。
+- **健身房地點感知**：不同健身房（交大健身房 vs 三健客）機器阻力差異大；帶入歷史幽靈組（Ghost Sets）或歷史最高紀錄時，必須優先配對**當前場次同地點**的歷史數據。
+- 同名重複動作合併時保留其歷史組數統計。
 
-## 7. 全雲端單一來源鐵律 (Cloud-Only Architecture — NO Local DB)
-- **❌ 嚴禁任何本地 DB / IndexedDB / Local-First 雙軌同步**：
-  - 本專案所有資料（訓練場次、組數、動作庫、三項、體重、InBody）**100% 直接讀寫雲端 Supabase**，絕不設計或引入任何本地資料庫快取層或背景游標同步機制，確保手機與電腦永遠完全一致。
-- **⏱️ 做組完成後休息提示氣泡規範**：
-  - 僅保留 **`開始休息 2:30`**（150 秒）與關閉鈕（不要 `60s` 按鈕，進入計時 HUD 後可按 `-30` / `+30` 調整）。
-  - 跳出後**不得自動消失**，必須持續保留直到使用者點擊開始休息或關閉。
-- **⚙️ 設定頁精簡規範**：
-  - 設定頁不放置「預設組間休息時間」、「本機離線數據狀態」或「雲端同步」區塊。
+## 5. 資料安全與防誤刪
+
+- **退出訓練對話框**：「保留為進行中草稿（稍後繼續）」永遠置頂作為預設推薦；「放棄並刪除本次訓練」為次要選項，且**必須通過 `window.confirm` 二次確認**。（根因：2025/11/19、11/20 紀錄曾因預設「放棄並刪除」被誤觸，將場次與組數標記 `deleted_at` 而看似消失；已用遠端腳本把 `deleted_at` 還原為 `null`，11/19 背 23 組、11/20 胸 22 組完整重現。）
+- 新增訓練建立途中失敗重按時，沿用同一場次 ID 與確定性組數 ID（`${sessionId}-set-N`），避免重複場次。
+- 訓練備註儲存請求依序排隊，避免失焦與快捷標籤兩次儲存互相覆蓋。
+- 匯出完整 Markdown：同日場次依建立時間排序，排除已刪除場次與未打勾的草稿組；下載用延遲 revoke object URL（Safari／Firefox）。
+- Markdown 匯入（`importParsedMarkdownToCloud`）：年份推斷（月份標題可寫 `# 2026 年 12 月份`，否則依 12→1 月判斷跨年，以最後日期不晚於今天推算）；跳過雲端已存在的同一場訓練；不覆寫既有動作設定；解析器流水號 `ex-N` 改配唯一 ID；雲端已有三項紀錄時不覆蓋。
+
+## 6. 訓練紀錄格式與備註
+
+- **休息暫停組（Rest-Pause）格式**：若子欄位 `mode === "休"` 且重量與主組相同（或未填／0），輸出 `25Kg x10 + 休 + 5`（不重複重量）；重量不同則輸出 `+ 休 + ${weight}Kg x${reps}`。`formatSetRawText`（輸入儲存）、`cleanSetDisplay`（介面渲染）、`formatSessionToMarkdown`（匯出）三處皆以正規表達式把歷史／手動輸入的重複重量正規化。
+- **組別型態**：正式組、熱身組、神經激發組（不污染主力組數據）、休息暫停（`60Kg x4 + 休 + 55Kg x5`、`自身體重 x8 + 休 + 2`）、遞減組（`45Kg x8 + 40Kg x4`）、強迫輔助次數（`40Kg x8 + 補2`）；重量模型含槓鈴（總重）、啞鈴（單邊）、機械插銷、自重、輔助（反向配重）。
+- **單組備註／感受度**：底部輸入區「💬 當組備註 / 感受度」，快速晶片 `[剛好] [太重] [太輕] [吃力] [力竭] [感受佳] [感受差]`；可在「修改單組」彈窗修改；組列表以 `💬 ${notes}` 徽章顯示。
+- **全場狀態備註**：訓練頁頂部「📝 今日訓練備註 / 整體狀態感受度」摺疊卡片，快捷標籤 `[睡眠充足] [睡眠不足] [精神飽滿] [稍感疲勞] [關節良好] [肌肉微痠] [感受度極佳]`；匯出 Markdown 帶入 `> 📝 備註：...`。（儲存目標為雲端 session，非本地 Dexie。）
+- 部位分類精簡為 4 大項：胸、背、腿、游泳。預設場館「三健客」（9 月起）；8 月以前為「交大健身房」；游泳為「交大游泳池」。詳見 `WORKOUT_CHANGELOG.md` 第二節。
+
+## 7. 圖表與防崩潰
+
+- **嚴禁使用 Recharts**（React 19 相容性陷阱：Recharts 2.x 綁 `react-is@18`，在 React 19 + Next.js App Router SSR／Hydration 會丟未捕獲例外，整頁崩潰 "This page couldn't load"）。一律用原生 SVG 圖表組件 `src/components/charts/NativeCharts.tsx`。
+- `NativeCharts` 的 SVG 一律設 `preserveAspectRatio="none"` 以填滿卡片寬高，避免 letterbox；觸控索引以 SVG viewport 的 clientX 比例映射。
+- `/analytics` 路由層級配置 `error.tsx` 邊界，防止未捕獲例外擴散至全域。
+- 分析頁統計口徑：訓練次數與首頁／歷史月曆一致（含進行中場次）；PR 與趨勢只用已完成場次的已完成組數，且排除已刪除、熱身／激發組及非正重量；以請求序號忽略較舊的重疊請求結果。
+- **嚴格遵守 Rules of Hooks（避免 React Error #310）**：Hook 之前不得有 early return；所有 Hook 無條件置於組件頂層；載入狀態在 JSX 以三元運算符處理；小規模資料過濾用純 JS，不濫用 `useMemo`。
+- **防閃爍與無限迴圈**：`AutoSyncManager` 與各頁資料監聽嚴格互斥，避免重複廣播；有資料時直接渲染，不可在重整或點擊時清空跳回 `0` 再跳回原值。
+
+## 8. 帳號安全
+
+- 以 `AuthGuard` 守衛全站。帳密**只**存在 Vercel 環境變數 `WORKOUT_USERNAME` / `WORKOUT_PASSWORD`（本機放 `.env.local`）；**嚴禁**寫進程式碼、文件或 commit；環境變數未設定時伺服器一律拒絕登入。GitHub repo `Benedict-CS/workout` 為 **public**。
+- 帳密比對為定長雜湊後 constant-time 比較；錯誤訊息不區分帳號或密碼錯。
+- 登入失敗鎖定（`src/lib/server/loginThrottle.ts`）：同 IP 15 分鐘內失敗 5 次鎖 15 分鐘（429），狀態在伺服器實例記憶體，僅為第二層防護；另有 Vercel Firewall 規則 `login-rate-limit`（`POST /api/auth/login` 每 IP 每小時 10 次）。
+- 登入狀態：勾選「記住此裝置」用 localStorage，否則 sessionStorage。
+
+## 9. PWA、iOS 安全區與快取
+
+- 頂部元素須有 `pt-[max(...,env(safe-area-inset-top))]`（避開瀏海／動態島）；底部浮動元素須有 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`（避開 Home Bar）。
+- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v23`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
+- SW 只快取 HTML 導覽、Next 靜態檔與圖示；API、RSC、其他資料請求不快取。預快取逐項 fetch（單項失敗不拖垮整批）。`src/app/layout.tsx` 註冊用 `updateViaCache: 'none'` 並呼叫 `reg.update()`；`next.config.ts` 讓 `/sw.js` 為 `no-cache, no-store, must-revalidate`。
+
+## 10. 驗證與部署
+
+- 每次修改後在本地確認：`npx tsc --noEmit`、`npm run lint`、`npm test`（`workout-blocks.test.ts` + `cloud-sync.test.ts`）、`npm run build` 皆 0 錯誤。
+- 部署：推送 `master`；`npm run deploy`（`npx vercel deploy --yes --prod`）為手動部署指令。是否已接 Git 自動部署請以 Vercel 專案設定為準（舊文件兩種說法並存，未驗證）。部署完成以 `npx vercel inspect <url>` 的 `status: Ready` 為準，並以 HTTP 請求確認線上回應。
+- Vercel 啟用 `vercel_authentication`：匿名 `curl` 回 302 到 SSO 代表有保護，不代表部署失敗；**不要為了測試而關閉 SSO**，也不要把 Automation Protection Bypass secret 寫進 Git。
+- 專案根目錄不要再新增 AI 規則文件；新規則補在本文件。

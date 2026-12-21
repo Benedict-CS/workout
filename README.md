@@ -1,19 +1,18 @@
 # Workout 力量訓練記錄系統 (Workout Tracker)
 
-專為力量訓練與健力/健美設計的現代化、離線優先（Offline-First）訓練日誌 App。  
-延續 **Record（記帳本）** 的核心架構設計，專注於極速錄入、組間休息低干擾、無網路環境流暢運行與漸進式超負荷數據追蹤。
+專為力量訓練與健力/健美設計的現代化、全雲端單一來源（Cloud-Only）訓練日誌 App。  
+延續 **Record（記帳本）** 的核心架構設計，專注於極速錄入、組間休息低干擾、漸進式超負荷數據追蹤。
 
 ---
 
-> 📌 **重要開發指引**：本專案所有核心設計決策、動作拆分規則（坐姿划船機寬/窄距）、休息計時器規範（大字 HUD 不擋編輯、對稱 -30/+30）與權限規則，請參閱 [WORKOUT_RULES.md](file:///C:/Users/king/workout/WORKOUT_RULES.md)。所有接手本專案的 AI 助理均須嚴格遵守該文檔規範。
+> 📌 **重要開發指引**：本專案所有核心設計決策、動作拆分規則（坐姿划船機寬/窄距）、休息計時器規範（大字 HUD 不擋編輯、對稱 -30/+30）與權限規則，請參閱 [WORKOUT_RULES.md](WORKOUT_RULES.md)。所有接手本專案的 AI 助理均須嚴格遵守該文檔規範。
 
 ---
 
 ## 🌟 核心特色 (Key Features)
 
-1. **離線優先架構 (Offline-First via Dexie.js)**
-   * 健身房地下室或訊號死角**完全不受影響**，本機 IndexedDB 秒存 0 延遲。
-   * 連上網路後自動與 Supabase 雲端雙向增量同步。
+1. **全雲端單一來源 (Cloud-Only, Supabase)**
+   * 所有資料直接讀寫 Supabase（經 `/api/cloud`），手機與電腦永遠一致；不使用本地 IndexedDB／離線雙軌同步（詳見 WORKOUT_RULES.md 第 3 節）。
 
 2. **符合真實重訓的靈活組數型態 (Real-World Set Logging)**
    * **正式組 (Normal)**：重量 × 次數（自動計算 1RM 與總量）。
@@ -39,9 +38,8 @@
 
 * **前端框架**：[Next.js 15/16](https://nextjs.org/) (App Router) + [React 19](https://react.dev/)
 * **樣式系統**：[Tailwind CSS v4](https://tailwindcss.com/)
-* **本機資料庫**：[Dexie.js](https://dexie.com/) (IndexedDB)
 * **雲端資料庫與驗證**：[Supabase](https://supabase.com/) (PostgreSQL + RLS 安全政策)
-* **圖表與視覺化**：[Recharts](https://recharts.org/)
+* **圖表與視覺化**：原生 React SVG（`NativeCharts.tsx`，禁用 Recharts）
 * **圖標庫**：[Lucide React](https://lucide.dev/)
 * **部署平台**：[Vercel](https://vercel.com/)
 
@@ -65,7 +63,7 @@ workout/
 │   │   ├── types.ts           # 完整 TypeScript 型別定義
 │   │   ├── parser/            # Markdown 訓練日誌自動解析核心
 │   │   └── db/
-│   │       ├── schema.ts      # Dexie.js 本機資料庫定義
+│   │       ├── schema.ts      # 舊版 Dexie 定義（遺留，勿擴充）
 │   │       ├── crud.ts        # 資料庫查詢與 1RM 計算
 │   │       ├── seed.ts        # 初始資料自動預載機制
 │   │       └── seed-data.json # 歷史日誌種子資料

@@ -83,7 +83,7 @@
 1. Vercel deployment 啟用了 `vercel_authentication` 保護。匿名 `curl` 回應 `302` 到 Vercel SSO，這代表有保護，不代表部署失敗。部署是否完成以 `npx vercel inspect <deployment-url>` 的 `status: Ready` 為準。不要為了匿名測試而關閉 SSO。
 2. 本次用 `npx vercel curl` 嘗試在保護下驗證部署時，CLI 自動為專案建立一組 Automation Protection Bypass secret。CLI 回報該密鑰會保留在專案設定；`npx vercel project protection workout --json` 顯示 `protectionBypass.enabled: true`、`count: 1`。密鑰值沒有記錄在本文件，也不要把它寫進 Git。若不需要此自動化繞過，請由有權限的人在 Vercel 專案 Deployment Protection 中撤銷該 secret；不要停用整體 SSO。
 3. `AGENTS.md` 要求編輯 Next.js 程式前先閱讀此安裝版本文件；此任務讀過 `node_modules/next/dist/docs/01-app/02-guides/progressive-web-apps.md`。不要以線上最新版慣例替代目前安裝版本文件。
-4. `WORKOUT_RULES.md`、`WORKOUT_DEV_GUIDELINES.md`、README 與舊 `WORKOUT_CHANGELOG.md` 有不同時期的架構／資料儲存描述。修改前先看目前 `src/lib/db/cloud.ts`、API 與最近 commit，並確認使用者當下要求；文件中的 Dexie／Cloud-only 描述不能直接視為同時有效的事實。
+4. `WORKOUT_RULES.md`（已合併原 WORKOUT_DEV_GUIDELINES.md）、README 與舊 `WORKOUT_CHANGELOG.md` 有不同時期的架構／資料儲存描述。修改前先看目前 `src/lib/db/cloud.ts`、API 與最近 commit，並確認使用者當下要求；文件中的 Dexie／Cloud-only 描述不能直接視為同時有效的事實。
 5. 資料分析時應以有效 session ID 篩選組數。雲端 endpoint 對 session 與 sets 分表查詢；只過濾 `set.deleted_at` 不足以排除已刪場次的組數。
 
 ## 後續建議
