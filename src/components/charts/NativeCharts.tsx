@@ -1,6 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  evenXPositions,
+  nearestIndex,
+  niceTicksFromZero,
+  pearsonCorrelation,
+  pickLabelIndices,
+  timeXPositions,
+} from "./chart-math";
 
 // 量測圖表容器實際寬度，讓 SVG 以 1:1 比例繪製（文字與圓點不再被拉伸或壓扁）
 function useMeasuredWidth(fallback = 500) {
@@ -22,21 +30,141 @@ function useMeasuredWidth(fallback = 500) {
   return [ref, Math.max(240, width)] as const;
 }
 
-function resolveChartIndexFromClientX(
-  svgEl: SVGSVGElement | null,
-  clientX: number,
-  svgWidth: number,
-  padLeft: number,
-  plotW: number,
-  count: number
-): number | null {
-  if (!svgEl || count <= 0) return null;
-  if (count === 1) return 0;
-  const rect = svgEl.getBoundingClientRect();
-  if (!rect.width || rect.width <= 0) return null;
-  const svgX = ((clientX - rect.left) / rect.width) * svgWidth;
-  const ratio = Math.max(0, Math.min(1, (svgX - padLeft) / plotW));
-  return Math.min(count - 1, Math.max(0, Math.round(ratio * (count - 1))));
+const AXIS_TEXT = "#9ca3af";
+
+/** 圖表資料變動（切換時段、範圍）後，舊的選取索引可能超出範圍，一律視為未選取 */
+function clampHover(index: number | null, count: number): number | null {
+  return index !== null && index >= 0 && index < count ? index : null;
+}
+
+/** X 軸標籤：抽樣避免重疊；選取中的點一定顯示，並讓開與它相鄰的標籤 */
+function resolveAxisLabels(xs: number[], minGap: number, hover: number | null): number[] {
+  const picked = pickLabelIndices(xs, minGap);
+  if (hover === null || picked.includes(hover)) return picked;
+  return [...picked.filter((i) => Math.abs(xs[i] - xs[hover]) >= minGap), hover].sort((a, b) => a - b);
+}
+
+/** 三張圖表共用的 SVG 外框：滑鼠懸停、觸控拖曳與鍵盤左右鍵皆可逐點查看 */
+function ChartFrame({
+  boxRef,
+  width,
+  height,
+  xs,
+  hover,
+  onHover,
+  label,
+  children,
+}: {
+  boxRef: (el: HTMLDivElement | null) => void;
+  width: number;
+  height: number;
+  xs: number[];
+  hover: number | null;
+  onHover: (index: number | null) => void;
+  label: string;
+  children: React.ReactNode;
+}) {
+  const scrubbingRef = useRef(false);
+
+  const inspect = (e: React.PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width) return;
+    const idx = nearestIndex(xs, ((e.clientX - rect.left) / rect.width) * width);
+    if (idx !== null && idx !== hover) onHover(idx);
+  };
+
+  return (
+    <div ref={boxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
+      <svg
+        width="100%"
+        height={height}
+        preserveAspectRatio="xMidYMid meet"
+        viewBox={`0 0 ${width} ${height}`}
+        style={{ height }}
+        className="block w-full min-w-0 max-w-full touch-pan-y cursor-crosshair rounded-lg outline-none focus-visible:ring-1 focus-visible:ring-emerald-500/60"
+        role="group"
+        aria-label={`${label}，可用左右方向鍵逐點查看`}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") return onHover(null);
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          const from = hover ?? xs.length - 1;
+          onHover(Math.max(0, Math.min(xs.length - 1, from + (e.key === "ArrowLeft" ? -1 : 1))));
+        }}
+        onPointerDown={(e) => {
+          scrubbingRef.current = e.pointerType !== "mouse";
+          inspect(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.pointerType === "mouse" || scrubbingRef.current) inspect(e);
+        }}
+        onPointerUp={() => {
+          scrubbingRef.current = false;
+        }}
+        onPointerCancel={() => {
+          scrubbingRef.current = false;
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") onHover(null);
+        }}
+      >
+        {/* 事件一律由最外層 svg 接收，避免觸控拖曳中節點重繪而中斷 */}
+        <g pointerEvents="none">{children}</g>
+      </svg>
+    </div>
+  );
+}
+
+function BackToLatestButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-[11px] px-2 py-1 rounded-lg bg-[#12141c] border border-[#262b3d] text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"
+    >
+      回最新
+    </button>
+  );
+}
+
+function CrosshairLine({ x, top, bottom }: { x: number; top: number; bottom: number }) {
+  return (
+    <line x1={x} y1={top} x2={x} y2={bottom} stroke="#6b7280" strokeWidth="1.5" strokeDasharray="2 2" />
+  );
+}
+
+/** 日期型 X 軸標籤：同一年顯示 MM/DD，跨年度時加上年份避免混淆 */
+function DateAxisLabels({
+  xs,
+  dates,
+  y,
+  hover,
+}: {
+  xs: number[];
+  dates: string[];
+  y: number;
+  hover: number | null;
+}) {
+  const years = new Set(dates.map((d) => d.slice(0, 4)));
+  const format = (d: string) => (years.size > 1 ? d.slice(2, 10) : d.slice(5, 10)).replace(/-/g, "/");
+  return (
+    <>
+      {resolveAxisLabels(xs, years.size > 1 ? 88 : 64, hover).map((i) => (
+        <text
+          key={i}
+          x={xs[i]}
+          y={y}
+          textAnchor={xs.length === 1 ? "middle" : i === 0 ? "start" : i === xs.length - 1 ? "end" : "middle"}
+          fill={hover === i ? "#ffffff" : AXIS_TEXT}
+          fontSize="10"
+          fontWeight={hover === i ? "bold" : "normal"}
+        >
+          {format(dates[i])}
+        </text>
+      ))}
+    </>
+  );
 }
 
 interface MonthData {
@@ -52,10 +180,8 @@ interface MonthData {
 // 1. 每月三項最高重量成長曲線 (SVG 原生零依賴圖表)
 // -------------------------------------------------------------
 export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [rawHoverIndex, setHoverIndex] = useState<number | null>(null);
   const [chartBoxRef, measuredWidth] = useMeasuredWidth();
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const isTouchScrubbingRef = useRef(false);
 
   const validData = Array.isArray(data)
     ? data.filter(
@@ -66,7 +192,7 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
       )
     : [];
 
-  if (validData.length === 0) {
+  if (!validData.some((d) => d.bench > 0 || d.squat > 0 || d.deadlift > 0)) {
     return (
       <div className="h-56 flex items-center justify-center text-xs text-gray-500 bg-[#141620] rounded-xl border border-[#262b3d]/50">
         尚無三項訓練紀錄
@@ -78,9 +204,9 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
   const allVals = validData
     .flatMap((d) => [Number(d.bench) || 0, Number(d.squat) || 0, Number(d.deadlift) || 0])
     .filter((v) => v > 0);
+  const yTicks = niceTicksFromZero(allVals.length > 0 ? Math.max(...allVals) : 0);
   const minVal = 0;
-  const maxRaw = allVals.length > 0 ? Math.max(...allVals) : 90;
-  const maxVal = Math.max(60, Math.ceil((maxRaw + 10) / 10) * 10);
+  const maxVal = yTicks[yTicks.length - 1];
 
   const width = measuredWidth;
   const height = 224;
@@ -92,11 +218,9 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
   const plotW = Math.max(10, width - padLeft - padRight);
   const plotH = Math.max(10, height - padTop - padBottom);
 
-  const getX = (idx: number) => {
-    if (validData.length <= 1) return padLeft + plotW / 2;
-    const x = padLeft + (idx / (validData.length - 1)) * plotW;
-    return isFinite(x) ? Math.round(x * 10) / 10 : padLeft;
-  };
+  const xs = evenXPositions(validData.length, padLeft, plotW);
+  const getX = (idx: number) => xs[idx];
+  const hoverIndex = clampHover(rawHoverIndex, validData.length);
 
   const getY = (rawVal: any) => {
     const val = Number(rawVal) || 0;
@@ -107,27 +231,22 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
     return isFinite(y) ? Math.round(y * 10) / 10 : padTop + plotH / 2;
   };
 
-  // 生成折線路徑 (濾除非數值座標)
-  const benchPoints = validData
-    .map((d, i) => `${getX(i)},${getY(d.bench)}`)
-    .filter((pt) => !pt.includes("NaN"))
-    .join(" ");
-  const squatPoints = validData
-    .map((d, i) => `${getX(i)},${getY(d.squat)}`)
-    .filter((pt) => !pt.includes("NaN"))
-    .join(" ");
-  const deadPoints = validData
-    .map((d, i) => `${getX(i)},${getY(d.deadlift)}`)
-    .filter((pt) => !pt.includes("NaN"))
-    .join(" ");
+  // 該月沒練到的項目不畫點，折線直接連到下一個有紀錄的月份（不可掉到 0 造成重量暴跌的假象）
+  const linePoints = (key: "bench" | "squat" | "deadlift") =>
+    validData
+      .map((d, i) => (Number(d[key]) > 0 ? `${getX(i)},${getY(d[key])}` : null))
+      .filter((pt): pt is string => pt !== null)
+      .join(" ");
+  const benchPoints = linePoints("bench");
+  const squatPoints = linePoints("squat");
+  const deadPoints = linePoints("deadlift");
 
-  // Y 軸刻度 (4 等分)
-  const yTicks = [
-    0,
-    Math.round(maxVal * 0.33),
-    Math.round(maxVal * 0.66),
-    maxVal,
-  ];
+  // 資料跨年度時，軸標籤改為 YY/MM，避免兩個「12月」無法分辨
+  const spansYears = new Set(validData.map((d) => String(d.monthKey).slice(0, 4))).size > 1;
+  const axisLabel = (d: MonthData) =>
+    spansYears && /^\d{4}-\d{2}/.test(d.monthKey) ? d.monthKey.slice(2, 7).replace("-", "/") : d.monthLabel;
+  const fullMonthLabel = (d: MonthData) =>
+    /^\d{4}-\d{2}/.test(d.monthKey) ? `${d.monthKey.slice(0, 4)} 年 ${d.monthLabel}` : d.monthLabel;
 
   const activeData =
     hoverIndex !== null && hoverIndex >= 0 && hoverIndex < validData.length
@@ -135,46 +254,17 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
       : validData[validData.length - 1];
   const isInspectingEarlier = hoverIndex !== null && hoverIndex < validData.length - 1;
 
-  const inspectAtClientX = (clientX: number) => {
-    const idx = resolveChartIndexFromClientX(svgRef.current, clientX, width, padLeft, plotW, validData.length);
-    if (idx !== null) setHoverIndex(idx);
-  };
-
   return (
     <div className="w-full min-w-0 max-w-full space-y-2 relative select-none">
-      <div ref={chartBoxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
-        <svg
-          ref={svgRef}
-          width="100%"
-          height={height}
-          preserveAspectRatio="xMidYMid meet"
-          viewBox={`0 0 ${width} ${height}`}
-          className="block w-full min-w-0 max-w-full h-56 overflow-visible touch-pan-y cursor-crosshair"
-          onPointerDown={(e) => {
-            isTouchScrubbingRef.current = e.pointerType !== "mouse";
-            inspectAtClientX(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (e.pointerType === "mouse" || isTouchScrubbingRef.current) {
-              inspectAtClientX(e.clientX);
-            }
-          }}
-          onPointerUp={() => {
-            isTouchScrubbingRef.current = false;
-          }}
-          onPointerCancel={() => {
-            isTouchScrubbingRef.current = false;
-          }}
-          onTouchStart={(e) => {
-            if (e.touches[0]) inspectAtClientX(e.touches[0].clientX);
-          }}
-          onTouchMove={(e) => {
-            if (e.touches[0]) inspectAtClientX(e.touches[0].clientX);
-          }}
-          onPointerLeave={(e) => {
-            if (e.pointerType === "mouse") setHoverIndex(null);
-          }}
-        >
+      <ChartFrame
+        boxRef={chartBoxRef}
+        width={width}
+        height={height}
+        xs={xs}
+        hover={hoverIndex}
+        onHover={setHoverIndex}
+        label="每月三項最高重量圖"
+      >
           {/* 背景橫向網格線與 Y 軸標籤 */}
           {yTicks.map((tick) => {
             const y = getY(tick);
@@ -193,7 +283,7 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
                   x={padLeft - 6}
                   y={y + 3}
                   textAnchor="end"
-                  fill="#6b7280"
+                  fill={AXIS_TEXT}
                   fontSize="10"
                   fontFamily="monospace"
                 >
@@ -204,40 +294,23 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
           })}
 
           {/* X 軸刻度文字 */}
-          {validData.map((d, i) => {
-            const x = getX(i);
-            // 依實際寬度抽樣月份標籤，避免窄螢幕文字重疊（首末月與選取中的月份一定顯示）
-            const labelStep = Math.max(1, Math.ceil((validData.length * 42) / plotW));
-            const isLast = i === validData.length - 1;
-            const lastShown = Math.floor((validData.length - 1) / labelStep) * labelStep;
-            const tooCloseToLast = !isLast && i === lastShown && validData.length - 1 - i < labelStep;
-            if (hoverIndex !== i && !isLast && (i % labelStep !== 0 || tooCloseToLast)) return null;
-            return (
-              <text
-                key={d.monthKey || i}
-                x={x}
-                y={height - 8}
-                textAnchor="middle"
-                fill={hoverIndex === i ? "#ffffff" : "#6b7280"}
-                fontSize="11"
-                fontWeight={hoverIndex === i ? "bold" : "normal"}
-              >
-                {d.monthLabel}
-              </text>
-            );
-          })}
+          {resolveAxisLabels(xs, 42, hoverIndex).map((i) => (
+            <text
+              key={validData[i].monthKey || i}
+              x={getX(i)}
+              y={height - 8}
+              textAnchor="middle"
+              fill={hoverIndex === i ? "#ffffff" : AXIS_TEXT}
+              fontSize="11"
+              fontWeight={hoverIndex === i ? "bold" : "normal"}
+            >
+              {axisLabel(validData[i])}
+            </text>
+          ))}
 
           {/* 垂直選取輔助線 */}
           {hoverIndex !== null && (
-            <line
-              x1={getX(hoverIndex)}
-              y1={padTop}
-              x2={getX(hoverIndex)}
-              y2={height - padBottom}
-              stroke="#4b5563"
-              strokeWidth="1.5"
-              strokeDasharray="2 2"
-            />
+            <CrosshairLine x={getX(hoverIndex)} top={padTop} bottom={height - padBottom} />
           )}
 
           {/* 臥推線 (紅色) */}
@@ -282,7 +355,6 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
             const bY = getY(d.bench);
             const sY = getY(d.squat);
             const dY = getY(d.deadlift);
-            const colW = Math.max(14, plotW / validData.length);
 
             return (
               <g key={i}>
@@ -319,40 +391,21 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
                     strokeWidth="1.5"
                   />
                 )}
-
-                {/* 互動透明覆蓋點 (方便觸控與滑鼠懸停) */}
-                <rect
-                  x={x - colW / 2}
-                  y={padTop}
-                  width={colW}
-                  height={plotH}
-                  fill="transparent"
-                  className="cursor-pointer"
-                  onMouseEnter={() => setHoverIndex(i)}
-                  onTouchStart={() => setHoverIndex(i)}
-                />
               </g>
             );
           })}
-        </svg>
-      </div>
+      </ChartFrame>
 
       {/* 互動數據卡 (Tooltip Card) */}
       {activeData && (
         <div className="bg-[#181b26] border border-[#374151] rounded-xl p-3 text-xs shadow-xl space-y-1.5 flex items-center justify-between flex-wrap gap-2">
           <div className="font-bold text-white flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-            <span>{activeData.monthLabel} 實測紀錄</span>
+            <span>{fullMonthLabel(activeData)}實測最高</span>
             {isInspectingEarlier ? (
-              <button
-                type="button"
-                onClick={() => setHoverIndex(null)}
-                className="text-[10px] px-1.5 py-0.5 rounded bg-[#12141c] border border-[#262b3d] text-emerald-400 hover:text-emerald-300 cursor-pointer"
-              >
-                回最新
-              </button>
+              <BackToLatestButton onClick={() => setHoverIndex(null)} />
             ) : validData.length > 1 ? (
-              <span className="text-[10px] font-normal text-gray-500">點圖表可查各月</span>
+              <span className="text-[11px] font-normal text-gray-400">點圖表可查各月</span>
             ) : null}
           </div>
           <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
@@ -366,7 +419,8 @@ export function MonthlyTrendSvgChart({ data }: { data: MonthData[] }) {
               硬舉: <strong className="text-white">{activeData.deadlift > 0 ? `${activeData.deadlift}kg` : "-"}</strong>
             </span>
             <span className="text-amber-400 font-black sm:border-l sm:border-[#262b3d] sm:pl-3">
-              總和: {activeData.total > 0 ? `${activeData.total}kg` : "-"}
+              {activeData.bench > 0 && activeData.squat > 0 && activeData.deadlift > 0 ? "總和" : "已測合計"}:{" "}
+              {activeData.total > 0 ? `${activeData.total}kg` : "-"}
             </span>
           </div>
         </div>
@@ -390,16 +444,19 @@ export function SingleMetricSvgChart({
   color = "#06b6d4",
   unit = "kg",
   metricName = "數值",
+  timeScale = false,
+  emptyText = "尚無足夠數據繪製趨勢圖",
 }: {
   data: SingleSeriesPoint[];
   color?: string;
   unit?: string;
   metricName?: string;
+  /** X 軸依實際日期比例排列（適合每日量測）；預設為逐筆等距 */
+  timeScale?: boolean;
+  emptyText?: string;
 }) {
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [rawHoverIndex, setHoverIndex] = useState<number | null>(null);
   const [chartBoxRef, measuredWidth] = useMeasuredWidth();
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const isTouchScrubbingRef = useRef(false);
   const gradId = useId().replace(/:/g, "");
 
   const validData = Array.isArray(data)
@@ -415,7 +472,7 @@ export function SingleMetricSvgChart({
   if (validData.length === 0) {
     return (
       <div className="h-44 flex items-center justify-center text-xs text-gray-500 bg-[#141620] rounded-xl border border-[#262b3d]/50">
-        尚無足夠數據繪製趨勢圖
+        {emptyText}
       </div>
     );
   }
@@ -434,11 +491,11 @@ export function SingleMetricSvgChart({
   const plotW = Math.max(10, width - padLeft - padRight);
   const plotH = Math.max(10, height - padTop - padBottom);
 
-  const getX = (idx: number) => {
-    if (validData.length <= 1) return padLeft + plotW / 2;
-    const x = padLeft + (idx / (validData.length - 1)) * plotW;
-    return isFinite(x) ? Math.round(x * 10) / 10 : padLeft;
-  };
+  const xs = timeScale
+    ? timeXPositions(validData.map((d) => d.fullDate), padLeft, plotW)
+    : evenXPositions(validData.length, padLeft, plotW);
+  const getX = (idx: number) => xs[idx];
+  const hoverIndex = clampHover(rawHoverIndex, validData.length);
 
   const getY = (rawVal: number) => {
     const val = Number(rawVal);
@@ -450,6 +507,7 @@ export function SingleMetricSvgChart({
     return isFinite(y) ? Math.round(y * 10) / 10 : padTop + plotH / 2;
   };
 
+  const isDense = plotW / validData.length < 8;
   const pointList = validData.map((d, i) => `${getX(i)},${getY(d.value)}`);
   const pointsStr = pointList.join(" ");
 
@@ -474,48 +532,18 @@ export function SingleMetricSvgChart({
       : validData[validData.length - 1];
   const isInspectingEarlier = hoverIndex !== null && hoverIndex < validData.length - 1;
 
-  const colWidth = Math.max(10, plotW / validData.length);
-
-  const inspectAtClientX = (clientX: number) => {
-    const idx = resolveChartIndexFromClientX(svgRef.current, clientX, width, padLeft, plotW, validData.length);
-    if (idx !== null) setHoverIndex(idx);
-  };
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-1.5 relative select-none">
-      <div ref={chartBoxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
-        <svg
-          ref={svgRef}
-          width="100%"
-          height={height}
-          preserveAspectRatio="xMidYMid meet"
-          viewBox={`0 0 ${width} ${height}`}
-          className="block w-full min-w-0 max-w-full h-44 overflow-visible touch-pan-y cursor-crosshair"
-          onPointerDown={(e) => {
-            isTouchScrubbingRef.current = e.pointerType !== "mouse";
-            inspectAtClientX(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (e.pointerType === "mouse" || isTouchScrubbingRef.current) {
-              inspectAtClientX(e.clientX);
-            }
-          }}
-          onPointerUp={() => {
-            isTouchScrubbingRef.current = false;
-          }}
-          onPointerCancel={() => {
-            isTouchScrubbingRef.current = false;
-          }}
-          onTouchStart={(e) => {
-            if (e.touches[0]) inspectAtClientX(e.touches[0].clientX);
-          }}
-          onTouchMove={(e) => {
-            if (e.touches[0]) inspectAtClientX(e.touches[0].clientX);
-          }}
-          onPointerLeave={(e) => {
-            if (e.pointerType === "mouse") setHoverIndex(null);
-          }}
-        >
+      <ChartFrame
+        boxRef={chartBoxRef}
+        width={width}
+        height={height}
+        xs={xs}
+        hover={hoverIndex}
+        onHover={setHoverIndex}
+        label={`${metricName}趨勢圖`}
+      >
           <defs>
             <linearGradient id={`grad-${gradId}`} x1="0%" y1="0%" x2="0%" y2="100%">
               <stop offset="0%" stopColor={color} stopOpacity="0.25" />
@@ -541,7 +569,7 @@ export function SingleMetricSvgChart({
                   x={padLeft - 6}
                   y={y + 3}
                   textAnchor="end"
-                  fill="#6b7280"
+                  fill={AXIS_TEXT}
                   fontSize="10"
                   fontFamily="monospace"
                 >
@@ -552,47 +580,11 @@ export function SingleMetricSvgChart({
           })}
 
           {/* X 軸日期刻度 (取樣顯示首末與中間) */}
-          {validData.length > 0 && (
-            <>
-              <text x={getX(0)} y={height - 6} textAnchor="start" fill="#6b7280" fontSize="10">
-                {validData[0].date}
-              </text>
-              {validData.length > 2 && (
-                <text
-                  x={getX(Math.floor(validData.length / 2))}
-                  y={height - 6}
-                  textAnchor="middle"
-                  fill="#6b7280"
-                  fontSize="10"
-                >
-                  {validData[Math.floor(validData.length / 2)].date}
-                </text>
-              )}
-              {validData.length > 1 && (
-                <text
-                  x={getX(validData.length - 1)}
-                  y={height - 6}
-                  textAnchor="end"
-                  fill="#6b7280"
-                  fontSize="10"
-                >
-                  {validData[validData.length - 1].date}
-                </text>
-              )}
-            </>
-          )}
+          <DateAxisLabels xs={xs} dates={validData.map((d) => d.fullDate)} y={height - 6} hover={hoverIndex} />
 
           {/* 垂直指示線 */}
           {hoverIndex !== null && (
-            <line
-              x1={getX(hoverIndex)}
-              y1={padTop}
-              x2={getX(hoverIndex)}
-              y2={height - padBottom}
-              stroke="#4b5563"
-              strokeWidth="1.5"
-              strokeDasharray="2 2"
-            />
+            <CrosshairLine x={getX(hoverIndex)} top={padTop} bottom={height - padBottom} />
           )}
 
           {/* 面積微光 */}
@@ -613,46 +605,33 @@ export function SingleMetricSvgChart({
           )}
 
           {/* 數據節點圓點 */}
-          {validData.map((d, i) => (
-            <g key={i}>
+          {validData.map((d, i) => {
+            // 點太密時只畫折線，保留選取中與最新一點
+            const isActive = activeItem === d;
+            if (isDense && !isActive) return null;
+            return (
               <circle
+                key={i}
                 cx={getX(i)}
                 cy={getY(d.value)}
-                r={hoverIndex === i ? 4.5 : validData.length > 40 ? 1.5 : 3}
+                r={isActive ? 4.5 : 3}
                 fill={color}
                 stroke="#12141c"
                 strokeWidth="1"
               />
-              <rect
-                x={getX(i) - colWidth / 2}
-                y={padTop}
-                width={colWidth}
-                height={plotH}
-                fill="transparent"
-                className="cursor-pointer"
-                onMouseEnter={() => setHoverIndex(i)}
-                onTouchStart={() => setHoverIndex(i)}
-              />
-            </g>
-          ))}
-        </svg>
-      </div>
+            );
+          })}
+      </ChartFrame>
 
       {/* 互動資訊列 */}
       {activeItem && (
         <div className="bg-[#181b26] border border-[#262b3d] rounded-xl px-3 py-1.5 text-xs flex items-center justify-between flex-wrap gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-gray-400 font-mono truncate">
+            <span className="text-gray-300 font-mono break-words min-w-0">
               {activeItem.fullDate} {activeItem.extra ? `(${activeItem.extra})` : ""}
             </span>
             {isInspectingEarlier && (
-              <button
-                type="button"
-                onClick={() => setHoverIndex(null)}
-                className="text-[10px] px-1.5 py-0.5 rounded bg-[#12141c] border border-[#262b3d] text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"
-              >
-                回最新
-              </button>
+              <BackToLatestButton onClick={() => setHoverIndex(null)} />
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -681,13 +660,11 @@ export interface InBodyTriPoint {
 }
 
 export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] }) {
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [rawHoverIndex, setHoverIndex] = useState<number | null>(null);
   const [chartBoxRef, measuredWidth] = useMeasuredWidth();
   const [showWater, setShowWater] = useState(true);
   const [showSmm, setShowSmm] = useState(true);
   const [showPbf, setShowPbf] = useState(true);
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const isTouchScrubbingRef = useRef(false);
 
   const validData = Array.isArray(data)
     ? data.filter(
@@ -710,6 +687,10 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
 
   const hasValidWater = (val?: number): val is number =>
     typeof val === "number" && isFinite(val) && val > 0;
+
+  const waterSmmCorrelation = pearsonCorrelation(
+    validData.filter((d) => hasValidWater(d.water)).map((d) => [d.water as number, d.smm])
+  );
 
   const waterVals = validData.map((d) => d.water).filter(hasValidWater);
   const smmVals = validData.map((d) => d.smm);
@@ -734,11 +715,9 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
   const plotW = Math.max(10, width - padLeft - padRight);
   const plotH = Math.max(10, height - padTop - padBottom);
 
-  const getX = (idx: number) => {
-    if (validData.length <= 1) return padLeft + plotW / 2;
-    const x = padLeft + (idx / (validData.length - 1)) * plotW;
-    return isFinite(x) ? Math.round(x * 10) / 10 : padLeft;
-  };
+  const xs = evenXPositions(validData.length, padLeft, plotW);
+  const getX = (idx: number) => xs[idx];
+  const hoverIndex = clampHover(rawHoverIndex, validData.length);
 
   const getNormY = (val: number, min: number, max: number) => {
     const range = max - min;
@@ -778,13 +757,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
 
   const isHydrationShift = dWater !== null && Math.abs(dWater) >= 0.4;
 
-  const colWidth = Math.max(10, plotW / validData.length);
   const isInspectingEarlier = hoverIndex !== null && hoverIndex < validData.length - 1;
-
-  const inspectAtClientX = (clientX: number) => {
-    const idx = resolveChartIndexFromClientX(svgRef.current, clientX, width, padLeft, plotW, validData.length);
-    if (idx !== null) setHoverIndex(idx);
-  };
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-2 relative select-none">
@@ -793,6 +766,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
         <div className="flex items-center flex-wrap gap-1.5">
           <button
             type="button"
+            aria-pressed={showWater}
             onClick={() => setShowWater(!showWater)}
             className={`px-2.5 py-1 rounded-md font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
               showWater
@@ -805,6 +779,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
           </button>
           <button
             type="button"
+            aria-pressed={showSmm}
             onClick={() => setShowSmm(!showSmm)}
             className={`px-2.5 py-1 rounded-md font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
               showSmm
@@ -817,6 +792,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
           </button>
           <button
             type="button"
+            aria-pressed={showPbf}
             onClick={() => setShowPbf(!showPbf)}
             className={`px-2.5 py-1 rounded-md font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
               showPbf
@@ -828,45 +804,24 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
             體脂率 (%)
           </button>
         </div>
-        <span className="text-[10px] text-gray-400 font-mono">
-          水肌正相關: <strong className="text-purple-300 font-bold">+98.8%</strong>
-        </span>
+        {waterSmmCorrelation !== null && (
+          <span className="text-[11px] text-gray-400">
+            水肌相關係數{" "}
+            <strong className="text-purple-300 font-bold font-mono">{waterSmmCorrelation.toFixed(2)}</strong>
+          </span>
+        )}
       </div>
 
       {/* SVG Chart */}
-      <div ref={chartBoxRef} className="relative block w-full min-w-0 max-w-full overflow-hidden">
-        <svg
-          ref={svgRef}
-          width="100%"
-          height={height}
-          preserveAspectRatio="xMidYMid meet"
-          viewBox={`0 0 ${width} ${height}`}
-          className="block w-full min-w-0 max-w-full h-48 overflow-visible touch-pan-y cursor-crosshair"
-          onPointerDown={(e) => {
-            isTouchScrubbingRef.current = e.pointerType !== "mouse";
-            inspectAtClientX(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (e.pointerType === "mouse" || isTouchScrubbingRef.current) {
-              inspectAtClientX(e.clientX);
-            }
-          }}
-          onPointerUp={() => {
-            isTouchScrubbingRef.current = false;
-          }}
-          onPointerCancel={() => {
-            isTouchScrubbingRef.current = false;
-          }}
-          onTouchStart={(e) => {
-            if (e.touches[0]) inspectAtClientX(e.touches[0].clientX);
-          }}
-          onTouchMove={(e) => {
-            if (e.touches[0]) inspectAtClientX(e.touches[0].clientX);
-          }}
-          onPointerLeave={(e) => {
-            if (e.pointerType === "mouse") setHoverIndex(null);
-          }}
-        >
+      <ChartFrame
+        boxRef={chartBoxRef}
+        width={width}
+        height={height}
+        xs={xs}
+        hover={hoverIndex}
+        onHover={setHoverIndex}
+        label="水重、骨骼肌、體脂率對照圖"
+      >
           {/* 橫向參考線 */}
           {[0, 0.5, 1].map((ratio) => {
             const y = padTop + plotH * (1 - ratio);
@@ -885,58 +840,22 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
                   x={padLeft - 6}
                   y={y + 3}
                   textAnchor="end"
-                  fill="#6b7280"
+                  fill={AXIS_TEXT}
                   fontSize="9"
                   fontFamily="monospace"
                 >
-                  {ratio === 1 ? "峰值" : ratio === 0 ? "低點" : "中位"}
+                  {ratio === 1 ? "最高" : ratio === 0 ? "最低" : "中間"}
                 </text>
               </g>
             );
           })}
 
           {/* X 軸刻度 */}
-          {validData.length > 0 && (
-            <>
-              <text x={getX(0)} y={height - 6} textAnchor="start" fill="#6b7280" fontSize="10">
-                {validData[0].date}
-              </text>
-              {validData.length > 2 && (
-                <text
-                  x={getX(Math.floor(validData.length / 2))}
-                  y={height - 6}
-                  textAnchor="middle"
-                  fill="#6b7280"
-                  fontSize="10"
-                >
-                  {validData[Math.floor(validData.length / 2)].date}
-                </text>
-              )}
-              {validData.length > 1 && (
-                <text
-                  x={getX(validData.length - 1)}
-                  y={height - 6}
-                  textAnchor="end"
-                  fill="#6b7280"
-                  fontSize="10"
-                >
-                  {validData[validData.length - 1].date}
-                </text>
-              )}
-            </>
-          )}
+          <DateAxisLabels xs={xs} dates={validData.map((d) => d.fullDate)} y={height - 6} hover={hoverIndex} />
 
           {/* 垂直指示線 */}
           {hoverIndex !== null && (
-            <line
-              x1={getX(hoverIndex)}
-              y1={padTop}
-              x2={getX(hoverIndex)}
-              y2={height - padBottom}
-              stroke="#6b7280"
-              strokeWidth="1.5"
-              strokeDasharray="2 2"
-            />
+            <CrosshairLine x={getX(hoverIndex)} top={padTop} bottom={height - padBottom} />
           )}
 
           {/* 折線 1: 體脂率 (橘色虛線，呈鏡像反比蹺蹺板) */}
@@ -1009,20 +928,9 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
                   strokeWidth="1"
                 />
               )}
-              <rect
-                x={getX(i) - colWidth / 2}
-                y={padTop}
-                width={colWidth}
-                height={plotH}
-                fill="transparent"
-                className="cursor-pointer"
-                onMouseEnter={() => setHoverIndex(i)}
-                onTouchStart={() => setHoverIndex(i)}
-              />
             </g>
           ))}
-        </svg>
-      </div>
+      </ChartFrame>
 
       {/* 互動數值資訊看板 */}
       {activeItem && (
@@ -1036,13 +944,7 @@ export function TriMetricCorrelationSvgChart({ data }: { data: InBodyTriPoint[] 
                 {activeItem.extra || "實測紀錄"}
               </span>
               {isInspectingEarlier && (
-                <button
-                  type="button"
-                  onClick={() => setHoverIndex(null)}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-[#12141c] border border-[#262b3d] text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                >
-                  回最新
-                </button>
+                <BackToLatestButton onClick={() => setHoverIndex(null)} />
               )}
             </div>
             {prevItem && (
