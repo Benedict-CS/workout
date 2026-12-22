@@ -134,7 +134,8 @@ export async function getPreviousSessionTemplate(
 ): Promise<{ session: WorkoutSession; exerciseIds: string[]; sets: SetItem[] } | null> {
   const snap = await fetchCloudSnapshot();
   const sessions = snap.sessions
-    .filter((s) => !s.deleted_at && s.target_muscle.includes(targetMuscle))
+    // 進行中的場次還沒做完，不能當「上一次菜單」
+    .filter((s) => !s.deleted_at && s.status !== "in_progress" && s.target_muscle.includes(targetMuscle))
     .sort(compareSessionsChronological)
     .reverse();
 
@@ -274,10 +275,16 @@ export async function deleteSessionAndReconcile(sessionId: string): Promise<void
   }
 
   if (affectedMonthKey) {
-    const remainingSessions = snapBefore.sessions.filter((s) => s.id !== sessionId && !s.deleted_at);
-    const updates = collectReconciledMonthSessions(remainingSessions, [affectedMonthKey]);
-    if (updates.length > 0) {
-      await bulkUpsertCloudSessions(updates);
+    // 場次已刪除成功；重新編號只是收尾，失敗時不可讓畫面誤報「刪除失敗」（各頁標題本來就會動態計算序號）
+    try {
+      const { sessions } = await fetchCloudSnapshot();
+      const remainingSessions = sessions.filter((s) => s.id !== sessionId && !s.deleted_at);
+      const updates = collectReconciledMonthSessions(remainingSessions, [affectedMonthKey]);
+      if (updates.length > 0) {
+        await bulkUpsertCloudSessions(updates);
+      }
+    } catch (err) {
+      console.warn("Session deleted, but renumbering the month failed:", err);
     }
   }
 }

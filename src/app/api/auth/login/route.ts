@@ -29,10 +29,16 @@ export async function POST(req: Request) {
   }
 
   try {
-    const body = await req.json();
-    const username = typeof body?.username === "string" ? body.username : "";
-    const password = typeof body?.password === "string" ? body.password : "";
-    const remember = body?.remember !== false;
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json(
+        { success: false, error: "請求格式錯誤" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    const username = typeof body.username === "string" ? body.username : "";
+    const password = typeof body.password === "string" ? body.password : "";
+    const remember = body.remember !== false;
 
     const check = verifyCredentials(username, password);
     if (!check.valid) {

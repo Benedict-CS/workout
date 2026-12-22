@@ -37,6 +37,11 @@ export function recordLoginFailure(key: string, now = Date.now()): void {
     for (const [k, s] of attempts) {
       if (s.lockedUntil <= now && now - s.windowStart > WINDOW_MS) attempts.delete(k);
     }
+    // 清理後仍滿載（大量不同來源同時嘗試）：移除最舊的一筆，避免記憶體無限成長
+    if (attempts.size >= MAX_TRACKED && !attempts.has(key)) {
+      const oldest = attempts.keys().next().value;
+      if (oldest !== undefined) attempts.delete(oldest);
+    }
   }
   const state = attempts.get(key);
   if (!state || now - state.windowStart > WINDOW_MS) {

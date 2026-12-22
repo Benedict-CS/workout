@@ -12,6 +12,31 @@ import {
   sanitizeSetNotes,
 } from "./workout-utils";
 
+function formatSubFields(s: SetItem): string {
+  return (s.sub_fields || [])
+    .map((sf) => {
+      if (sf.mode === "休") {
+        // ⭐ 統一格式：若加強休組重量同主組重量或為 0/未填，重量無須重複出現，簡化為 "+ 休 + 5"
+        if (sf.weight_kg !== undefined && sf.weight_kg > 0 && sf.weight_kg !== s.weight_kg) {
+          return ` + 休 + ${sf.weight_kg}Kg x${sf.reps}`;
+        }
+        return ` + 休 + ${sf.reps}`;
+      }
+      if (sf.mode === "補") return ` + 補${sf.reps}`;
+      if (sf.mode === "遞減") return ` + ${sf.weight_kg || 0}Kg x${sf.reps} (遞減組)`;
+      return ` + ${sf.mode}${sf.weight_kg ? ` ${sf.weight_kg}Kg` : ""} x${sf.reps}`;
+    })
+    .join("");
+}
+
+/** 場次備註引用區塊；多行備註每行都要有 ">"，否則後續行會跑出引用區塊，匯入時還會被當成組數 */
+function pushSessionNotes(lines: string[], notes?: string): void {
+  const text = notes?.trim();
+  if (!text) return;
+  lines.push(`> 📝 備註：${text.split(/\r?\n/).join("\n> ")}`);
+  lines.push("");
+}
+
 /**
  * 將單次訓練 Session 格式化為使用者的標準 Markdown 結構
  * 格式範例：
@@ -59,6 +84,7 @@ export function formatSessionToMarkdown(
     lines.push("<details>");
     lines.push(`<summary><b>${summaryTitle}</b></summary>`);
     lines.push(""); // 必須有空行，以符合 HackMD 與標準 CommonMark 解析清單
+    pushSessionNotes(lines, session.notes);
     if (sets.length === 0) {
       lines.push(`- ${fallbackLabel}`);
     } else {
@@ -96,10 +122,7 @@ export function formatSessionToMarkdown(
   lines.push(`<summary><b>${summaryTitle}</b></summary>`);
   lines.push(""); // 必須有空行，以讓 HackMD 正常識別內層 Markdown 清單語法
 
-  if (session.notes?.trim()) {
-    lines.push(`> 📝 備註：${session.notes.trim()}`);
-    lines.push("");
-  }
+  pushSessionNotes(lines, session.notes);
 
   for (const group of groupedSets) {
     const exName = group.exercise?.name || "自訂動作";
@@ -137,7 +160,7 @@ export function formatSessionToMarkdown(
       if (s.set_type === "drop" && (!s.sub_fields || s.sub_fields.length === 0) && !notes.includes("遞減組")) {
         note += " (遞減組)";
       }
-      const cleanFeedback = s.feedback ? s.feedback.replace(/\|?completed/g, "").trim() : "";
+      const cleanFeedback = s.feedback ? s.feedback.replace(/\|?(?:completed|not_done)/g, "").trim() : "";
       if (cleanFeedback || notes) {
         const extra = cleanFeedback || notes;
         if (extra && !note.includes(extra)) {
@@ -145,32 +168,16 @@ export function formatSessionToMarkdown(
         }
       }
 
-      let subText = "";
-      if (s.sub_fields && s.sub_fields.length > 0) {
-        subText = " " + s.sub_fields.map((sf) => {
-          if (sf.mode === "休") {
-            // ⭐ 統一格式：若加強休組重量同主組重量或為 0/未填，重量無須重複出現，簡化為 "+ 休 + 5"
-            if (sf.weight_kg !== undefined && sf.weight_kg > 0 && sf.weight_kg !== s.weight_kg) {
-              return `+ 休 + ${sf.weight_kg}Kg x${sf.reps}`;
-            }
-            return `+ 休 + ${sf.reps}`;
-          }
-          if (sf.mode === "補") {
-            return `+ 補${sf.reps}`;
-          }
-          if (sf.mode === "遞減") {
-            return `+ ${sf.weight_kg || 0}Kg x${sf.reps} (遞減組)`;
-          }
-          return `+ ${sf.mode}${sf.weight_kg ? ` ${sf.weight_kg}Kg` : ""} x${sf.reps}`;
-        }).join(" ");
-      }
+      const subText = formatSubFields(s);
 
       // 乾淨移除 raw_text 殘留的舊 set \d+: 字樣並統一新舊格式 (如 "+ 休2" -> "+ 休 + 2", "+ (遞減組) 17.5Kg x3" -> "+ 17.5Kg x3 (遞減組)")
       const isBodyweight = group.exercise?.weight_type === "bodyweight" || exName.includes("自重");
 
       if (s.raw_text && !s.sub_fields?.length) {
         const cleanBody = normalizeSetBodyText(s.raw_text, isBodyweight);
-        lines.push(`  - ${setLabel}${cleanBody}`);
+        // 標記為熱身但文字沒寫的舊資料補上「熱身」，避免重新匯入後變成正式組
+        const warmupMark = isWarmup && !/熱身|激發|試重|測試/.test(cleanBody) ? " 熱身" : "";
+        lines.push(`  - ${setLabel}${cleanBody}${warmupMark}`);
       } else {
         const weightPart = isBodyweight && s.weight_kg === 0 ? "自身體重" : `${s.weight_kg}Kg`;
         lines.push(`  - ${setLabel}${weightPart} x${s.reps}${subText}${note}`);
@@ -235,8 +242,8 @@ export function formatSessionToPlainText(
       const cleanBody = s.raw_text
         ? normalizeSetBodyText(s.raw_text, isBw)
         : s.weight_kg > 0
-        ? `${s.weight_kg}Kg x${s.reps}`
-        : `${s.reps}下`;
+        ? `${s.weight_kg}Kg x${s.reps}${formatSubFields(s)}`
+        : `${s.reps}下${formatSubFields(s)}`;
       setSummaries.push(cleanBody);
     }
 
@@ -283,7 +290,11 @@ export function exportAllSessionsToMarkdown(
     monthMap.get(mk)!.push(s);
   }
 
+  // 紀錄跨年時月份標題帶上年份，匯入時才不必猜測是哪一年
+  const spansYears = new Set(Array.from(monthMap.keys(), (mk) => mk.slice(0, 4))).size > 1;
+
   for (const [mk, mSessions] of monthMap.entries()) {
+    const yearPrefix = spansYears ? `${mk.slice(0, 4)} 年 ` : "";
     const monthNum = parseInt(mk.split("-")[1], 10);
 
     // 統計當月部位次數
@@ -298,7 +309,7 @@ export function exportAllSessionsToMarkdown(
     if (mCounts["游泳"] > 0) countsDesc.push(`游泳: ${mCounts["游泳"]}`);
     if (mCounts["有氧"] > 0) countsDesc.push(`有氧: ${mCounts["有氧"]}`);
 
-    lines.push(`# ${monthNum} 月份 (${countsDesc.join(", ")})`);
+    lines.push(`# ${yearPrefix}${monthNum} 月份 (${countsDesc.join(", ")})`);
     lines.push("");
 
     for (const s of mSessions) {

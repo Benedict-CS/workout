@@ -79,8 +79,16 @@ const server = {
 type Call = { method: string; mode?: string; params: Record<string, string>; body?: any };
 let calls: Call[] = [];
 let networkDown = false;
+/** Number of upcoming requests that fail at the network level before reaching the server. */
+let dropRequests = 0;
+/** Number of upcoming requests that never get an answer (dead connection) until the client aborts them. */
+let hangRequests = 0;
 /** When set, delta responses are computed at request time but delivered only after the gate resolves. */
 let deltaGate: Promise<void> | null = null;
+/** Same idea for mode=full. */
+let fullGate: Promise<void> | null = null;
+/** POST gates, consumed in order: the write only reaches the server after its gate resolves. */
+let postGates: Promise<void>[] = [];
 
 function serverStamp(): string {
   // Server stamps updated_at with its own clock (see route.ts withServerTimestamp)
@@ -92,7 +100,11 @@ function resetServer() {
   for (const m of Object.values(server)) m.clear();
   calls = [];
   networkDown = false;
+  dropRequests = 0;
+  hangRequests = 0;
   deltaGate = null;
+  fullGate = null;
+  postGates = [];
 }
 
 function jsonResponse(data: any, status = 200) {
@@ -110,26 +122,36 @@ const since = (m: Map<string, Row>, sinceIso: string) =>
     .sort((a, b) => a.updated_at.localeCompare(b.updated_at))
     .map((r) => ({ ...r }));
 
-(globalThis as any).fetch = async (input: string, init?: { method?: string; body?: string }) => {
+(globalThis as any).fetch = async (input: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => {
   const url = new URL(input, "http://localhost");
   const method = init?.method || "GET";
   const params = Object.fromEntries(url.searchParams.entries());
   const body = init?.body ? JSON.parse(init.body) : undefined;
   calls.push({ method, mode: params.mode, params, body });
 
+  if (dropRequests > 0) {
+    dropRequests--;
+    throw new TypeError("Failed to fetch");
+  }
   if (networkDown) throw new TypeError("Failed to fetch");
+  if (hangRequests > 0) {
+    hangRequests--;
+    await new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  }
   assert.equal(url.pathname, "/api/cloud");
 
   if (method === "GET") {
     if (params.mode === "full") {
-      return jsonResponse({
+      const data = {
         rawSessions: active(server.sessions),
         rawExercises: active(server.exercises),
         rawSets: active(server.sets),
         rawBigThree: Array.from(server.bigThree.values()),
         hasBwMeta: true,
         hasInbodyMeta: true,
-      });
+      };
+      if (fullGate) await fullGate;
+      return jsonResponse(data);
     }
     if (params.mode === "delta") {
       const data = {
@@ -145,6 +167,8 @@ const since = (m: Map<string, Row>, sinceIso: string) =>
   }
 
   // POST
+  const gate = postGates.shift();
+  if (gate) await gate;
   const now = serverStamp();
   switch (body.action) {
     case "upsert_sets":
@@ -162,10 +186,24 @@ const since = (m: Map<string, Row>, sinceIso: string) =>
         if (r) server.sets.set(id, { ...r, deleted_at: now, updated_at: now });
       }
       break;
+    case "delete_session":
+      for (const [id, r] of server.sets) {
+        if (r.session_id === body.sessionId) server.sets.set(id, { ...r, deleted_at: now, updated_at: now });
+      }
+      server.sessions.set(body.sessionId, { ...server.sessions.get(body.sessionId)!, deleted_at: now, updated_at: now });
+      break;
+    case "delete_exercise": {
+      const r = server.exercises.get(body.id);
+      if (r) server.exercises.set(body.id, { ...r, deleted_at: now, updated_at: now });
+      break;
+    }
+    case "upsert_big_three":
+      server.bigThree.set(body.row.id, { ...body.row, updated_at: now });
+      break;
     default:
       return jsonResponse({ error: "unsupported action" }, 400);
   }
-  return jsonResponse({ ok: true });
+  return jsonResponse({ ok: true, updated_at: now });
 };
 
 // ---------------------------------------------------------------------------
@@ -454,7 +492,7 @@ async function main() {
     assert.deepEqual(snapshot.sets.map((s) => s.id), ["st1", "st2"]);
   });
 
-  await test("5. offline: delta failure with existing cache returns cached data", async () => {
+  await test("5. offline or unreachable: delta failure with existing cache returns cached data", async () => {
     seedBasic();
     const first = await cloud.fetchCloudSnapshot(false);
     advance(11_000);
@@ -462,17 +500,25 @@ async function main() {
     nav.onLine = false;
     const snap = await cloud.fetchCloudSnapshot(false);
     assert.equal(snap, first, "returns cached snapshot instead of throwing");
-    assert.equal(gets("delta").length, 1, "delta was attempted");
+    assert.equal(gets("delta").length, 1, "delta was attempted once, no pointless retry while offline");
 
-    // Actual behavior: network failure while navigator.onLine === true rethrows
+    // Phone claims to be online but nothing gets through (gym signal): cached data as well
+    // (within the cool-down after a failure no new request is made at all)
     nav.onLine = true;
     advance(11_000);
-    await assert.rejects(() => cloud.fetchCloudSnapshot(false), /Failed to fetch/);
+    calls = [];
+    assert.equal((await cloud.fetchCloudSnapshot(false)).sets.length, first.sets.length);
+    assert.equal(calls.length, 0);
+    advance(5_000);
+    assert.equal((await cloud.fetchCloudSnapshot(false)).sets.length, first.sets.length);
+    assert.equal(calls.length, 2, "one attempt plus one retry");
 
-    // Actual behavior: offline with stale (>24h) full sync goes the full path and throws
+    // Offline when the daily full resync is due: keep showing the cached data
     nav.onLine = false;
     advance(25 * 60 * 60 * 1000);
-    await assert.rejects(() => cloud.fetchCloudSnapshot(false), /Failed to fetch/);
+    assert.equal((await cloud.fetchCloudSnapshot(false)).sets.length, first.sets.length);
+    // An explicit forced fetch still reports the failure
+    await assert.rejects(() => cloud.fetchCloudSnapshot(true), /網路/);
   });
 
   await test("6. session status change via delta re-derives set completion", async () => {
@@ -607,6 +653,521 @@ async function main() {
       assert.ok(!snap.sets.some((s) => s.session_id === "s2"), "orphan set of deleted session re-added");
     }
   );
+
+  // -------------------------------------------------------------------------
+  // Full resync / multi-write / logout races
+  // -------------------------------------------------------------------------
+  const gated = () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    return { gate, release };
+  };
+
+  await test("full resync in flight does not drop local writes or resurrect local deletes", async () => {
+    seedBasic();
+    server.sessions.set("s2", sessionRow("s2", "completed", { date: "2026-12-02" }));
+    server.sets.set("st9", setRow("st9", "s2", 1));
+    server.exercises.set("ex-squat", exerciseRow("ex-squat", "槓鈴深蹲"));
+    await cloud.fetchCloudSnapshot(false);
+    advance(25 * 60 * 60 * 1000);
+
+    const { gate, release } = gated();
+    fullGate = gate;
+    const pending = cloud.fetchCloudSnapshot(false);
+    await flush();
+    assert.equal(gets("full").length, 2, "daily full resync in flight");
+    await cloud.upsertCloudSets([localSet("st-new", "s1", 3), localSet("st1", "s1", 1, { weight_kg: 77 })]);
+    await cloud.deleteCloudSets(["st2"]);
+    await cloud.deleteCloudSession("s2");
+    await cloud.deleteCloudExercise("ex-squat");
+    release();
+    const snap = await pending;
+
+    assert.deepEqual(snap.sets.map((s) => s.id).sort(), ["st-new", "st1"]);
+    assert.equal(snap.sets.find((s) => s.id === "st1")!.weight_kg, 77);
+    assert.deepEqual(snap.sessions.map((s) => s.id), ["s1"]);
+    assert.deepEqual(snap.exercises.map((e) => e.id), ["ex-bench"]);
+  });
+
+  await test("write during the very first load shows up without waiting for the next refresh", async () => {
+    seedBasic();
+    const { gate, release } = gated();
+    fullGate = gate;
+    const pending = cloud.fetchCloudSnapshot(false);
+    await flush();
+    await cloud.upsertCloudSets([localSet("st-new", "s1", 3)]);
+    advance(5); // the response arrives after the write
+    release();
+    await pending;
+    await flush();
+    assert.ok((await cloud.fetchCloudSnapshot(false)).sets.some((s) => s.id === "st-new"));
+  });
+
+  await test("logout while a full fetch is in flight leaves nothing in localStorage", async () => {
+    seedBasic();
+    const { gate, release } = gated();
+    fullGate = gate;
+    const pending = cloud.fetchCloudSnapshot(false);
+    await flush();
+    cloud.clearCloudMemoryCache();
+    release();
+    await pending;
+    assert.equal(storage.getItem(READ_CACHE_KEY), null, "personal data written back after logout");
+  });
+
+  await test("stale delta does not undo exercise, body weight or big-three edits", async () => {
+    seedBasic();
+    const bw = {
+      id: "bw-2026-12-01",
+      date: "2026-12-01",
+      weight_kg: 63,
+      created_at: iso(),
+      updated_at: iso(),
+      sync_status: "synced" as const,
+    };
+    const b3 = {
+      id: "big-three-global",
+      bench_press_kg: 60,
+      squat_kg: 90,
+      deadlift_kg: 90,
+      total_kg: 240,
+      updated_at: iso(),
+      sync_status: "synced" as const,
+    };
+    let snap = await cloud.fetchCloudSnapshot(false);
+    await cloud.upsertCloudBodyWeight(bw);
+    await cloud.upsertCloudBigThree(b3);
+    await cloud.upsertCloudExercise({ ...snap.exercises[0], is_favorite: false });
+    advance(11_000);
+
+    const { gate, release } = gated();
+    deltaGate = gate;
+    const pending = cloud.fetchCloudSnapshot(false);
+    await flush();
+    await cloud.upsertCloudExercise({ ...snap.exercises[0], is_favorite: true });
+    await cloud.deleteCloudBodyWeight(bw.id);
+    await cloud.upsertCloudBigThree({ ...b3, bench_press_kg: 65, total_kg: 245 });
+    release();
+    snap = await pending;
+    assert.equal(snap.exercises[0].is_favorite, true, "favourite flipped back");
+    assert.equal(snap.bodyWeights.length, 0, "deleted body weight came back");
+    assert.equal(snap.bigThree!.bench_press_kg, 65);
+  });
+
+  await test("quick successive writes to one set reach the server in order; other sets are not blocked", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot(false);
+    const slow = gated();
+    postGates = [slow.gate];
+    const first = cloud.upsertCloudSets([localSet("st1", "s1", 1, { reps: 5, is_completed: true })]);
+    await flush();
+    const second = cloud.upsertCloudSets([localSet("st1", "s1", 1, { reps: 6, is_completed: false })]);
+    await cloud.upsertCloudSets([localSet("st2", "s1", 2, { reps: 9 })]);
+    assert.equal(server.sets.get("st2")!.reps, 9, "unrelated set saved while st1 is still pending");
+    slow.release();
+    await Promise.all([first, second]);
+    assert.equal(server.sets.get("st1")!.reps, 6, "older request overwrote the newer edit");
+    assert.equal((await cloud.fetchCloudSnapshot(false)).sets.find((s) => s.id === "st1")!.reps, 6);
+  });
+
+  await test("a failed write does not block the next write to the same set", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot(false);
+    networkDown = true;
+    await assert.rejects(() => cloud.upsertCloudSets([localSet("st1", "s1", 1)]), /網路/);
+    networkDown = false;
+    await cloud.upsertCloudSets([localSet("st1", "s1", 1, { reps: 11 })]);
+    assert.equal(server.sets.get("st1")!.reps, 11);
+  });
+
+  await test("a brief network drop is retried once, for reads and writes", async () => {
+    seedBasic();
+    dropRequests = 1;
+    await cloud.fetchCloudSnapshot(false);
+    dropRequests = 1;
+    await cloud.upsertCloudSets([localSet("st1", "s1", 1, { reps: 12 })]);
+    assert.equal(server.sets.get("st1")!.reps, 12);
+    assert.equal(server.sets.size, 2, "no duplicates");
+  });
+
+  await test("import is visible even if an older delta was in flight", async () => {
+    seedBasic();
+    const first = await cloud.fetchCloudSnapshot(false);
+    advance(11_000);
+    const { gate, release } = gated();
+    deltaGate = gate;
+    const older = cloud.refreshFromCloud(false);
+    await flush();
+    const importing = cloud.importBackupToCloud({ sessions: [{ ...first.sessions[0], id: "restored" }] });
+    await flush();
+    deltaGate = null;
+    release();
+    await Promise.all([older, importing]);
+    assert.ok((await cloud.fetchCloudSnapshot(false)).sessions.some((s) => s.id === "restored"));
+  });
+
+  await test("getting back our own write is not reported as a change; a real remote change is", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot(false);
+    // Client clock differs from the server's: the row we cache must carry the server's stamp
+    await cloud.upsertCloudSets([localSet("st1", "s1", 1, { updated_at: "2026-01-01T00:00:00.000Z" })]);
+    advance(11_000);
+    assert.equal((await cloud.refreshFromCloud(true)).changed, false, "own write triggered a needless reload");
+
+    // One set removed and one added elsewhere, both older than the newest row: counts and max are unchanged
+    const older = iso(nowMs - 30_000);
+    server.sets.set("st2", { ...server.sets.get("st2")!, deleted_at: older, updated_at: older });
+    server.sets.set("st3", { ...setRow("st3", "s1", 3), updated_at: older });
+    assert.equal((await cloud.refreshFromCloud(true)).changed, true, "remote change missed");
+  });
+
+  await test("completed flag is stored without a stray separator", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot(false);
+    const stored = async (extra: Partial<SetItem>) => {
+      await cloud.upsertCloudSets([localSet("st1", "s1", 1, extra)]);
+      return server.sets.get("st1")!.feedback;
+    };
+    assert.equal(await stored({ is_completed: true, feedback: "completed" }), "completed");
+    assert.equal(await stored({ is_completed: true, feedback: "太重|completed" }), "太重|completed");
+    assert.equal(await stored({ is_completed: false, feedback: "completed" }), "not_done");
+  });
+
+  await test("deleting a session renumbers from fresh data and still succeeds if renumbering fails", async () => {
+    const { deleteSessionAndReconcile } = await import("./crud");
+    const add = (id: string, date: string, n: number) =>
+      server.sessions.set(id, sessionRow(id, "completed", { date, monthly_index: n, display_title: `12/${n} (胸) - 三健客 - 第 ${n} 次` }));
+    server.exercises.set("ex-bench", exerciseRow("ex-bench", "槓鈴臥推"));
+    add("a", "2026-12-01", 1);
+    add("b", "2026-12-02", 2);
+    add("c", "2026-12-03", 3);
+    await cloud.fetchCloudSnapshot(false);
+    advance(11_000);
+    // Another device edits the note of session b; this device has not refreshed yet
+    serverPut("sessions", { ...server.sessions.get("b")!, notes: JSON.stringify({ note: "remote", location: "三健客", status: "completed" }) });
+    await deleteSessionAndReconcile("a");
+    assert.equal(server.sessions.get("b")!.monthly_index, 1);
+    assert.equal(JSON.parse(server.sessions.get("b")!.notes).note, "remote", "remote note overwritten by renumbering");
+    assert.match(server.sessions.get("c")!.display_title, /第 2 次/);
+
+    const realFetch = globalThis.fetch;
+    const realWarn = console.warn;
+    console.warn = () => {};
+    (globalThis as any).fetch = (url: string, init?: any) =>
+      init?.body?.includes("upsert_sessions") ? Promise.reject(new TypeError("Failed to fetch")) : realFetch(url, init);
+    try {
+      await deleteSessionAndReconcile("b");
+    } finally {
+      globalThis.fetch = realFetch;
+      console.warn = realWarn;
+    }
+    assert.ok(server.sessions.get("b")!.deleted_at);
+  });
+
+  await test("markdown import: skips known sessions, keeps id collisions apart, matches custom names", async () => {
+    const { parseWorkoutMarkdown } = await import("../parser/markdown-parser");
+    server.exercises.set("ex-bench", exerciseRow("ex-bench", "槓鈴臥推"));
+    server.exercises.set("custom-1", exerciseRow("custom-1", "窄握槓鈴臥推"));
+    // Renumbered since the export: same day, muscle and sets, different index
+    server.sessions.set("s1", sessionRow("s1", "completed", { date: "2026-12-05", monthly_index: 4 }));
+    server.sets.set("x1", setRow("x1", "s1", 1, { weight_kg: 60, reps: 8 }));
+    // Existing swim session whose id equals the one derived for a weight session of the same day
+    server.sessions.set("session-2026-12-06-2", sessionRow("session-2026-12-06-2", "completed", { date: "2026-12-06", target_muscle: "游泳", display_title: "12/6 (游泳) - 交大游泳池" }));
+    server.sets.set("set-session-2026-12-06-2-1", setRow("set-session-2026-12-06-2-1", "session-2026-12-06-2", 1, { exercise_id: "ex-swim", weight_kg: 0, reps: 1 }));
+
+    const parsed = parseWorkoutMarkdown(
+      [
+        "# 2026 年 12 月份",
+        "<details>",
+        "<summary><b>12/5 (胸) - 三健客 - 第 1 次</b></summary>",
+        "- 槓鈴臥推：",
+        "  - set 1: 60Kg x8",
+        "</details>",
+        "<details>",
+        "<summary><b>12/6 (胸) - 三健客 - 第 2 次</b></summary>",
+        "- 窄握槓鈴臥推：",
+        "  - set 1: 40Kg x10",
+        "</details>",
+      ].join("\n")
+    );
+    const result = await cloud.importParsedMarkdownToCloud(parsed);
+    assert.deepEqual(result, { importedSessions: 1, importedSets: 1, skippedSessions: 1 });
+    assert.equal(server.sessions.get("session-2026-12-06-2")!.target_muscle, "游泳", "swim session overwritten");
+    assert.equal(server.sets.get("set-session-2026-12-06-2-1")!.exercise_id, "ex-swim", "swim set overwritten");
+    const imported = Array.from(server.sets.values()).find((s) => s.weight_kg === 40)!;
+    assert.equal(imported.exercise_id, "custom-1", "custom exercise folded into 槓鈴臥推");
+    assert.equal(server.sessions.get(imported.session_id)!.date, "2026-12-06");
+    assert.equal((await cloud.importParsedMarkdownToCloud(parsed)).importedSessions, 0, "second import is a no-op");
+  });
+
+  await test("a write on a dead connection times out and is retried instead of blocking later writes", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    const set = (await cloud.fetchCloudSnapshot()).sets.find((s) => s.id === "st1")!;
+    const realSetTimeout = globalThis.setTimeout;
+    (globalThis as any).setTimeout = (fn: () => void, ms = 0) => realSetTimeout(fn, ms / 200);
+    try {
+      hangRequests = 1;
+      const first = cloud.upsertCloudSets([{ ...set, weight_kg: 70 }]);
+      const second = cloud.upsertCloudSets([{ ...set, weight_kg: 75 }]);
+      const outcome = await Promise.race([
+        Promise.all([first, second]).then(() => "saved"),
+        new Promise((r) => realSetTimeout(() => r("stuck"), 2000)),
+      ]);
+      assert.equal(outcome, "saved");
+      assert.equal(server.sets.get("st1")!.weight_kg, 75, "newest edit wins");
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+  });
+
+  await test("deleting a session waits for its set writes, so a late write cannot revive a set", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    const set = (await cloud.fetchCloudSnapshot()).sets.find((s) => s.id === "st1")!;
+    let release!: () => void;
+    postGates = [new Promise<void>((r) => (release = r))];
+    const write = cloud.upsertCloudSets([{ ...set, weight_kg: 70 }]);
+    const removal = cloud.deleteCloudSession(set.session_id);
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    await Promise.all([write, removal]);
+    assert.ok(server.sets.get("st1")!.deleted_at, "orphan set left active");
+  });
+
+  await test("backup restore ignores rows without id instead of failing half-way", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    const snap = await cloud.fetchCloudSnapshot();
+    calls = [];
+    await cloud.importBackupToCloud({
+      sessions: [snap.sessions[0], { ...snap.sessions[0], id: undefined as any }],
+      sets: [snap.sets[0], { ...snap.sets[0], id: undefined as any }],
+    });
+    for (const c of calls.filter((x) => x.method === "POST")) {
+      assert.ok(c.body.rows.every((r: any) => r.id), `${c.body.action} sent a row without id`);
+    }
+  });
+
+  await test("markdown import does not duplicate a session whose date or muscle was edited in the app", async () => {
+    const { parseWorkoutMarkdown } = await import("../parser/markdown-parser");
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    server.sessions.set("session-2026-12-05-1", sessionRow("session-2026-12-05-1", "completed", { date: "2026-12-04", target_muscle: "肩" }));
+    server.sets.set("set-session-2026-12-05-1-1", setRow("set-session-2026-12-05-1-1", "session-2026-12-05-1", 1));
+    const parsed = parseWorkoutMarkdown(
+      ["# 2026 年 12 月份", "<summary><b>12/5 (胸) - 三健客 - 第 1 次</b></summary>", "- 槓鈴臥推：", "  - set 1: 60Kg x8"].join("\n")
+    );
+    const result = await cloud.importParsedMarkdownToCloud(parsed);
+    assert.deepEqual(result, { importedSessions: 0, importedSets: 0, skippedSessions: 1 });
+  });
+
+  // Real timers run 200x faster while fn runs; Date.now stays on the fake clock.
+  const withFastTimers = async (fn: () => Promise<void>) => {
+    const real = globalThis.setTimeout;
+    (globalThis as any).setTimeout = (cb: () => void, ms = 0) => real(cb, ms / 200);
+    try {
+      await fn();
+    } finally {
+      globalThis.setTimeout = real;
+    }
+  };
+
+  await test("slow delta: cached data is shown after the wait, the late answer updates the page", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    advance(5 * 60_000);
+    let release!: () => void;
+    serverPut("sets", setRow("st-remote", "s1", 3));
+    deltaGate = new Promise((r) => (release = r));
+    dispatchedEvents.length = 0;
+    calls = [];
+    await withFastTimers(async () => {
+      const snap = await cloud.fetchCloudSnapshot();
+      assert.equal(snap.sets.length, 2, "cached data");
+      advance(6000);
+      await cloud.fetchCloudSnapshot();
+      assert.equal(calls.length, 1, "no polling: later reads share the request in flight");
+      release();
+      await flush();
+    });
+    assert.equal((await cloud.fetchCloudSnapshot()).sets.length, 3);
+    assert.ok(dispatchedEvents.includes("workout:data_changed"), "page told to re-render");
+  });
+
+  await test("slow daily full resync: cached data first, then one notification", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    advance(25 * 60 * 60_000);
+    let release!: () => void;
+    serverPut("sets", setRow("st-remote", "s1", 3));
+    fullGate = new Promise((r) => (release = r));
+    dispatchedEvents.length = 0;
+    await withFastTimers(async () => {
+      assert.equal((await cloud.fetchCloudSnapshot()).sets.length, 2);
+      release();
+      await flush();
+    });
+    assert.equal((await cloud.fetchCloudSnapshot()).sets.length, 3);
+    assert.equal(dispatchedEvents.filter((e) => e === "workout:data_changed").length, 1);
+  });
+
+  await test("without a cache a slow first load is waited for, not cut off after a few seconds", async () => {
+    seedBasic();
+    let release!: () => void;
+    fullGate = new Promise((r) => (release = r));
+    await withFastTimers(async () => {
+      let settled = false;
+      const load = cloud.fetchCloudSnapshot().finally(() => (settled = true));
+      await new Promise((r) => setTimeout(r, 30_000));
+      assert.equal(settled, false);
+      release();
+      assert.equal((await load).sets.length, 2);
+    });
+  });
+
+  await test("a dead read is given up, so a later refresh can start; server errors are still reported", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    advance(5 * 60_000);
+    await withFastTimers(async () => {
+      hangRequests = 1;
+      await assert.rejects(() => cloud.refreshFromCloud(true), /網路/);
+      serverPut("sets", setRow("st-remote", "s1", 3));
+      assert.equal((await cloud.refreshFromCloud(true)).snapshot.sets.length, 3);
+    });
+    advance(5 * 60_000);
+    const realFetch = globalThis.fetch;
+    (globalThis as any).fetch = async () => jsonResponse({ error: "db down" }, 500);
+    await assert.rejects(() => cloud.fetchCloudSnapshot(), /db down/);
+    // HTTP 200 whose body never fully arrived (or a Wi-Fi login page) must not be taken for data
+    (globalThis as any).fetch = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("cut"); } });
+    assert.equal((await cloud.fetchCloudSnapshot()).sets.length, 3);
+    globalThis.fetch = realFetch;
+  });
+
+  await test("a slow write is never reported as saved or failed before the server answers", async () => {
+    seedBasic();
+    const set = (await cloud.fetchCloudSnapshot()).sets.find((s) => s.id === "st1")!;
+    await withFastTimers(async () => {
+      let release!: () => void;
+      hangRequests = 1; // first attempt dies, second is merely very slow
+      postGates = [new Promise((r) => (release = r))];
+      let state = "pending";
+      const write = cloud.upsertCloudSets([{ ...set, weight_kg: 70 }]).then(() => (state = "saved"), () => (state = "failed"));
+      await new Promise((r) => setTimeout(r, 120_000));
+      assert.equal(state, "pending");
+      assert.equal((await cloud.fetchCloudSnapshot()).sets.find((s) => s.id === "st1")!.weight_kg, 60);
+      release();
+      await write;
+      assert.equal(state, "saved");
+      assert.equal(server.sets.get("st1")!.weight_kg, 70);
+    });
+  });
+
+  await test("deleting a manual weight brings back the imported one without a full sync", async () => {
+    seedBasic();
+    const bw = (id: string, kg: number, source: "okok" | "manual") => ({
+      id, date: "2026-12-01", weight_kg: kg, source, created_at: iso(), updated_at: iso(serverNow()), sync_status: "synced" as const,
+    });
+    const serverNow = () => (advance(1), nowMs);
+    await cloud.fetchCloudSnapshot();
+    await cloud.upsertCloudBodyWeight(bw("okok-1", 64, "okok"));
+    const shown = async () => (await cloud.fetchCloudSnapshot()).bodyWeights.map((b) => b.weight_kg);
+    await cloud.upsertCloudBodyWeight(bw("bw-2026-12-01", 63, "manual"));
+    assert.deepEqual(await shown(), [63]);
+    calls = [];
+    await cloud.deleteCloudBodyWeight("bw-2026-12-01");
+    assert.deepEqual(await shown(), [64]);
+    assert.equal(gets().length, 0, "no download needed");
+
+    // same after a full load, and when the delete comes from another device through a delta
+    await cloud.upsertCloudBodyWeight(bw("bw-2026-12-01", 62, "manual"));
+    await cloud.fetchCloudSnapshot(true);
+    assert.deepEqual(await shown(), [62]);
+    const row = server.exercises.get("bodyweight-bw-2026-12-01") || Array.from(server.exercises.values()).find((r) => r.id.endsWith("bw-2026-12-01"))!;
+    serverPut("exercises", { ...row, deleted_at: iso() });
+    await cloud.refreshFromCloud(false);
+    assert.deepEqual(await shown(), [64]);
+
+    // cache written by the previous app version: one background full read fills the gap
+    await cloud.upsertCloudBodyWeight(bw("bw-2026-12-01", 61, "manual"));
+    const disk = JSON.parse(storage.getItem(READ_CACHE_KEY)!);
+    delete disk.snapshot.hiddenBodyWeights;
+    cloud.clearCloudMemoryCache();
+    storage.setItem(READ_CACHE_KEY, JSON.stringify(disk));
+    storage.setItem(LAST_FULL_SYNC_KEY, String(nowMs));
+    assert.deepEqual(await shown(), [61]);
+    await flush();
+    calls = [];
+    await cloud.deleteCloudBodyWeight("bw-2026-12-01");
+    await flush();
+    assert.deepEqual(await shown(), [64]);
+    assert.equal(gets("full").length, 1);
+  });
+
+  await test("unticking a set in a finished session survives a reload; legacy rows still count as done", async () => {
+    server.exercises.set("ex-bench", exerciseRow("ex-bench", "槓鈴臥推"));
+    server.sessions.set("s1", sessionRow("s1", "completed"));
+    server.sets.set("a", setRow("a", "s1", 1, { feedback: "剛好|completed" }));
+    server.sets.set("legacy", setRow("legacy", "s1", 2, { feedback: null }));
+    server.sessions.set("s2", sessionRow("s2", "in_progress"));
+    server.sets.set("p", setRow("p", "s2", 1));
+    const state = async (force = false) => {
+      const { sets } = await cloud.fetchCloudSnapshot(force);
+      return Object.fromEntries(sets.map((s) => [s.id, s.is_completed]));
+    };
+    const get = async (id: string) => (await cloud.fetchCloudSnapshot()).sets.find((s) => s.id === id)!;
+    assert.deepEqual(await state(), { a: true, legacy: undefined, p: false });
+
+    await cloud.upsertCloudSets([{ ...(await get("a")), is_completed: false, feedback: "剛好" }]);
+    assert.deepEqual(await state(true), { a: false, legacy: undefined, p: false }, "after reload");
+    const { feedback: unticked } = server.sets.get("a")!;
+    assert.ok(!unticked.includes("completed"), "older app versions must not read it as done");
+    // an unrelated change to the session must not flip it back
+    serverPut("sessions", { ...server.sessions.get("s1")! });
+    await cloud.refreshFromCloud(false);
+    assert.equal((await state()).a, false);
+
+    // editing keeps it unticked, ticking again leaves no trace of the marker
+    await cloud.upsertCloudSets([{ ...(await get("a")), weight_kg: 65 }]);
+    assert.equal((await state(true)).a, false);
+    await cloud.upsertCloudSets([{ ...(await get("a")), is_completed: true }]);
+    assert.equal(server.sets.get("a")!.feedback, "剛好|completed");
+    assert.equal((await state(true)).a, true);
+
+    // planned sets of a running session are stored as before, so finishing it keeps its old meaning
+    await cloud.upsertCloudSets([{ ...(await get("p")), weight_kg: 50 }]);
+    assert.equal(server.sets.get("p")!.feedback, null);
+    const s2 = (await cloud.fetchCloudSnapshot()).sessions.find((s) => s.id === "s2")!;
+    await cloud.upsertCloudSession({ ...s2, status: "completed" });
+    assert.equal((await state(true)).p, undefined);
+  });
+
+  await test("last menu comes from the latest finished session, not the one in progress", async () => {
+    const { getPreviousSessionTemplate } = await import("./crud");
+    seedBasic();
+    server.sessions.set("s9", sessionRow("s9", "in_progress", { date: "2026-12-02" }));
+    server.sets.set("n1", setRow("n1", "s9", 1, { feedback: "completed" }));
+    const template = (await getPreviousSessionTemplate("胸", "三健客"))!;
+    assert.equal(template.session.id, "s1");
+    assert.equal(template.sets.length, 2);
+    server.sessions.delete("s1");
+    await cloud.fetchCloudSnapshot(true);
+    assert.equal(await getPreviousSessionTemplate("胸"), null);
+  });
+
+  await test("connection errors are not TypeErrors, so the workout page queue does not multiply retries", async () => {
+    seedBasic();
+    const set = (await cloud.fetchCloudSnapshot()).sets[0];
+    networkDown = true;
+    calls = [];
+    await assert.rejects(
+      () => cloud.upsertCloudSets([set]),
+      (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /網路/.test(err.message)
+    );
+    assert.equal(calls.length, 2);
+  });
 
   Date.now = realDateNow;
   if (knownBugs.length) {

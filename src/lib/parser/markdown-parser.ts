@@ -13,9 +13,11 @@ export interface ParsedWorkoutData {
   sessions: WorkoutSession[];
   exercises: Exercise[];
   sets: SetItem[];
+  /** 組數 id → 日誌中寫的動作原名；匯入時若與雲端動作同名可精準對應，不必經過下方的近似歸類 */
+  sourceExerciseNames?: Record<string, string>;
 }
 
-const CANONICAL_EXERCISES: Record<string, { id: string; muscle: MuscleGroup; type: WeightType }> = {
+export const CANONICAL_EXERCISES: Record<string, { id: string; muscle: MuscleGroup; type: WeightType }> = {
   // 胸
   "槓鈴臥推": { id: "ex-bench", muscle: "胸", type: "barbell_total" },
   "上斜槓鈴臥推": { id: "ex-incline-bench", muscle: "胸", type: "barbell_total" },
@@ -68,7 +70,13 @@ const CANONICAL_EXERCISES: Record<string, { id: string; muscle: MuscleGroup; typ
   "有氧運動": { id: "ex-cardio", muscle: "有氧", type: "bodyweight" },
 };
 
+/** 匯出時附加在動作名稱後的重量說明，不屬於動作名稱 */
+const WEIGHT_SUFFIX_RE = /\s*[(（](?:單邊重量|重量越重越容易)[)）]\s*$/;
+
 function mapExerciseName(rawName: string): string {
+  const exact = rawName.replace(/^-\s*/, "").split(/[：:]/)[0].replace(WEIGHT_SUFFIX_RE, "").trim();
+  if (CANONICAL_EXERCISES[exact]) return exact;
+
   const isWide = rawName.includes("寬握") || rawName.includes("寬距") || (rawName.includes("坐姿划船") && rawName.includes("寬"));
   const isClose = rawName.includes("窄握") || rawName.includes("窄距") || (rawName.includes("坐姿划船") && rawName.includes("窄"));
 
@@ -107,11 +115,14 @@ function mapExerciseName(rawName: string): string {
   if (clean.includes("深蹲")) {
     if (clean.includes("哈克")) return "哈克深蹲";
     if (clean.includes("分腿")) return "保加利亞分腿蹲";
+    // 與三項 PR 判定口徑一致：這些變體不是槓鈴深蹲，歸進去會汙染 PR
+    if (/史密斯|啞鈴|高腳杯|機/.test(clean)) return clean;
     return "槓鈴深蹲";
   }
 
   if (clean.includes("硬舉")) {
     if (clean.includes("六角")) return "六角槓硬舉";
+    if (/羅馬尼亞|直腿|啞鈴|史密斯/.test(clean)) return clean;
     return "槓鈴硬舉";
   }
 
@@ -172,7 +183,11 @@ function inferStartYear(lines: string[], now: Date): number {
   for (const raw of lines) {
     const line = raw.trim();
     const header = line.match(MONTH_HEADER_RE);
-    if (header?.[1]) return parseInt(header[1], 10) - wraps;
+    if (header?.[1]) {
+      // 標題本身就跨年（前面是 12 月、這裡是隔年 1 月）時，要先計入這次跨年
+      if (lastMonth !== null && parseInt(header[2], 10) < lastMonth - 6) wraps++;
+      return parseInt(header[1], 10) - wraps;
+    }
     const sm = line.match(SUMMARY_DATE_RE);
     if (!sm) continue;
     const m = parseInt(sm[1], 10);
@@ -219,11 +234,30 @@ export function parseWorkoutMarkdown(
   let currentExercise: Exercise | null = null;
   let currentSessionSetOrder = 0;
   const sessionCountByDate: Record<string, number> = {};
+  const usedSessionIds = new Set<string>();
+  const sourceExerciseNames: Record<string, string> = {};
+  let currentSourceName = "";
+  let readingNotes = false;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const line = rawLine.trim();
     if (!line) continue;
+
+    // 場次備註引用區塊（> 📝 備註：...，可多行）
+    if (line.startsWith(">")) {
+      const noteStart = line.match(/^>\s*📝\s*備註[：:]\s*(.*)$/u);
+      if (currentSession && noteStart) {
+        currentSession.notes = noteStart[1].trim();
+        readingNotes = true;
+        continue;
+      }
+      if (currentSession && readingNotes) {
+        currentSession.notes = `${currentSession.notes}\n${line.replace(/^>\s?/, "")}`.trim();
+        continue;
+      }
+    }
+    readingNotes = false;
 
     // 1. 三項數據解析
     if (line.includes("**硬舉**") && line.includes("Kg")) {
@@ -339,7 +373,11 @@ export function parseWorkoutMarkdown(
 
       const sessNum = (sessionCountByDate[dateStr] || 0) + 1;
       sessionCountByDate[dateStr] = sessNum;
-      const sessionId = idxMatch ? `session-${dateStr}-${monthlyIndex}` : `session-${dateStr}-${sessNum}`;
+      const baseSessionId = idxMatch ? `session-${dateStr}-${monthlyIndex}` : `session-${dateStr}-${sessNum}`;
+      // 同日「游泳（當日第 N 場）」與「重訓（當月第 N 次）」可能算出相同 id，撞號會讓兩場的組數互相覆蓋
+      let sessionId = baseSessionId;
+      for (let n = 2; usedSessionIds.has(sessionId); n++) sessionId = `${baseSessionId}-${n}`;
+      usedSessionIds.add(sessionId);
 
       let displayTitle = `${m}/${d} (${rawTarget})`;
       if (restPart && (targetMuscle === "游泳" || targetMuscle === "有氧")) {
@@ -375,12 +413,14 @@ export function parseWorkoutMarkdown(
       (line.includes("：") || line.includes(":")) &&
       !line.startsWith("- set") &&
       !line.includes("Kg x") &&
+      !line.startsWith("- 自身體重 x") &&
       !line.includes("新機器 set") &&
       !line.includes("舊機器 set") &&
       (!isNonWeightSess || line.endsWith("：") || line.endsWith(":"));
 
     if (isExHeader && currentSession) {
-      let rawEx = line.replace(/^-\s*/, "").split(/[：:]/)[0].trim();
+      const rawEx = line.replace(/^-\s*/, "").split(/[：:]/)[0].trim();
+      currentSourceName = rawEx.replace(WEIGHT_SUFFIX_RE, "").trim();
       if (rawEx.includes("額外加碼測試") || rawEx.includes("平板啞鈴")) {
         currentExercise = exerciseMap.get("啞鈴平臥推") || null;
         continue;
@@ -398,7 +438,11 @@ export function parseWorkoutMarkdown(
           id: `ex-${exerciseMap.size + 1}`,
           name: canonicalName,
           muscle_group: currentSession.target_muscle as MuscleGroup,
-          weight_type: "machine_stack",
+          weight_type: rawEx.includes("單邊重量")
+            ? "dumbbell_single"
+            : rawEx.includes("重量越重越容易")
+            ? "assisted_inverse"
+            : "machine_stack",
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           sync_status: "synced",
@@ -489,7 +533,7 @@ export function parseWorkoutMarkdown(
             weight_kg: line.includes("30Kg") ? 30 : 35,
             reps: 10,
             is_completed: true,
-            raw_text: "槓鈴划船 x10",
+            raw_text: `${line.includes("30Kg") ? 30 : 35}Kg x10`,
             created_at: currentSession.created_at,
             updated_at: currentSession.updated_at,
             sync_status: "synced",
@@ -502,6 +546,7 @@ export function parseWorkoutMarkdown(
       if (line.includes("平板啞鈴臥推") || (line.includes("啞鈴") && line.includes("平推"))) {
         activeEx = exerciseMap.get("啞鈴平臥推") || currentExercise;
         currentExercise = activeEx;
+        currentSourceName = "";
       }
 
       if (!activeEx) continue;
@@ -510,7 +555,16 @@ export function parseWorkoutMarkdown(
       const cleanLine = line.replace(/^-\s*/, "").trim();
 
       let setType: SetType = "normal";
-      if (cleanLine.includes("熱身") || cleanLine.includes("神經激發") || cleanLine.includes("測試")) setType = "warmup";
+      // 有「set N:」編號的是正式組：只有緊接在次數後的「熱身／激發」才算標記，
+      // 寫在感受備註裡的（如「比熱身還輕」）視為備註，否則這組會從 PR 中消失
+      const labelled = cleanLine.match(/^set\s*\d+:\s*.*?x\s*\d+(?:\.\d+)?(.*)$/i);
+      const trailingNote = labelled?.[1].trim() || "";
+      const isMarkerInNote =
+        /熱身|激發|試重|測試/.test(trailingNote) &&
+        !/^[(（]?(?:熱身|神經激發|激發|試重|測試)組?(?=$|[\s)）,，、])/.test(trailingNote) &&
+        !trailingNote.includes("+");
+      if (isMarkerInNote) setType = "normal";
+      else if (cleanLine.includes("熱身") || cleanLine.includes("神經激發") || cleanLine.includes("測試")) setType = "warmup";
       else if (cleanLine.includes("遞減")) setType = "drop";
 
       const isFailure = cleanLine.includes("力竭") || cleanLine.includes("失敗");
@@ -548,8 +602,10 @@ export function parseWorkoutMarkdown(
         .filter((txt) => txt && txt !== "遞減組");
       const feedback = fbMatches.length > 0 ? fbMatches[0] : undefined;
 
+      const setId = `set-${currentSession.id}-${currentSessionSetOrder}`;
+      if (currentSourceName) sourceExerciseNames[setId] = currentSourceName;
       sets.push({
-        id: `set-${currentSession.id}-${currentSessionSetOrder}`,
+        id: setId,
         session_id: currentSession.id,
         exercise_id: activeEx.id,
         set_order: currentSessionSetOrder,
@@ -561,6 +617,7 @@ export function parseWorkoutMarkdown(
         is_failure: isFailure,
         is_completed: true,
         feedback: feedback,
+        notes: isMarkerInNote ? trailingNote : undefined,
         raw_text: cleanLine,
         created_at: currentSession.created_at,
         updated_at: currentSession.updated_at,
@@ -574,5 +631,6 @@ export function parseWorkoutMarkdown(
     sessions,
     exercises: Array.from(exerciseMap.values()),
     sets,
+    sourceExerciseNames,
   };
 }
