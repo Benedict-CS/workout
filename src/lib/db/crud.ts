@@ -274,10 +274,16 @@ export async function deleteSessionAndReconcile(sessionId: string): Promise<void
   }
 
   if (affectedMonthKey) {
-    const remainingSessions = snapBefore.sessions.filter((s) => s.id !== sessionId && !s.deleted_at);
-    const updates = collectReconciledMonthSessions(remainingSessions, [affectedMonthKey]);
-    if (updates.length > 0) {
-      await bulkUpsertCloudSessions(updates);
+    // 場次已刪除成功；重新編號只是收尾，失敗時不可讓畫面誤報「刪除失敗」（各頁標題本來就會動態計算序號）
+    try {
+      const { sessions } = await fetchCloudSnapshot();
+      const remainingSessions = sessions.filter((s) => s.id !== sessionId && !s.deleted_at);
+      const updates = collectReconciledMonthSessions(remainingSessions, [affectedMonthKey]);
+      if (updates.length > 0) {
+        await bulkUpsertCloudSessions(updates);
+      }
+    } catch (err) {
+      console.warn("Session deleted, but renumbering the month failed:", err);
     }
   }
 }

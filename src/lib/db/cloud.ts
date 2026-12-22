@@ -1,6 +1,3 @@
-import Dexie from "dexie";
-import bwSeedData from "./bodyweight-data.json";
-import inbodySeedData from "./inbody-data.json";
 import { compareInBodyChronological, compareSessionsChronological } from "@/lib/workout-utils";
 import type {
   BigThreeRecord,
@@ -47,7 +44,34 @@ async function cloudGet<T = any>(params: Record<string, string>): Promise<T> {
   return data as T;
 }
 
+/** 每一列最後一個尚未完成的寫入；同一列的下一次寫入會等它結束才送出 */
+const pendingWrites = new Map<string, Promise<unknown>>();
+
+function writeKeys(body: Record<string, any>): string[] {
+  if (Array.isArray(body.rows)) return body.rows.map((r: any) => r.id);
+  if (Array.isArray(body.ids)) return body.ids;
+  return [body.row?.id, body.sessionId, body.id].filter(Boolean);
+}
+
+/**
+ * 同一筆資料的連續寫入（例如快速打勾又取消）依操作順序送出，
+ * 避免網路不穩時先送的請求較晚抵達，讓舊內容蓋掉新內容。不同筆資料仍可同時寫入。
+ */
 async function cloudPost<T = any>(body: Record<string, any>): Promise<T> {
+  const keys = writeKeys(body);
+  const before = Array.from(new Set(keys.map((k) => pendingWrites.get(k)).filter(Boolean)));
+  const run = (before.length > 0 ? Promise.allSettled(before) : Promise.resolve()).then(() =>
+    sendCloudPost<T>(body)
+  );
+  for (const k of keys) pendingWrites.set(k, run);
+  try {
+    return await run;
+  } finally {
+    for (const k of keys) if (pendingWrites.get(k) === run) pendingWrites.delete(k);
+  }
+}
+
+async function sendCloudPost<T>(body: Record<string, any>): Promise<T> {
   const res = await fetch("/api/cloud", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -79,6 +103,8 @@ let cachedSnapshot: CloudSnapshot | null = null;
 let inFlightFetch: Promise<CloudSnapshot> | null = null;
 let inFlightRefresh: Promise<{ snapshot: CloudSnapshot; changed: boolean }> | null = null;
 let inFlightRefreshShouldNotify = false;
+/** 每次清空快取（登出 / 401）就 +1；較早發出的請求回來時不得再寫回快取或 localStorage */
+let cacheEpoch = 0;
 let migrationCheckedInSession = false;
 let diskCacheHydratedInSession = false;
 let lastServerSyncAt: {
@@ -102,6 +128,8 @@ function readWorkoutDiskCache(): {
       Array.isArray(parsed.snapshot.sessions) &&
       Array.isArray(parsed.snapshot.exercises) &&
       Array.isArray(parsed.snapshot.sets) &&
+      Array.isArray(parsed.snapshot.bodyWeights) &&
+      Array.isArray(parsed.snapshot.inbodyRecords) &&
       parsed?.marks?.workout_sessions &&
       parsed?.marks?.exercises &&
       parsed?.marks?.workout_sets
@@ -317,17 +345,33 @@ function serializeSetRow(s: SetItem) {
     rest_pause_detail: s.sub_fields ? JSON.stringify(s.sub_fields) : s.rest_pause_detail || null,
     forced_reps: s.forced_reps || null,
     is_failure: !!s.is_failure,
-    feedback: s.is_completed
-      ? s.feedback
-        ? `${s.feedback.replace(/\|?completed/g, "")}|completed`
-        : "completed"
-      : s.feedback
-      ? s.feedback.replace(/\|?completed/g, "").trim() || null
-      : null,
+    feedback: [
+      (s.feedback || "").replace(/\|?completed/g, "").trim(),
+      s.is_completed ? "completed" : "",
+    ]
+      .filter(Boolean)
+      .join("|") || null,
     notes: s.notes || null,
     created_at: s.created_at,
     updated_at: s.updated_at,
     deleted_at: s.deleted_at || null,
+  };
+}
+
+function parseBigThreeRow(row: any): BigThreeRecord {
+  const optional = (v: any) => (v ? Number(v) : undefined);
+  return {
+    id: row.id,
+    bench_press_kg: Number(row.bench_press_kg),
+    squat_kg: Number(row.squat_kg),
+    deadlift_kg: Number(row.deadlift_kg),
+    total_kg: Number(row.total_kg),
+    body_weight_kg: optional(row.body_weight_kg),
+    bench_ratio: optional(row.bench_ratio),
+    squat_ratio: optional(row.squat_ratio),
+    deadlift_ratio: optional(row.deadlift_ratio),
+    updated_at: row.updated_at,
+    sync_status: "synced",
   };
 }
 
@@ -385,6 +429,11 @@ function dedupeBodyWeightsByDate(list: BodyWeightRecord[]): BodyWeightRecord[] {
   return Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** 時間戳統一轉毫秒比較：伺服器回傳 "+00:00"、本機為 "Z"，字串直接比對會誤判為不同 */
+function toMs(iso?: string | null): number {
+  return iso ? Date.parse(iso) || 0 : 0;
+}
+
 function computeSnapshotFingerprint(
   sessions: WorkoutSession[],
   exercises: Exercise[],
@@ -393,20 +442,24 @@ function computeSnapshotFingerprint(
   bodyWeights: BodyWeightRecord[],
   inbodyRecords: InBodyRecord[]
 ): string {
-  const maxUpdated = (arr: Array<{ updated_at?: string }>) =>
-    arr.reduce((max, item) => (item.updated_at && item.updated_at > max ? item.updated_at : max), "");
+  // 逐筆納入 id 與 updated_at（與順序無關）：只看筆數與最大時間會漏掉「一增一減」或較舊時間戳的變更
+  const digest = (arr: Array<{ id: string; updated_at?: string }>) => {
+    let sum = 0;
+    for (const item of arr) {
+      const key = `${item.id}|${toMs(item.updated_at)}`;
+      let h = 5381;
+      for (let i = 0; i < key.length; i++) h = (Math.imul(h, 33) ^ key.charCodeAt(i)) | 0;
+      sum = (sum + h) | 0;
+    }
+    return `${arr.length}:${sum}`;
+  };
   return [
-    sessions.length,
-    maxUpdated(sessions),
-    exercises.length,
-    maxUpdated(exercises),
-    sets.length,
-    maxUpdated(sets),
-    bigThree?.updated_at || "",
-    bodyWeights.length,
-    maxUpdated(bodyWeights),
-    inbodyRecords.length,
-    maxUpdated(inbodyRecords),
+    digest(sessions),
+    digest(exercises),
+    digest(sets),
+    bigThree ? digest([bigThree]) : "",
+    digest(bodyWeights),
+    digest(inbodyRecords),
   ].join("|");
 }
 
@@ -458,6 +511,8 @@ async function migrateLocalDexieToCloudOnce(): Promise<boolean> {
       }
     }
 
+    // 絕大多數裝置早已搬遷完成，只有真的需要搶救舊資料時才下載 Dexie
+    const { default: Dexie } = await import("dexie");
     const legacyDb = new Dexie("workout_db");
     legacyDb.version(1).stores({
       sessions: "id, date, month_key, target_muscle, sync_status, updated_at, deleted_at",
@@ -724,13 +779,29 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     }
   }
 
+  // 每日全量校正時若離線（例如健身房收不到訊號），沿用現有快取而不是讓頁面整個失敗
+  if (!force && cachedSnapshot) {
+    const fallback = cachedSnapshot;
+    try {
+      return await startFullFetch();
+    } catch (err) {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return cachedSnapshot || fallback;
+      throw err;
+    }
+  }
+  return startFullFetch();
+}
+
+function startFullFetch(): Promise<CloudSnapshot> {
   if (inFlightFetch) return inFlightFetch;
 
-  inFlightFetch = (async () => {
+  const startEpoch = cacheEpoch;
+  const request: Promise<CloudSnapshot> = (async () => {
     // 1. Run one-time Dexie rescue before reading snapshot
     await migrateLocalDexieToCloudOnce();
 
     // 2. Fetch all active cloud tables via authenticated server API
+    const requestStartedAt = Date.now();
     const { rawSessions, rawExercises, rawSets, rawBigThree, hasBwMeta, hasInbodyMeta } = await cloudGet<{
       rawSessions: any[];
       rawExercises: any[];
@@ -783,7 +854,9 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     }
 
     // Seed baseline body_weight / inbody into Supabase once if cloud has never seeded any yet
-    if (bodyWeights.length === 0 && !hasBwMeta && (bwSeedData as any[]).length > 0) {
+    // （種子檔只在雲端全空時才動態載入，不佔平常每頁的下載量）
+    if (bodyWeights.length === 0 && !hasBwMeta) {
+      const { default: bwSeedData } = await import("./bodyweight-data.json");
       const seedRows = dedupeById((bwSeedData as any[]).map((b) => serializeBodyWeightMetaRow(b)));
       await cloudPost({ action: "upsert_exercises", rows: seedRows });
       for (const row of seedRows) {
@@ -791,7 +864,8 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
       }
     }
 
-    if (inbodyRecords.length === 0 && !hasInbodyMeta && (inbodySeedData as any[]).length > 0) {
+    if (inbodyRecords.length === 0 && !hasInbodyMeta) {
+      const { default: inbodySeedData } = await import("./inbody-data.json");
       const seedRows = dedupeById((inbodySeedData as any[]).map((ib) => serializeInbodyMetaRow(ib)));
       await cloudPost({ action: "upsert_exercises", rows: seedRows });
       for (const row of seedRows) {
@@ -803,43 +877,20 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     const dedupedBodyWeights = dedupeBodyWeightsByDate(bodyWeights);
     inbodyRecords.sort(compareInBodyChronological);
 
-    const sessions = rawSessions
+    const sessions = dedupeById(rawSessions)
       .filter((rs) => rs?.id && !rs.id.startsWith("session-swim-"))
       .map(parseSessionRow)
       .sort(compareSessionsChronological);
 
     const sessionById = new Map(sessions.map((s) => [s.id, s]));
-    const sets = rawSets
+    const sets = dedupeById(rawSets)
       .filter((rst) => rst?.id && !rst.id.startsWith("set-179464"))
       .map((rst) => parseSetRow(rst, sessionById.get(rst.session_id)))
       .sort((a, b) => a.set_order - b.set_order);
 
     const b3Row =
       rawBigThree.find((r) => r.id === "big-three-global") || rawBigThree[0] || null;
-    const bigThree: BigThreeRecord | null = b3Row
-      ? {
-          id: b3Row.id,
-          bench_press_kg: Number(b3Row.bench_press_kg),
-          squat_kg: Number(b3Row.squat_kg),
-          deadlift_kg: Number(b3Row.deadlift_kg),
-          total_kg: Number(b3Row.total_kg),
-          body_weight_kg: b3Row.body_weight_kg ? Number(b3Row.body_weight_kg) : undefined,
-          bench_ratio: b3Row.bench_ratio ? Number(b3Row.bench_ratio) : undefined,
-          squat_ratio: b3Row.squat_ratio ? Number(b3Row.squat_ratio) : undefined,
-          deadlift_ratio: b3Row.deadlift_ratio ? Number(b3Row.deadlift_ratio) : undefined,
-          updated_at: b3Row.updated_at,
-          sync_status: "synced",
-        }
-      : null;
-
-    const fingerprint = computeSnapshotFingerprint(
-      sessions,
-      exercises,
-      sets,
-      bigThree,
-      dedupedBodyWeights,
-      inbodyRecords
-    );
+    const bigThree: BigThreeRecord | null = b3Row ? parseBigThreeRow(b3Row) : null;
 
     const maxRawUpdated = (rows: any[]) =>
       rows.reduce<string>(
@@ -847,6 +898,32 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
         new Date(0).toISOString()
       );
 
+    const loaded: SnapshotData = {
+      sessions,
+      exercises,
+      sets,
+      bigThree,
+      bodyWeights: dedupedBodyWeights,
+      inbodyRecords,
+    };
+    const sealed = (data: SnapshotData): CloudSnapshot => ({
+      ...data,
+      fetchedAt: Date.now(),
+      fingerprint: computeSnapshotFingerprint(
+        data.sessions,
+        data.exercises,
+        data.sets,
+        data.bigThree,
+        data.bodyWeights,
+        data.inbodyRecords
+      ),
+    });
+
+    // 等待期間已登出（快取被清空）：只回傳結果給呼叫端，不可再把個人資料寫回快取與 localStorage
+    if (startEpoch !== cacheEpoch) return sealed(loaded);
+
+    const writtenWhileLoading = Array.from(localTouchedAt.values()).some((t) => t >= requestStartedAt);
+    const hadCache = Boolean(cachedSnapshot);
     lastServerSyncAt = {
       workout_sessions: maxRawUpdated(rawSessions),
       exercises: maxRawUpdated(rawExercises),
@@ -855,24 +932,65 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     };
     markFullSyncNow();
 
-    cachedSnapshot = {
-      sessions,
-      exercises,
-      sets,
-      bigThree,
-      bodyWeights: dedupedBodyWeights,
-      inbodyRecords,
-      fetchedAt: Date.now(),
-      fingerprint,
-    };
+    const snapshot = sealed(
+      writtenWhileLoading && cachedSnapshot
+        ? keepLocalChanges(loaded, cachedSnapshot, requestStartedAt)
+        : loaded
+    );
+    cachedSnapshot = snapshot;
     writeWorkoutDiskCache();
 
-    return cachedSnapshot;
+    // 首次載入期間就有寫入、但當時還沒有快取可保留：立即補一次增量，避免剛寫入的資料暫時看不到
+    if (writtenWhileLoading && !hadCache) {
+      void refreshFromCloud(true).catch(() => {});
+    }
+    return snapshot;
   })().finally(() => {
-    inFlightFetch = null;
+    if (inFlightFetch === request) inFlightFetch = null;
   });
 
-  return inFlightFetch;
+  inFlightFetch = request;
+  return request;
+}
+
+type SnapshotData = Omit<CloudSnapshot, "fetchedAt" | "fingerprint">;
+
+/** 全量讀取期間本機已寫入 / 刪除的項目，以本機版本為準（全量回應可能早於該次寫入） */
+function keepLocalChanges(
+  loaded: SnapshotData,
+  local: CloudSnapshot,
+  requestStartedAt: number
+): SnapshotData {
+  const keep = <T extends { id: string }>(fresh: T[], current: T[], prefix = ""): T[] => {
+    const map = new Map(fresh.map((x) => [x.id, x]));
+    const currentById = new Map(current.map((x) => [x.id, x]));
+    for (const [touchedId, at] of localTouchedAt) {
+      if (at < requestStartedAt || !touchedId.startsWith(prefix)) continue;
+      const id = touchedId.slice(prefix.length);
+      const mine = currentById.get(id);
+      if (mine) map.set(id, mine);
+      else map.delete(id);
+    }
+    return Array.from(map.values());
+  };
+
+  const sessions = keep(loaded.sessions, local.sessions).sort(compareSessionsChronological);
+  const sessionIds = new Set(sessions.map((s) => s.id));
+  return {
+    sessions,
+    exercises: keep(loaded.exercises, local.exercises),
+    sets: keep(loaded.sets, local.sets)
+      .filter((st) => sessionIds.has(st.session_id) || !touchedAfter(st.session_id, requestStartedAt))
+      .sort((a, b) => a.set_order - b.set_order),
+    bigThree:
+      local.bigThree && touchedAfter(local.bigThree.id, requestStartedAt)
+        ? local.bigThree
+        : loaded.bigThree,
+    bodyWeights: dedupeBodyWeightsByDate(keep(loaded.bodyWeights, local.bodyWeights, BW_ID_PREFIX)),
+    inbodyRecords: keep(loaded.inbodyRecords, local.inbodyRecords, INBODY_ID_PREFIX).sort(
+      compareInBodyChronological
+    ),
+  };
 }
 
 function subtractSecondsIso(iso: string, seconds: number): string {
@@ -926,7 +1044,8 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
   }
 
   inFlightRefreshShouldNotify = notifyIfChanged;
-  inFlightRefresh = (async () => {
+  const startEpoch = cacheEpoch;
+  const request: Promise<{ snapshot: CloudSnapshot; changed: boolean }> = (async () => {
     const prevFp = cachedSnapshot!.fingerprint;
     const requestMarks = { ...lastServerSyncAt! };
     const requestStartedAt = Date.now();
@@ -949,8 +1068,11 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     if (!cachedSnapshot || !lastServerSyncAt) {
       return fetchCloudSnapshot(true).then((snapshot) => ({ snapshot, changed: true }));
     }
+    // 等待期間登出又重新登入：這份回應屬於舊的快取，不可套用在新快取上
+    if (startEpoch !== cacheEpoch) return { snapshot: cachedSnapshot, changed: true };
     const snap = cachedSnapshot;
-    const marks = lastServerSyncAt;
+    // 先在副本上推進浮水印，等快照成功套用後才一起生效，避免中途失敗造成漏抓
+    const marks = { ...lastServerSyncAt };
 
     const sessMap = new Map(snap.sessions.map((s) => [s.id, s]));
     const setMap = new Map(snap.sets.map((s) => [s.id, s]));
@@ -981,6 +1103,10 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
 
     for (const re of deltaExercises) {
       if (!re?.id) continue;
+      if (touchedAfter(re.id, requestStartedAt)) {
+        if (re.updated_at && re.updated_at > marks.exercises) marks.exercises = re.updated_at;
+        continue;
+      }
       if (re.id.startsWith(BW_ID_PREFIX) || re.muscle_group === META_BW_GROUP) {
         const bwId = re.id.startsWith(BW_ID_PREFIX) ? re.id.slice(BW_ID_PREFIX.length) : re.id;
         if (re.deleted_at) {
@@ -1059,21 +1185,11 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     }
 
     if (deltaB3.length > 0) {
-      const b3Row = deltaB3.find((r) => r.id === "big-three-global") || deltaB3[deltaB3.length - 1];
+      const b3Row = deltaB3.find((r) => r.id === "big-three-global") ||
+        // 已有主紀錄時，不讓其他（匯入產生的）列取代它，與全量讀取的優先順序一致
+        (bigThree?.id === "big-three-global" ? null : deltaB3[deltaB3.length - 1]);
       if (b3Row) {
-        bigThree = {
-          id: b3Row.id,
-          bench_press_kg: Number(b3Row.bench_press_kg),
-          squat_kg: Number(b3Row.squat_kg),
-          deadlift_kg: Number(b3Row.deadlift_kg),
-          total_kg: Number(b3Row.total_kg),
-          body_weight_kg: b3Row.body_weight_kg ? Number(b3Row.body_weight_kg) : undefined,
-          bench_ratio: b3Row.bench_ratio ? Number(b3Row.bench_ratio) : undefined,
-          squat_ratio: b3Row.squat_ratio ? Number(b3Row.squat_ratio) : undefined,
-          deadlift_ratio: b3Row.deadlift_ratio ? Number(b3Row.deadlift_ratio) : undefined,
-          updated_at: b3Row.updated_at,
-          sync_status: "synced",
-        };
+        if (!touchedAfter(b3Row.id, requestStartedAt)) bigThree = parseBigThreeRow(b3Row);
         if (b3Row.updated_at > marks.big_three_records) {
           marks.big_three_records = b3Row.updated_at;
         }
@@ -1105,6 +1221,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       fetchedAt: Date.now(),
       fingerprint,
     };
+    lastServerSyncAt = marks;
     writeWorkoutDiskCache();
 
     const changed = prevFp !== fingerprint || snap.fingerprint !== fingerprint;
@@ -1113,14 +1230,21 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     }
     return { snapshot: cachedSnapshot, changed };
   })().finally(() => {
+    if (inFlightRefresh !== request) return;
     inFlightRefresh = null;
     inFlightRefreshShouldNotify = false;
   });
 
-  return inFlightRefresh;
+  inFlightRefresh = request;
+  return request;
 }
 
 export function clearCloudMemoryCache(): void {
+  cacheEpoch++;
+  inFlightFetch = null;
+  inFlightRefresh = null;
+  inFlightRefreshShouldNotify = false;
+  localTouchedAt.clear();
   cachedSnapshot = null;
   lastServerSyncAt = null;
   diskCacheHydratedInSession = false;
@@ -1155,9 +1279,14 @@ function updateCachedSnapshot(updater: (snap: CloudSnapshot) => CloudSnapshot, s
 // Direct Cloud Mutations
 // ================================
 
+/** 快取改記伺服器蓋的時間戳，下一次 delta 拿回自己剛寫的列時才不會被誤判成「有變更」而重整畫面 */
+function withServerTime<T extends { updated_at: string }>(item: T, res: { updated_at?: string }): T {
+  return res?.updated_at ? { ...item, updated_at: res.updated_at } : item;
+}
+
 export async function upsertCloudSession(session: WorkoutSession): Promise<WorkoutSession> {
-  const synced: WorkoutSession = { ...session, sync_status: "synced" };
-  await cloudPost({ action: "upsert_sessions", rows: [serializeSessionRow(synced)] });
+  const res = await cloudPost({ action: "upsert_sessions", rows: [serializeSessionRow(session)] });
+  const synced = withServerTime({ ...session, sync_status: "synced" as const }, res);
   markLocallyTouched([synced.id]);
 
   updateCachedSnapshot((snap) => {
@@ -1173,11 +1302,11 @@ export async function upsertCloudSession(session: WorkoutSession): Promise<Worko
 
 export async function bulkUpsertCloudSessions(sessions: WorkoutSession[]): Promise<void> {
   if (sessions.length === 0) return;
-  const syncedList = sessions.map((s) => ({ ...s, sync_status: "synced" as const }));
-  await cloudPost({
+  const res = await cloudPost({
     action: "upsert_sessions",
-    rows: syncedList.map(serializeSessionRow),
+    rows: sessions.map(serializeSessionRow),
   });
+  const syncedList = sessions.map((s) => withServerTime({ ...s, sync_status: "synced" as const }, res));
   markLocallyTouched(syncedList.map((s) => s.id));
 
   const updateMap = new Map(syncedList.map((s) => [s.id, s]));
@@ -1203,23 +1332,24 @@ export async function deleteCloudSession(sessionId: string): Promise<void> {
 }
 
 export async function upsertCloudExercise(exercise: Exercise): Promise<Exercise> {
-  const synced: Exercise = { ...exercise, sync_status: "synced" };
-  await cloudPost({
+  const res = await cloudPost({
     action: "upsert_exercises",
     rows: [
       {
-        id: synced.id,
-        name: synced.name,
-        muscle_group: synced.muscle_group,
-        weight_type: synced.weight_type,
-        default_notes: synced.default_notes || null,
-        is_favorite: !!synced.is_favorite,
-        created_at: synced.created_at,
-        updated_at: synced.updated_at,
-        deleted_at: synced.deleted_at || null,
+        id: exercise.id,
+        name: exercise.name,
+        muscle_group: exercise.muscle_group,
+        weight_type: exercise.weight_type,
+        default_notes: exercise.default_notes || null,
+        is_favorite: !!exercise.is_favorite,
+        created_at: exercise.created_at,
+        updated_at: exercise.updated_at,
+        deleted_at: exercise.deleted_at || null,
       },
     ],
   });
+  const synced = withServerTime({ ...exercise, sync_status: "synced" as const }, res);
+  markLocallyTouched([synced.id]);
 
   updateCachedSnapshot((snap) => {
     const exists = snap.exercises.some((e) => e.id === synced.id);
@@ -1233,6 +1363,7 @@ export async function upsertCloudExercise(exercise: Exercise): Promise<Exercise>
 
 export async function deleteCloudExercise(exerciseId: string): Promise<void> {
   await cloudPost({ action: "delete_exercise", id: exerciseId });
+  markLocallyTouched([exerciseId]);
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1243,7 +1374,7 @@ export async function deleteCloudExercise(exerciseId: string): Promise<void> {
 export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
   if (sets.length === 0) return [];
 
-  const syncedSets = dedupeById(
+  const uniqueSets = dedupeById(
     sets.map((s) => ({
       ...s,
       exercise_id: resolveCanonicalExerciseId(s.exercise_id),
@@ -1251,10 +1382,11 @@ export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
     }))
   );
 
-  await cloudPost({
+  const res = await cloudPost({
     action: "upsert_sets",
-    rows: syncedSets.map(serializeSetRow),
+    rows: uniqueSets.map(serializeSetRow),
   });
+  const syncedSets = uniqueSets.map((s) => withServerTime(s, res));
   markLocallyTouched(syncedSets.map((s) => s.id));
 
   const updateMap = new Map(syncedSets.map((s) => [s.id, s]));
@@ -1282,22 +1414,23 @@ export async function deleteCloudSets(setIds: string[]): Promise<void> {
 }
 
 export async function upsertCloudBigThree(record: BigThreeRecord): Promise<BigThreeRecord> {
-  const synced: BigThreeRecord = { ...record, sync_status: "synced" };
-  await cloudPost({
+  const res = await cloudPost({
     action: "upsert_big_three",
     row: {
-      id: synced.id,
-      bench_press_kg: synced.bench_press_kg,
-      squat_kg: synced.squat_kg,
-      deadlift_kg: synced.deadlift_kg,
-      total_kg: synced.total_kg,
-      body_weight_kg: synced.body_weight_kg || null,
-      bench_ratio: synced.bench_ratio || null,
-      squat_ratio: synced.squat_ratio || null,
-      deadlift_ratio: synced.deadlift_ratio || null,
-      updated_at: synced.updated_at,
+      id: record.id,
+      bench_press_kg: record.bench_press_kg,
+      squat_kg: record.squat_kg,
+      deadlift_kg: record.deadlift_kg,
+      total_kg: record.total_kg,
+      body_weight_kg: record.body_weight_kg || null,
+      bench_ratio: record.bench_ratio || null,
+      squat_ratio: record.squat_ratio || null,
+      deadlift_ratio: record.deadlift_ratio || null,
+      updated_at: record.updated_at,
     },
   });
+  const synced = withServerTime({ ...record, sync_status: "synced" as const }, res);
+  markLocallyTouched([synced.id]);
 
   updateCachedSnapshot((snap) => ({ ...snap, bigThree: synced }));
   return synced;
@@ -1306,6 +1439,7 @@ export async function upsertCloudBigThree(record: BigThreeRecord): Promise<BigTh
 export async function upsertCloudBodyWeight(record: BodyWeightRecord): Promise<BodyWeightRecord> {
   const row = serializeBodyWeightMetaRow(record);
   await cloudPost({ action: "upsert_exercises", rows: [row] });
+  markLocallyTouched([row.id]);
 
   const synced: BodyWeightRecord = JSON.parse(row.default_notes);
   updateCachedSnapshot((snap) => {
@@ -1321,6 +1455,7 @@ export async function upsertCloudBodyWeight(record: BodyWeightRecord): Promise<B
 
 export async function deleteCloudBodyWeight(id: string): Promise<void> {
   await cloudPost({ action: "delete_exercise", id: `${BW_ID_PREFIX}${id}` });
+  markLocallyTouched([`${BW_ID_PREFIX}${id}`]);
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1331,6 +1466,7 @@ export async function deleteCloudBodyWeight(id: string): Promise<void> {
 export async function upsertCloudInBody(record: InBodyRecord): Promise<InBodyRecord> {
   const row = serializeInbodyMetaRow(record);
   await cloudPost({ action: "upsert_exercises", rows: [row] });
+  markLocallyTouched([row.id]);
 
   const synced: InBodyRecord = JSON.parse(row.default_notes);
   updateCachedSnapshot((snap) => {
@@ -1346,6 +1482,7 @@ export async function upsertCloudInBody(record: InBodyRecord): Promise<InBodyRec
 
 export async function deleteCloudInBody(id: string): Promise<void> {
   await cloudPost({ action: "delete_exercise", id: `${INBODY_ID_PREFIX}${id}` });
+  markLocallyTouched([`${INBODY_ID_PREFIX}${id}`]);
 
   updateCachedSnapshot((snap) => ({
     ...snap,
@@ -1424,19 +1561,52 @@ export async function importParsedMarkdownToCloud(parsed: {
   exercises: Exercise[];
   sets: SetItem[];
   bigThree: BigThreeRecord | null;
+  sourceExerciseNames?: Record<string, string>;
 }): Promise<{ importedSessions: number; importedSets: number; skippedSessions: number }> {
   const snap = await refreshFromCloud(false).then((r) => r.snapshot);
 
   const activeSessions = snap.sessions.filter((s) => !s.deleted_at);
-  const existingIds = new Set(activeSessions.map((s) => s.id));
+  const existingById = new Map(activeSessions.map((s) => [s.id, s]));
   const sessionKey = (s: WorkoutSession) =>
     isNonWeightSessionForImport(s)
       ? `${s.date}|${s.target_muscle}`
       : `${s.date}|${s.target_muscle}|${s.monthly_index || 0}`;
   const existingKeys = new Set(activeSessions.map(sessionKey));
 
-  const sessionsToImport = parsed.sessions.filter(
-    (s) => !existingIds.has(s.id) && !existingKeys.has(sessionKey(s))
+  // 補登或刪除場次會讓「第 N 次」重新編號，較早匯出的日誌序號就對不上；
+  // 因此同日同部位且組數內容完全相同時，也視為同一場
+  const setsBySession = (sets: SetItem[]) => {
+    const map = new Map<string, SetItem[]>();
+    for (const st of sets) {
+      if (st.deleted_at || st.is_completed === false) continue;
+      const list = map.get(st.session_id);
+      if (list) list.push(st);
+      else map.set(st.session_id, [st]);
+    }
+    return map;
+  };
+  const contentKey = (s: WorkoutSession, sets?: SetItem[]) =>
+    sets?.length
+      ? `${s.date}|${s.target_muscle}|${sets.map((st) => `${st.weight_kg}x${st.reps}`).sort().join(",")}`
+      : null;
+  const cloudSets = setsBySession(snap.sets);
+  const parsedSets = setsBySession(parsed.sets);
+  const existingContent = new Set(activeSessions.map((s) => contentKey(s, cloudSets.get(s.id))));
+
+  const isSameDayAndMuscle = (a: WorkoutSession, b?: WorkoutSession) =>
+    Boolean(b && a.date === b.date && a.target_muscle === b.target_muscle);
+  const sessionsToImport = parsed.sessions.filter((s) => {
+    if (isSameDayAndMuscle(s, existingById.get(s.id)) || existingKeys.has(sessionKey(s))) return false;
+    const content = contentKey(s, parsedSets.get(s.id));
+    return !content || !existingContent.has(content);
+  });
+
+  // 日誌推算的 id 若已被雲端另一場訓練使用（同日的游泳與重訓），改用新 id，避免覆蓋那一場
+  const importStamp = Date.now();
+  const newSessionIds = new Map(
+    sessionsToImport
+      .filter((s) => existingById.has(s.id))
+      .map((s) => [s.id, `${s.id}-md${importStamp}`])
   );
   const importedIds = new Set(sessionsToImport.map((s) => s.id));
   const skippedSessions = parsed.sessions.length - sessionsToImport.length;
@@ -1447,8 +1617,11 @@ export async function importParsedMarkdownToCloud(parsed: {
   const exIdRemap = new Map<string, string>();
   const newExercises: Exercise[] = [];
   const now = new Date().toISOString();
+  const importedSets = parsed.sets.filter((st) => importedIds.has(st.session_id));
+  // 日誌中的動作名稱與雲端完全同名時直接採用，避免「史密斯臥推」之類的自訂動作被近似歸類到別的動作
+  const exactMatch = (st: SetItem) => cloudExByName.get(parsed.sourceExerciseNames?.[st.id] || "");
   const usedExIds = new Set(
-    parsed.sets.filter((st) => importedIds.has(st.session_id)).map((st) => st.exercise_id)
+    importedSets.filter((st) => !exactMatch(st)).map((st) => st.exercise_id)
   );
   for (const ex of parsed.exercises) {
     if (!usedExIds.has(ex.id)) continue;
@@ -1465,13 +1638,18 @@ export async function importParsedMarkdownToCloud(parsed: {
     newExercises.push({ ...ex, id: finalId, created_at: now, updated_at: now });
   }
 
-  const setsToImport = parsed.sets
-    .filter((st) => importedIds.has(st.session_id))
-    .map((st) => ({ ...st, exercise_id: exIdRemap.get(st.exercise_id) || st.exercise_id }));
+  const setsToImport = importedSets.map((st) => {
+    const newSessionId = newSessionIds.get(st.session_id);
+    return {
+      ...st,
+      ...(newSessionId ? { id: `set-${newSessionId}-${st.set_order}`, session_id: newSessionId } : {}),
+      exercise_id: exactMatch(st)?.id || exIdRemap.get(st.exercise_id) || st.exercise_id,
+    };
+  });
 
   await importBackupToCloud({
     exercises: newExercises,
-    sessions: sessionsToImport,
+    sessions: sessionsToImport.map((s) => ({ ...s, id: newSessionIds.get(s.id) || s.id })),
     sets: setsToImport,
     bigThree: parsed.bigThree && !snap.bigThree ? [parsed.bigThree] : undefined,
   });
