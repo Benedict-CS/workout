@@ -25,7 +25,7 @@ export function SwimLogPanel({
             key={timeLabel}
             type="button"
             onClick={() => handleLogSwim(timeLabel)}
-            className="py-3 px-2 rounded-xl bg-[#181b26] hover:bg-cyan-500 hover:text-black border border-[#262b3d] hover:border-cyan-400 text-gray-200 font-black text-xs transition-all active:scale-95"
+            className="py-3 px-2 rounded-xl bg-[#181b26] hover:bg-cyan-500 hover:text-black border border-[#262b3d] hover:border-cyan-400 text-gray-200 font-black text-xs transition-all active:scale-95 cursor-pointer"
           >
             {timeLabel}
           </button>
@@ -39,7 +39,7 @@ export function SwimLogPanel({
           className="w-full bg-cyan-500 hover:bg-cyan-400 text-black font-black py-3 rounded-xl text-xs flex items-center justify-center gap-1.5 shadow transition-all active:scale-98 cursor-pointer"
         >
           <Check className="w-4 h-4 stroke-[3]" />
-          <span>完成並返回訓練日誌</span>
+          <span>完成訓練</span>
         </button>
       </div>
     </div>

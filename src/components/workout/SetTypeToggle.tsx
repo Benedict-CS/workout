@@ -15,8 +15,9 @@ export function SetTypeToggle({
     <div className="grid grid-cols-3 gap-2">
       <button
         type="button"
+        aria-pressed={inputType === "normal"}
         onClick={() => setInputType("normal")}
-        className={`py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all ${
+        className={`h-11 rounded-xl text-xs sm:text-sm font-bold border transition-all cursor-pointer ${
           inputType === "normal"
             ? "bg-emerald-500 text-black border-emerald-400 font-black shadow-sm"
             : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -26,8 +27,9 @@ export function SetTypeToggle({
       </button>
       <button
         type="button"
+        aria-pressed={inputType === "warmup"}
         onClick={() => setInputType("warmup")}
-        className={`py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all ${
+        className={`h-11 rounded-xl text-xs sm:text-sm font-bold border transition-all cursor-pointer ${
           inputType === "warmup"
             ? "bg-blue-600 text-white border-blue-400 font-black shadow-sm"
             : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -37,8 +39,9 @@ export function SetTypeToggle({
       </button>
       <button
         type="button"
+        aria-pressed={inputType === "drop"}
         onClick={() => setInputType("drop")}
-        className={`py-2 rounded-xl text-xs sm:text-sm font-bold border transition-all ${
+        className={`h-11 rounded-xl text-xs sm:text-sm font-bold border transition-all cursor-pointer ${
           inputType === "drop"
             ? "bg-amber-500 text-black border-amber-400 font-black shadow-sm"
             : "bg-[#181b26] text-gray-400 border-[#262b3d]"

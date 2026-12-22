@@ -23,8 +23,9 @@ export function PlateCalculator({
       <div className="flex justify-end pt-0.5">
         <button
           type="button"
+          aria-expanded={showPlateCalc}
           onClick={() => setShowPlateCalc((v) => !v)}
-          className={`text-xs font-bold px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all cursor-pointer select-none active:scale-95 ${
+          className={`text-xs font-bold px-3 h-10 rounded-xl border flex items-center gap-1.5 transition-all cursor-pointer select-none active:scale-95 ${
             showPlateCalc
               ? "bg-cyan-500 text-black border-cyan-400 font-black shadow-sm"
               : "bg-[#181b26] text-gray-400 hover:text-cyan-300 border-[#262b3d] hover:border-cyan-500/40"
@@ -50,7 +51,7 @@ export function PlateCalculator({
                   key={b}
                   type="button"
                   onClick={() => setBarWeight(b)}
-                  className={`text-[10px] px-2 py-0.5 rounded-md font-bold transition-all cursor-pointer ${
+                  className={`text-xs px-2.5 h-9 rounded-lg font-bold transition-all cursor-pointer ${
                     barWeight === b
                       ? "bg-cyan-500 text-black font-black"
                       : "bg-[#181b26] text-gray-400 border border-[#262b3d] hover:text-white"

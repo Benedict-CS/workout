@@ -22,8 +22,11 @@ export function SetInputFields({
     <>
       <div className="grid grid-cols-2 gap-2.5">
         <div>
-          <label className="text-xs text-gray-300 font-bold block mb-1">重量 (Kg)</label>
+          <label htmlFor="dock-weight" className="text-xs text-gray-300 font-bold block mb-1">重量 (Kg)</label>
           <input
+            id="dock-weight"
+            min={0}
+            onFocus={(e) => e.target.select()}
             type="number"
             step="any"
             inputMode="decimal"
@@ -36,8 +39,11 @@ export function SetInputFields({
         </div>
 
         <div>
-          <label className="text-xs text-gray-300 font-bold block mb-1">次數 (下)</label>
+          <label htmlFor="dock-reps" className="text-xs text-gray-300 font-bold block mb-1">次數 (下)</label>
           <input
+            id="dock-reps"
+            min={0}
+            onFocus={(e) => e.target.select()}
             type="number"
             inputMode="numeric"
             autoComplete="off"
@@ -52,15 +58,15 @@ export function SetInputFields({
       {/* 💬 當組備註 / 狀態感受度 (太重、剛好、太輕、力竭、肩膀酸等) */}
       <div className="space-y-1.5 pt-1">
         <div className="flex items-center justify-between text-xs">
-          <label className="text-[11px] text-gray-300 font-bold flex items-center gap-1">
+          <label htmlFor="dock-notes" className="text-[11px] text-gray-300 font-bold flex items-center gap-1">
             <span>💬 當組備註 / 感受度</span>
-            <span className="text-gray-500 font-normal">(選填)</span>
+            <span className="text-gray-400 font-normal">(選填)</span>
           </label>
           {inputNotes && (
             <button
               type="button"
               onClick={() => setInputNotes("")}
-              className="text-[10px] text-gray-400 hover:text-white cursor-pointer"
+              className="text-xs text-gray-400 hover:text-white cursor-pointer px-2 py-1 -my-1"
             >
               清除
             </button>
@@ -68,11 +74,12 @@ export function SetInputFields({
         </div>
 
         <input
+          id="dock-notes"
           type="text"
           placeholder="當下狀態/感受 (例: 太重、剛好、太輕、力竭、手腕有點酸)..."
           value={inputNotes}
           onChange={(e) => setInputNotes(e.target.value)}
-          className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl px-3 py-2 outline-none focus:border-emerald-500 placeholder-gray-500 font-medium"
+          className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl px-3 h-11 outline-none focus:border-emerald-500 placeholder-gray-500 font-medium"
         />
 
         {/* 快速常用感受度標籤 Chips */}
@@ -97,7 +104,7 @@ export function SetInputFields({
                   return `${prev.trim()} ${label}`;
                 });
               }}
-              className={`text-[10px] px-2 py-0.5 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-300 transition-all active:scale-95 cursor-pointer font-bold ${cls}`}
+              className={`text-xs px-2.5 h-9 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-300 transition-all active:scale-95 cursor-pointer font-bold ${cls}`}
             >
               +{label}
             </button>

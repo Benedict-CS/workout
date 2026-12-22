@@ -54,7 +54,7 @@ export function SetRow({
   handleDeleteSet,
   handleQuickAddSubField,
 }: SetRowProps) {
-  const isDone = isSetCompleted(s, session.date);
+  const isDone = isSetCompleted(s);
   const isCurrent = nextUpSet?.id === s.id;
   const isWarmup = isWarmupOrActivation(s);
   const warmupLabel = isWarmup ? getWarmupLabel(s) : "";
@@ -88,11 +88,13 @@ export function SetRow({
     >
       {/* 主行：勾 + 序號 + 重量文字 + 右側按鈕 */}
       <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-        {/* 打勾按鈕 — w-8 h-8 提升健身房單手點擊體驗 */}
+        {/* 打勾按鈕 — 44px 提升健身房單手點擊體驗 */}
         <button
           type="button"
           onClick={() => handleToggleSetCompleted(s.id)}
-          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+          aria-label={isDone ? `取消完成 ${displayStr}` : `完成 ${displayStr}`}
+          aria-pressed={isDone}
+          className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer ${
             isDone
               ? "bg-emerald-500 text-black border border-emerald-400 shadow"
               : isCurrent
@@ -145,7 +147,7 @@ export function SetRow({
         </div>
 
         {/* 右側：完成標記（桌機/平板） + 上下微調（平板以上直接顯示，手機移入編輯避免誤刪） + 編輯 + 刪除 */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0 -mr-1.5 sm:mr-0">
           {isCurrent && (
             <button
               type="button"
@@ -161,7 +163,7 @@ export function SetRow({
               type="button"
               disabled={!canMoveUp}
               onClick={() => handleMoveSet(s.id, "up")}
-              className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
+              className="text-gray-400 hover:text-white disabled:opacity-20 p-2 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
               title="此組上移"
             >
               <ChevronUp className="w-3.5 h-3.5" />
@@ -170,7 +172,7 @@ export function SetRow({
               type="button"
               disabled={!canMoveDown}
               onClick={() => handleMoveSet(s.id, "down")}
-              className="text-gray-500 hover:text-white disabled:opacity-20 p-1 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
+              className="text-gray-400 hover:text-white disabled:opacity-20 p-2 rounded hover:bg-[#202533] transition-colors disabled:cursor-not-allowed cursor-pointer"
               title="此組下移"
             >
               <ChevronDown className="w-3.5 h-3.5" />
@@ -179,7 +181,8 @@ export function SetRow({
           <button
             type="button"
             onClick={() => handleStartEditSet(s)}
-            className="text-gray-400 hover:text-amber-400 p-2.5 rounded-lg hover:bg-[#202533] transition-colors cursor-pointer"
+            className="text-gray-400 hover:text-amber-400 w-10 h-11 flex items-center justify-center rounded-lg hover:bg-[#202533] transition-colors cursor-pointer"
+            aria-label={`修改 ${displayStr}`}
             title="修改此組"
           >
             <Pencil className="w-4 h-4" />
@@ -187,7 +190,8 @@ export function SetRow({
           <button
             type="button"
             onClick={() => handleDeleteSet(s.id)}
-            className="text-gray-400 hover:text-red-400 p-2.5 rounded-lg hover:bg-red-950/30 transition-colors cursor-pointer"
+            className="text-gray-400 hover:text-red-400 w-10 h-11 flex items-center justify-center rounded-lg hover:bg-red-950/30 transition-colors cursor-pointer"
+            aria-label={`刪除 ${displayStr}`}
             title="刪除"
           >
             <Trash2 className="w-4 h-4" />
@@ -243,14 +247,14 @@ export function SetRow({
 
       {/* 剛完成的正式組：一鍵附加「休」或「補」 */}
       {lastCompletedFormalSetId === s.id && !(s.sub_fields && s.sub_fields.length > 0) && (
-        <div className="flex items-center gap-1.5 mt-2 ml-8 sm:ml-9 flex-wrap">
-          <span className="text-[11px] text-gray-500 font-bold">這組有加做？</span>
+        <div className="flex items-center gap-1.5 mt-2 ml-0 min-[380px]:ml-8 sm:ml-9 flex-wrap">
+          <span className="text-[11px] text-gray-400 font-bold w-full sm:w-auto">這組有加做？</span>
           {[3, 4, 5].map((n) => (
             <button
               key={`rest-${n}`}
               type="button"
               onClick={() => void handleQuickAddSubField(s, { mode: "休", weight_kg: s.weight_kg, reps: n })}
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs font-bold active:scale-95 cursor-pointer"
+              className="px-3 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs font-bold active:scale-95 cursor-pointer"
             >
               休+{n}
             </button>
@@ -260,7 +264,7 @@ export function SetRow({
               key={`assist-${n}`}
               type="button"
               onClick={() => void handleQuickAddSubField(s, { mode: "補", reps: n })}
-              className="px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/40 text-blue-300 text-xs font-bold active:scale-95 cursor-pointer"
+              className="px-3 h-10 rounded-lg bg-blue-500/10 border border-blue-500/40 text-blue-300 text-xs font-bold active:scale-95 cursor-pointer"
             >
               補{n}
             </button>

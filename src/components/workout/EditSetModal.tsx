@@ -1,7 +1,8 @@
 import type { Dispatch, SetStateAction } from "react";
 import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
-import { isWarmupOrActivationSet } from "@/lib/workout-utils";
+import { getExerciseDisplayName, isWarmupOrActivationSet, sanitizeSetNotes } from "@/lib/workout-utils";
 import type { Exercise, SetItem, SetSubField, SetType, WorkoutSession } from "@/lib/types";
+import { ModalCloseButton, ModalShell } from "./ModalShell";
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
 
@@ -49,27 +50,40 @@ export function EditSetModal({
   handleMoveSetToEndAsNewBlock,
   handleSaveEditSet,
 }: EditSetModalProps) {
+  // 與列表一致的組別編號（第幾個正式組），不用整場的 set_order，避免「#3」點進來變成「第 14 組」
+  const block = setsByExercise.find((b) => b.sets.some((s) => s.id === editingSet.id));
+  const formalIndex = isWarmupOrActivation(editingSet)
+    ? 0
+    : (block?.sets.filter((s) => !isWarmupOrActivation(s)).findIndex((s) => s.id === editingSet.id) ?? 0) + 1;
+  const exerciseName = block?.exercise?.name || getExerciseDisplayName(editingSet.exercise_id);
+  const title = `${exerciseName} · ${formalIndex > 0 ? `第 ${formalIndex} 組` : "熱身組"}`;
+
+  // 有未儲存的修改時，點到背景不關閉
+  const isDirty =
+    editSetWeight !== String(editingSet.weight_kg) ||
+    editSetReps !== String(editingSet.reps) ||
+    editSetType !== editingSet.set_type ||
+    editSetNotes !== (sanitizeSetNotes(editingSet.notes) || "") ||
+    JSON.stringify(editSetSubFields) !== JSON.stringify(editingSet.sub_fields || []);
+
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
-      onClick={() => setEditingSet(null)}
+    <ModalShell
+      label={title}
+      onClose={() => setEditingSet(null)}
+      closeOnBackdrop={!isDirty}
+      panelClassName="scroll-pb-24 border border-amber-500/40 max-w-sm p-5 space-y-4"
     >
-      <div
-        className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
-          <h3 className="font-bold text-white text-sm">修改第 #{editingSet.set_order} 組紀錄</h3>
-          <button onClick={() => setEditingSet(null)} className="text-gray-400 hover:text-white">
-            <X className="w-4 h-4" />
-          </button>
+          <h3 className="font-bold text-white text-sm">{title}</h3>
+          <ModalCloseButton onClose={() => setEditingSet(null)} />
         </div>
 
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
+            aria-pressed={editSetType === "normal"}
             onClick={() => setEditSetType("normal")}
-            className={`py-1 rounded-lg text-xs font-bold border ${
+            className={`h-10 rounded-xl text-xs font-bold border ${
               editSetType === "normal"
                 ? "bg-emerald-500 text-black border-emerald-400"
                 : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -79,8 +93,9 @@ export function EditSetModal({
           </button>
           <button
             type="button"
+            aria-pressed={editSetType === "warmup"}
             onClick={() => setEditSetType("warmup")}
-            className={`py-1 rounded-lg text-xs font-bold border ${
+            className={`h-10 rounded-xl text-xs font-bold border ${
               editSetType === "warmup"
                 ? "bg-blue-600 text-white border-blue-400"
                 : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -90,8 +105,9 @@ export function EditSetModal({
           </button>
           <button
             type="button"
+            aria-pressed={editSetType === "drop"}
             onClick={() => setEditSetType("drop")}
-            className={`py-1 rounded-lg text-xs font-bold border ${
+            className={`h-10 rounded-xl text-xs font-bold border ${
               editSetType === "drop"
                 ? "bg-amber-500 text-black border-amber-400"
                 : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -103,15 +119,18 @@ export function EditSetModal({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="text-[10px] text-gray-400 block mb-1">重量 (Kg)</label>
+            <label htmlFor="edit-set-weight" className="text-xs text-gray-300 font-bold block mb-1">重量 (Kg)</label>
             <input
+              id="edit-set-weight"
+              onFocus={(e) => e.target.select()}
+              min={0}
               type="number"
               step="any"
               inputMode="decimal"
               autoComplete="off"
               value={editSetWeight}
               onChange={(e) => setEditSetWeight(e.target.value)}
-              className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
+              className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xl font-black rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
             />
             <div className="grid grid-cols-4 gap-1 mt-1.5">
               {[-2.5, -1, 1, 2.5].map((d) => (
@@ -132,14 +151,17 @@ export function EditSetModal({
             </div>
           </div>
           <div>
-            <label className="text-[10px] text-gray-400 block mb-1">次數 (下)</label>
+            <label htmlFor="edit-set-reps" className="text-xs text-gray-300 font-bold block mb-1">次數 (下)</label>
             <input
+              id="edit-set-reps"
+              onFocus={(e) => e.target.select()}
+              min={0}
               type="number"
               inputMode="numeric"
               autoComplete="off"
               value={editSetReps}
               onChange={(e) => setEditSetReps(e.target.value)}
-              className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base font-bold rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
+              className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xl font-black rounded-xl p-2.5 text-center outline-none focus:border-emerald-500"
             />
             <div className="grid grid-cols-2 gap-1 mt-1.5">
               {[-1, 1].map((d) => (
@@ -160,21 +182,22 @@ export function EditSetModal({
 
         {/* 當組備註 / 感受度 */}
         <div>
-          <label className="text-[10px] text-gray-300 block mb-1 font-bold">當組備註 / 感受度</label>
+          <label htmlFor="edit-set-notes" className="text-xs text-gray-300 block mb-1 font-bold">當組備註 / 感受度</label>
           <input
+            id="edit-set-notes"
             type="text"
             placeholder="例: 太重、剛好、太輕、力竭、感受度差..."
             value={editSetNotes}
             onChange={(e) => setEditSetNotes(e.target.value)}
             className="w-full bg-[#181b26] border border-[#262b3d] text-white text-base sm:text-xs rounded-xl p-2.5 outline-none focus:border-amber-400"
           />
-          <div className="flex items-center gap-1 flex-wrap pt-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap pt-1.5">
             {["剛好", "太重", "太輕", "吃力", "力竭", "感受佳", "感受差", "中間有休"].map((chip) => (
               <button
                 key={chip}
                 type="button"
-                onClick={() => setEditSetNotes((prev) => prev ? `${prev} ${chip}` : chip)}
-                className="text-[10px] px-2 py-0.5 rounded-md bg-[#090a0f] text-gray-300 border border-[#262b3d] hover:border-amber-400 active:scale-95"
+                onClick={() => setEditSetNotes((prev) => prev.includes(chip) ? prev : prev.trim() ? `${prev.trim()} ${chip}` : chip)}
+                className="text-xs px-2.5 h-9 rounded-lg bg-[#090a0f] text-gray-300 border border-[#262b3d] hover:border-amber-400 active:scale-95"
               >
                 +{chip}
               </button>
@@ -186,14 +209,14 @@ export function EditSetModal({
         <div className="space-y-2 border-t border-[#262b3d] pt-2">
           <div className="flex items-center justify-between flex-wrap gap-1.5 text-xs">
             <span className="text-[11px] text-gray-400 font-bold whitespace-nowrap">同一組附加欄位：</span>
-            <div className="flex gap-1">
+            <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={() => {
                   const curW = parseFloat(editSetWeight) || 0;
                   setEditSetSubFields((p) => [...p, { mode: "休", weight_kg: curW, reps: 4 }]);
                 }}
-                className="px-2 py-0.5 bg-[#181b26] border border-emerald-500/40 text-emerald-300 rounded text-[11px] font-bold"
+                className="px-3 h-9 bg-[#181b26] border border-emerald-500/40 text-emerald-300 rounded-lg text-xs font-bold"
               >
                 ＋ 休
               </button>
@@ -202,7 +225,7 @@ export function EditSetModal({
                 onClick={() => {
                   setEditSetSubFields((p) => [...p, { mode: "補", reps: 3 }]);
                 }}
-                className="px-2 py-0.5 bg-[#181b26] border border-blue-500/40 text-blue-300 rounded text-[11px] font-bold"
+                className="px-3 h-9 bg-[#181b26] border border-blue-500/40 text-blue-300 rounded-lg text-xs font-bold"
               >
                 ＋ 補
               </button>
@@ -212,7 +235,7 @@ export function EditSetModal({
                   const curW = parseFloat(editSetWeight) || 0;
                   setEditSetSubFields((p) => [...p, { mode: "遞減", weight_kg: Math.max(0, curW - 5), reps: 4 }]);
                 }}
-                className="px-2 py-0.5 bg-[#181b26] border border-amber-500/40 text-amber-300 rounded text-[11px] font-bold"
+                className="px-3 h-9 bg-[#181b26] border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold"
               >
                 ＋ 遞減
               </button>
@@ -225,7 +248,7 @@ export function EditSetModal({
               className="bg-[#181b26] p-1.5 rounded-lg border border-[#262b3d] flex items-center justify-between gap-1 text-xs"
             >
               <div className="flex items-center gap-1.5">
-                <span className="font-bold text-[10px] text-amber-300">{field.mode}</span>
+                <span className="font-bold text-xs text-amber-300">{field.mode}</span>
                 {field.mode !== "補" ? (
                   <div className="flex items-center gap-1 text-[11px]">
                     <input
@@ -238,7 +261,7 @@ export function EditSetModal({
                         const val = raw === "" ? undefined : parseFloat(raw);
                         setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, weight_kg: Number.isNaN(val as number) ? undefined : val } : f)));
                       }}
-                      className="w-16 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
+                      className="w-16 bg-[#090a0f] border border-[#262b3d] text-white h-10 rounded-lg text-center text-base"
                     />
                     <span>Kg ×</span>
                     <input
@@ -250,7 +273,7 @@ export function EditSetModal({
                         const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
                         setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, reps: val } : f)));
                       }}
-                      className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
+                      className="w-14 bg-[#090a0f] border border-[#262b3d] text-white h-10 rounded-lg text-center text-base"
                     />
                     <span>下</span>
                   </div>
@@ -266,7 +289,7 @@ export function EditSetModal({
                         const val = raw === "" ? 0 : parseInt(raw, 10) || 0;
                         setEditSetSubFields((p) => p.map((f, i) => (i === idx ? { ...f, reps: val } : f)));
                       }}
-                      className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded text-center"
+                      className="w-14 bg-[#090a0f] border border-[#262b3d] text-white h-10 rounded-lg text-center text-base"
                     />
                     <span>下</span>
                   </div>
@@ -276,7 +299,8 @@ export function EditSetModal({
               <button
                 type="button"
                 onClick={() => setEditSetSubFields((p) => p.filter((_, i) => i !== idx))}
-                className="text-gray-500 hover:text-white"
+                aria-label={`移除「${field.mode}」欄位`}
+                className="w-10 h-10 flex items-center justify-center text-gray-400 hover:text-white cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -299,7 +323,7 @@ export function EditSetModal({
                 type="button"
                 disabled={!canUp}
                 onClick={() => void handleMoveSet(editingSet.id, "up")}
-                className="py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                className="h-10 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
               >
                 <ChevronUp className="w-3.5 h-3.5" />
                 <span>上移一組</span>
@@ -308,7 +332,7 @@ export function EditSetModal({
                 type="button"
                 disabled={!canDown}
                 onClick={() => void handleMoveSet(editingSet.id, "down")}
-                className="py-2 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                className="h-10 rounded-xl bg-[#181b26] hover:bg-[#202533] disabled:opacity-30 border border-[#262b3d] text-gray-200 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed"
               >
                 <ChevronDown className="w-3.5 h-3.5" />
                 <span>下移一組</span>
@@ -321,37 +345,40 @@ export function EditSetModal({
           <button
             type="button"
             onClick={() => handleMoveSetToEndAsNewBlock(editingSet)}
-            className="w-full bg-[#181b26] hover:bg-[#202533] border border-emerald-500/40 text-emerald-300 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            className="w-full bg-[#181b26] hover:bg-[#202533] border border-emerald-500/40 text-emerald-300 h-10 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
           >
             <span>移到本次訓練最後（拆成獨立新動作段落）</span>
           </button>
         )}
 
-        <div className="flex gap-2 pt-2">
+        {/* 固定在底部：內容再長或鍵盤開著都不必捲動就能儲存 */}
+        <div className="sticky -bottom-5 -mx-5 -mb-5 px-5 py-3 bg-[#12141c] border-t border-[#262b3d] flex gap-2">
           <button
+            type="button"
             onClick={() => setEditingSet(null)}
-            className="flex-1 bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold"
+            className="h-12 px-4 shrink-0 bg-[#181b26] text-gray-300 rounded-xl text-sm font-bold cursor-pointer"
           >
             取消
           </button>
           <button
+            type="button"
             onClick={() => void handleSaveEditSet(false)}
-            className="flex-1 bg-amber-500 hover:bg-amber-400 text-black py-2.5 rounded-xl text-xs font-black shadow"
+            className="flex-1 h-12 bg-amber-500 hover:bg-amber-400 text-black rounded-xl text-sm font-black shadow cursor-pointer"
           >
             儲存修改
           </button>
+          {!isSetCompleted(editingSet) && (
+            <button
+              type="button"
+              aria-label="儲存並完成這組"
+              onClick={() => void handleSaveEditSet(true)}
+              className="flex-[1.3] h-12 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-sm font-black shadow flex items-center justify-center gap-1 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Check className="w-4 h-4 stroke-[3]" />
+              儲存並完成
+            </button>
+          )}
         </div>
-        {!isSetCompleted(editingSet, session.date) && (
-          <button
-            type="button"
-            onClick={() => void handleSaveEditSet(true)}
-            className="w-full bg-emerald-500 hover:bg-emerald-400 text-black py-3 rounded-xl text-sm font-black shadow flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
-          >
-            <Check className="w-4 h-4 stroke-[3]" />
-            儲存並完成這組（開始休息）
-          </button>
-        )}
-      </div>
-    </div>
+    </ModalShell>
   );
 }

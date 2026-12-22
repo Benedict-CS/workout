@@ -60,7 +60,7 @@ export function LastSessionFillBar({
 
   if (!ghostSets || ghostSets.length === 0) {
     return (
-      <div className="text-[11px] text-gray-500 bg-[#141722] border border-[#262b3d]/70 px-3 py-1.5 rounded-xl">
+      <div className="text-[11px] text-gray-400 bg-[#141722] border border-[#262b3d]/70 px-3 py-1.5 rounded-xl">
         尚無此動作過去在「第 {activeTargetBlockIdx + 1} 順位」的紀錄（不拿其他順位來錯比）
       </div>
     );
@@ -94,7 +94,7 @@ export function LastSessionFillBar({
         onClick={() => {
           let fillWeight = targetGhost.weight_kg;
           const completedFormalSets = targetBlockSets.filter(
-            (s) => !isWarmupOrActivation(s) && isSetCompleted(s, session?.date)
+            (s) => !isWarmupOrActivation(s) && isSetCompleted(s)
           );
           if (completedFormalSets.length > 0 && targetGhost.set_type !== "warmup") {
             const lastFormalW = completedFormalSets[completedFormalSets.length - 1].weight_kg;
@@ -106,8 +106,8 @@ export function LastSessionFillBar({
           if (targetGhost.reps > 0) setInputReps(targetGhost.reps.toString());
           if (targetGhost.set_type) setInputType(targetGhost.set_type);
         }}
-        className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] active:scale-95 transition-all cursor-pointer flex items-center gap-1 shrink-0 whitespace-nowrap"
-        title="帶入上次第幾順位的實測重量次數"
+        className="px-3 h-10 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-xs active:scale-95 transition-all cursor-pointer flex items-center gap-1 shrink-0 whitespace-nowrap"
+        title="帶入上次同順位的實測重量與次數"
       >
         <Copy className="w-3 h-3 text-cyan-400" />
         <span>帶入上次</span>

@@ -28,7 +28,7 @@ export function SubFieldsEditor({
                 { mode: "休", weight_kg: curW, reps: 4 },
               ]);
             }}
-            className="px-2.5 py-1 bg-[#181b26] hover:bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 rounded-lg text-xs font-bold active:scale-95"
+            className="px-3 h-10 bg-[#181b26] hover:bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 rounded-lg text-xs font-bold active:scale-95"
           >
             ＋ 休
           </button>
@@ -38,7 +38,7 @@ export function SubFieldsEditor({
             onClick={() => {
               setInputSubFields((prev) => [...prev, { mode: "補", reps: 3 }]);
             }}
-            className="px-2.5 py-1 bg-[#181b26] hover:bg-blue-950/40 border border-blue-500/40 text-blue-300 rounded-lg text-xs font-bold active:scale-95"
+            className="px-3 h-10 bg-[#181b26] hover:bg-blue-950/40 border border-blue-500/40 text-blue-300 rounded-lg text-xs font-bold active:scale-95"
           >
             ＋ 補
           </button>
@@ -53,7 +53,7 @@ export function SubFieldsEditor({
                 { mode: "遞減", weight_kg: dropW, reps: 4 },
               ]);
             }}
-            className="px-2.5 py-1 bg-[#181b26] hover:bg-amber-950/40 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold active:scale-95"
+            className="px-3 h-10 bg-[#181b26] hover:bg-amber-950/40 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold active:scale-95"
           >
             ＋ 遞減
           </button>
@@ -90,7 +90,7 @@ export function SubFieldsEditor({
                       prev.map((f, i) => (i === idx ? { ...f, weight_kg: Number.isNaN(val as number) ? undefined : val } : f))
                     );
                   }}
-                  className="w-16 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
+                  className="w-16 bg-[#090a0f] border border-[#262b3d] text-white h-10 rounded-lg text-center text-base font-bold"
                 />
                 <span>Kg ×</span>
                 <input
@@ -105,7 +105,7 @@ export function SubFieldsEditor({
                       prev.map((f, i) => (i === idx ? { ...f, reps: val } : f))
                     );
                   }}
-                  className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
+                  className="w-14 bg-[#090a0f] border border-[#262b3d] text-white h-10 rounded-lg text-center text-base font-bold"
                 />
                 <span>下</span>
               </div>
@@ -124,7 +124,7 @@ export function SubFieldsEditor({
                       prev.map((f, i) => (i === idx ? { ...f, reps: val } : f))
                     );
                   }}
-                  className="w-14 bg-[#090a0f] border border-[#262b3d] text-white p-1 rounded-lg text-center font-bold"
+                  className="w-14 bg-[#090a0f] border border-[#262b3d] text-white h-10 rounded-lg text-center text-base font-bold"
                 />
                 <span>下</span>
               </div>
@@ -136,7 +136,8 @@ export function SubFieldsEditor({
             onClick={() => {
               setInputSubFields((prev) => prev.filter((_, i) => i !== idx));
             }}
-            className="text-gray-400 hover:text-red-400 p-1"
+            aria-label={`移除「${field.mode}」欄位`}
+            className="w-10 h-10 flex items-center justify-center text-gray-400 hover:text-red-400 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>

@@ -1,36 +1,22 @@
 "use client";
 
-import { useEffect, useState, use, useRef } from "react";
+import { useEffect, useMemo, useState, use, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import {
-  Plus,
-  X,
-  Repeat,
-  Check,
-  AlertTriangle,
-} from "lucide-react";
-import {
-  RestTimerHud,
-  isRestTimerActiveInStorage,
-} from "@/components/RestTimerHud";
+import { Plus, Repeat, Check, AlertTriangle } from "lucide-react";
+import { RestTimerHud, isRestTimerActiveInStorage } from "@/components/RestTimerHud";
 import {
   fetchCloudSnapshot,
   refreshFromCloud,
-  upsertCloudSession,
   bulkUpsertCloudSessions,
   upsertCloudExercise,
-  upsertCloudSets,
-  deleteCloudSets,
-  resolveCanonicalExerciseId,
   HIDDEN_LEGACY_EXERCISE_IDS,
 } from "@/lib/db/cloud";
-import {
-  deleteSessionAndReconcile,
-  getLastExerciseSets,
-} from "@/lib/db/crud";
+import { deleteSessionAndReconcile } from "@/lib/db/crud";
 import { formatSessionToMarkdown } from "@/lib/markdown-generator";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { stopRestTimer } from "@/lib/rest-timer";
+import { clearDockDraft, readDockDraft, writeDockDraft } from "@/lib/workout-draft";
 import {
   collectReconciledMonthSessions,
   computeMonthlyIndices,
@@ -38,27 +24,38 @@ import {
   getPrimaryMuscle,
   getLocalDateString,
   groupSetsIntoExerciseBlocks,
-  isAssistedExercise,
   isWarmupOrActivationSet,
-  makeBlockCompareKey,
   normalizeSessionSets,
-  normalizeSetBodyText,
   planFirstExerciseWarmupTransfer,
   sanitizeSetNotes,
   getDefaultRestSeconds,
+  makeBlockCompareKey,
 } from "@/lib/workout-utils";
 import type { Exercise, SetItem, WorkoutSession, WeightType, SetType, SetSubField, MuscleGroup } from "@/lib/types";
 import {
+  buildComparisonMaps,
+  buildSessionSummary,
   cleanSetDisplayFor,
-  computeExercisePR,
+  cleanSubFields,
   computeSetPRDetails,
+  currentTimeMs,
+  describeWriteError,
+  diffSets,
+  findLastSets,
   formatSetRawText,
   getMatchingGhostSet,
   getWarmupLabel,
   generateCustomExerciseId,
   generateRandomSetId,
+  isNonWeightMuscle,
+  isSetDone,
+  markSetDone,
+  parseInputNumber,
   renumberSetLabels,
-  type ExercisePRTarget,
+  resequenceSets,
+  rollbackSets,
+  type SessionSummaryReport,
+  type WorkoutHistory,
 } from "@/lib/workout-page-helpers";
 import { NewExerciseModal } from "@/components/workout/NewExerciseModal";
 import { EditSessionModal } from "@/components/workout/EditSessionModal";
@@ -66,6 +63,7 @@ import { usePRCelebration } from "./hooks/usePRCelebration";
 import { useSessionNotes } from "./hooks/useSessionNotes";
 import { useRestPrompt } from "./hooks/useRestPrompt";
 import { useExerciseSwap } from "./hooks/useExerciseSwap";
+import { useWriteQueue } from "./hooks/useWriteQueue";
 import { PRCelebrationBanner } from "@/components/workout/PRCelebrationBanner";
 import { CelebrationSummaryModal } from "@/components/workout/CelebrationSummaryModal";
 import { FinishSessionModal } from "@/components/workout/FinishSessionModal";
@@ -91,6 +89,39 @@ import { SessionNotesCard } from "@/components/workout/SessionNotesCard";
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
 
+/** 同一顆按鈕在這段時間內的重複點擊視為手滑 */
+const DOUBLE_TAP_MS = 500;
+
+const EMPTY_HISTORY: WorkoutHistory = { sessions: [], sets: [] };
+
+function historySignature(h: WorkoutHistory): string {
+  const maxUpdated = (rows: { updated_at?: string }[]) =>
+    rows.reduce((max, r) => ((r.updated_at || "") > max ? r.updated_at! : max), "");
+  return [h.sessions.length, maxUpdated(h.sessions), h.sets.length, maxUpdated(h.sets)].join("|");
+}
+
+function sameExercises(a: Exercise[], b: Exercise[]): boolean {
+  return a.length === b.length && a.every((e, i) => e.id === b[i].id && e.updated_at === b[i].updated_at);
+}
+
+function numberToInput(n: number): string {
+  return n > 0 ? String(n) : "";
+}
+
+// 進行中的訓練記在 localStorage，供首頁與底部導覽列即時恢復
+function updateActiveSessionStorage(newId?: string, title?: string) {
+  try {
+    if (newId && title) {
+      localStorage.setItem("active_workout_session_id", newId);
+      localStorage.setItem("active_workout_session_title", title);
+    } else {
+      localStorage.removeItem("active_workout_session_id");
+      localStorage.removeItem("active_workout_session_title");
+    }
+  } catch {}
+  window.dispatchEvent(new Event("workout_session_update"));
+}
+
 export default function WorkoutDetailPage({
   params,
 }: {
@@ -104,12 +135,17 @@ export default function WorkoutDetailPage({
   const [session, setSession] = useState<WorkoutSession | null>(null);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [sets, setSets] = useState<SetItem[]>([]);
-  const [ghostMap, setGhostMap] = useState<Record<string, SetItem[]>>({});
-  const [ghostSessionMap, setGhostSessionMap] = useState<Record<string, WorkoutSession>>({});
+  // 其他場次的歷史紀錄（同順位對照與 PR 的來源）；內容沒變時沿用同一物件，避免每次打勾都重算
+  const [history, setHistory] = useState<WorkoutHistory>(EMPTY_HISTORY);
+
+  // 最新的組數／場次：連續快點時 handler 不會讀到上一次 render 的舊資料
+  const setsRef = useRef<SetItem[]>([]);
+  const sessionRef = useRef<WorkoutSession | null>(null);
+  const writes = useWriteQueue();
 
   // 場次編輯
   const [showEditSessionModal, setShowEditSessionModal] = useState(false);
-  const showEditSessionModalRef = useRef(false);
+  const [isSavingSession, setIsSavingSession] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editDate, setEditDate] = useState("");
   const [editTargetMuscle, setEditTargetMuscle] = useState("");
@@ -128,13 +164,7 @@ export default function WorkoutDetailPage({
   // 離開與結算確認對話框
   const [showExitModal, setShowExitModal] = useState(false);
   const [showFinishModal, setShowFinishModal] = useState(false);
-  const [showCelebrationSummaryModal, setShowCelebrationSummaryModal] = useState(false);
-  const [summaryReportData, setSummaryReportData] = useState<{
-    completedSetsCount: number;
-    formalSetsCount: number;
-    exercisesCount: number;
-    prList: { exName: string; weight: number; reps: number }[];
-  } | null>(null);
+  const [summaryReportData, setSummaryReportData] = useState<SessionSummaryReport | null>(null);
   const [summaryCopyToast, setSummaryCopyToast] = useState<string | null>(null);
 
   // 單組編輯狀態 (支援多欄位)
@@ -149,6 +179,7 @@ export default function WorkoutDetailPage({
   const [selectedExId, setSelectedExId] = useState<string>("");
   const selectedExIdRef = useRef<string>("");
   const loadSeqRef = useRef<number>(0);
+  const initializedRef = useRef(false);
   const [inputWeight, setInputWeight] = useState<string>("");
   const [inputReps, setInputReps] = useState<string>("");
   const [inputType, setInputType] = useState<SetType>("normal"); // 正式, 熱身, 遞減
@@ -163,32 +194,32 @@ export default function WorkoutDetailPage({
 
   // 做組打勾完成後的快速休息倒數 (state / ref / trigger / cancel 都在 hook 內)
   const { restPromptSetId, setRestPromptSetId, triggerRestForSet, cancelRestTriggeredBySet } = useRestPrompt();
-
-  // 避免重複查詢不存在歷史順位紀錄的快取記號
-  const queriedCompareKeysRef = useRef<Set<string>>(new Set());
+  // 最近一次打勾完成的組：在那一組下方顯示「休／補」快捷
+  const [lastDoneSetId, setLastDoneSetId] = useState<string | null>(null);
 
   const [sessionNotFound, setSessionNotFound] = useState(false);
 
-  // 防連續快點重送 (防重複記組 / 防連點結算) Lock Refs
-  const isSavingSetRef = useRef(false);
-  const isTogglingSetRef = useRef<Record<string, boolean>>({});
+  // 防連續快點 (防重複記組 / 防連點結算) Refs
+  const lastTapRef = useRef<Record<string, number>>({});
   const isFinishingRef = useRef(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  // 正在刪除並離開：不再因資料變更而重新載入，避免閃一下「未找到此場訓練紀錄」
+  const leavingRef = useRef(false);
 
   // ＋ 自訂新動作 Modal (現場隨時自訂新器材或新動作)
   const [showNewExerciseModal, setShowNewExerciseModal] = useState(false);
+  const [isCreatingExercise, setIsCreatingExercise] = useState(false);
   const [newExName, setNewExName] = useState("");
   const [newExMuscle, setNewExMuscle] = useState<MuscleGroup>("胸");
   const [newExType, setNewExType] = useState<WeightType>("dumbbell_single");
 
-  // 歷史各動作 PR (最高重量與次數；反向輔助機為最低輔助重量與次數) 對照表
-  const [prMap, setPrMap] = useState<Record<string, ExercisePRTarget>>({});
   const [computedMonthlyIndex, setComputedMonthlyIndex] = useState<number | undefined>(undefined);
 
   // 🏆 PR 突破個人紀錄慶祝 (state / timers / trigger 都在 hook 內)
-  const { prCelebration, setPrCelebration, recentPRSetId, triggerPRCelebration } = usePRCelebration();
+  const { prCelebration, setPrCelebration, recentPRSetId, triggerPRCelebration, dismissPRCelebrationFor } =
+    usePRCelebration();
 
-  // 場次整體備註 (state / refs / 儲存排隊 / 儲存 handler 都在 hook 內)
+  // 場次整體備註 (state / refs / 儲存 handler 都在 hook 內)
   const {
     sessionNotes,
     setSessionNotes,
@@ -198,42 +229,41 @@ export default function WorkoutDetailPage({
     setShowSessionNotesCard,
     sessionNotesSavedToast,
     handleSaveSessionNotes,
-  } = useSessionNotes(session, setSession);
+  } = useSessionNotes(sessionRef, setSession, writes.saveSession);
 
   // 替換動作 Modal (state / 開啟 / 確認替換 handler 都在 hook 內)
-  const {
-    showSwapModal,
-    setShowSwapModal,
-    swapSourceExercise,
-    setSwapSourceExercise,
-    setSwapTargetSetIds,
-    swapSearchQuery,
-    setSwapSearchQuery,
-    swapMuscleFilter,
-    setSwapMuscleFilter,
-    handleOpenSwapModal,
-    handleConfirmSwapExercise,
-  } = useExerciseSwap({
-    id,
+  const swap = useExerciseSwap({
     session,
-    sets,
-    exercises,
-    getSetsByExercise: () => setsByExercise,
-    queriedCompareKeysRef,
+    setsRef,
+    history,
     selectedExId,
-    setSelectedExId,
-    setInputWeight,
-    setInputReps,
-    setSets,
-    setExercises,
-    setGhostMap,
-    setGhostSessionMap,
-    setPrMap,
+    getSetsByExercise: () => setsByExercise,
+    isSetCompleted,
+    commitSets,
+    onDockExerciseSwapped: (exId, firstSet) => {
+      selectExercise(exId);
+      setInputWeight(numberToInput(firstSet?.weight_kg ?? 0));
+      setInputReps(numberToInput(firstSet?.reps ?? 0));
+    },
   });
 
-  useEffect(() => {
-    selectedExIdRef.current = selectedExId;
-  }, [selectedExId]);
+  // 槓片速算小工具狀態
+  const [showPlateCalc, setShowPlateCalc] = useState(false);
+  const [barWeight, setBarWeight] = useState<number>(20); // 預設 20kg 標準奧槓
+
+  // 每個動作段落（含底欄即將新增的段落）的「同順位」上次紀錄與 PR。
+  // 只在動作順序、場地、選取動作或歷史資料改變時重算，打勾不會觸發。
+  const blockKeys = groupSetsIntoExerciseBlocks(sets)
+    .map((b) => b.exercise_id)
+    .join("\n");
+  const { ghostMap, ghostSessionMap, prMap } = useMemo(() => {
+    if (!session) return { ghostMap: {}, ghostSessionMap: {}, prMap: {} };
+    const blocks = (blockKeys ? blockKeys.split("\n") : []).map((exerciseId, index) => ({ exerciseId, index }));
+    if (selectedExId && blocks[blocks.length - 1]?.exerciseId !== selectedExId) {
+      blocks.push({ exerciseId: selectedExId, index: blocks.length });
+    }
+    return buildComparisonMaps(history, exercises, session, blocks);
+  }, [history, exercises, session, blockKeys, selectedExId]);
 
   // 進入訓練頁時請 Service Worker 快取這一頁：健身房沒訊號、App 被系統重開時仍能打開這場訓練
   useEffect(() => {
@@ -244,29 +274,42 @@ export default function WorkoutDetailPage({
       .catch(() => {});
   }, [id]);
 
-  useEffect(() => {
-    showEditSessionModalRef.current = showEditSessionModal;
-  }, [showEditSessionModal]);
+  function applySets(next: SetItem[]) {
+    setsRef.current = next;
+    setSets(next);
+  }
 
-  // 計時器展開/縮小顯示 (預設緊湊頂部靈動膠囊，不遮擋編輯動作與做組，可點擊放大遠距看)
-  // 休息計時器：一律直接採用大字放遠看 HUD Bar，不需縮小，放地上極清，不擋編輯操作
+  function applySession(next: WorkoutSession) {
+    sessionRef.current = next;
+    setSession(next);
+  }
 
-  // 槓片速算小工具狀態
-  const [showPlateCalc, setShowPlateCalc] = useState(false);
-  const [barWeight, setBarWeight] = useState<number>(20); // 預設 20kg 標準奧槓
+  function selectExercise(exId: string) {
+    selectedExIdRef.current = exId;
+    setSelectedExId(exId);
+  }
 
-  function updateActiveSessionStorage(newId?: string, title?: string) {
+  // 回傳 true 代表這次點擊太接近上一次，應忽略
+  function isDoubleTap(key: string): boolean {
+    const now = currentTimeMs();
+    if (now - (lastTapRef.current[key] || 0) < DOUBLE_TAP_MS) return true;
+    lastTapRef.current[key] = now;
+    return false;
+  }
+
+  // 組數變更的唯一入口：畫面 0ms 更新，再依序寫入雲端；失敗時只還原這次的變更
+  async function commitSets(next: SetItem[], failMessage: string): Promise<boolean> {
+    const prev = setsRef.current;
+    const sorted = [...next].sort((a, b) => a.set_order - b.set_order);
+    const { changed, removedIds } = diffSets(prev, sorted);
+    applySets(sorted);
     try {
-      if (newId && title) {
-        localStorage.setItem("active_workout_session_id", newId);
-        localStorage.setItem("active_workout_session_title", title);
-      } else {
-        localStorage.removeItem("active_workout_session_id");
-        localStorage.removeItem("active_workout_session_title");
-      }
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_session_update"));
+      await writes.saveSets(changed, removedIds);
+      return true;
+    } catch (err) {
+      applySets(rollbackSets(setsRef.current, prev, sorted));
+      alert(`${failMessage}：${describeWriteError(err)}`);
+      return false;
     }
   }
 
@@ -274,140 +317,105 @@ export default function WorkoutDetailPage({
   useEffect(() => {
     let isCancelled = false;
 
-    async function load(forceFull = false) {
+    async function load() {
       const seq = ++loadSeqRef.current;
+      const isStale = () => isCancelled || leavingRef.current || loadSeqRef.current !== seq;
       try {
         setLoadError(null);
-        let snap = await fetchCloudSnapshot(forceFull);
-        if (isCancelled || loadSeqRef.current !== seq) return;
+        let snap = await fetchCloudSnapshot();
+        if (isStale()) return;
 
-        let sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
-        if (!sess && !forceFull) {
-          const refreshed = await refreshFromCloud(false);
-          if (isCancelled || loadSeqRef.current !== seq) return;
-          snap = refreshed.snapshot;
-          sess = snap.sessions.find((s) => s.id === id && !s.deleted_at);
+        let rawSession = snap.sessions.find((s) => s.id === id && !s.deleted_at);
+        if (!rawSession) {
+          snap = (await refreshFromCloud(false)).snapshot;
+          if (isStale()) return;
+          rawSession = snap.sessions.find((s) => s.id === id && !s.deleted_at);
         }
-
-        if (!sess) {
-          if (!isCancelled && loadSeqRef.current === seq) {
-            setSessionNotFound(true);
-            setLoading(false);
-          }
+        if (!rawSession) {
+          setSessionNotFound(true);
           return;
         }
 
-        if (isCancelled || loadSeqRef.current !== seq) return;
+        const sess = writes.overlaySession(rawSession);
         setSessionNotFound(false);
-        setSession(sess);
+        applySession(sess);
         setComputedMonthlyIndex(computeMonthlyIndices(snap.sessions).get(id));
         if (!sessionNotesDirtyRef.current) {
           setSessionNotes(sess.notes || "");
           latestSessionNotesRef.current = sess.notes || "";
-          if (sess.notes?.trim()) {
-            setShowSessionNotesCard(true);
-          }
         }
 
         // 記錄正在進行中的訓練 ID，供首頁置頂即時恢復
         if (sess.status === "in_progress") {
           updateActiveSessionStorage(id, sess.display_title);
-        } else {
-          const curActive = localStorage.getItem("active_workout_session_id");
-          if (curActive === id) {
-            updateActiveSessionStorage();
-          }
-        }
-
-        if (!showEditSessionModalRef.current) {
-          setEditTitle(sess.display_title);
-          setEditDate(sess.date);
-          setEditTargetMuscle(sess.target_muscle);
-          setEditLocation(sess.location || "交大健身房");
+        } else if (localStorage.getItem("active_workout_session_id") === id) {
+          updateActiveSessionStorage();
         }
 
         // 讀取所有動作，並排除舊版冗餘動作 ID
         const allEx = snap.exercises.filter(
           (e) => !e.deleted_at && !HIDDEN_LEGACY_EXERCISE_IDS.has(e.id)
         );
-        setExercises(allEx);
+        setExercises((prev) => (sameExercises(prev, allEx) ? prev : allEx));
 
-        const rawCurrentSets = snap.sets
-          .filter((s) => s.session_id === id && !s.deleted_at)
-          .sort((a, b) => a.set_order - b.set_order);
-        const currentSets = normalizeSessionSets(rawCurrentSets, sess.target_muscle, sess.display_title);
-        setSets(currentSets);
+        const nextHistory: WorkoutHistory = {
+          sessions: snap.sessions.filter((s) => s.id !== id && !s.deleted_at),
+          sets: snap.sets.filter((s) => s.session_id !== id && !s.deleted_at),
+        };
+        setHistory((prev) => (historySignature(prev) === historySignature(nextHistory) ? prev : nextHistory));
 
-        // 讀取上次同順位對照 ghost 與同順位歷史 PR (排除本次 session，優先匹配同場地且必須「同動作順位」才比較)
-        const sessLoc = sess.location;
+        // 尚在寫入中的打勾／新增疊回快照，畫面不會退回舊狀態
+        const currentSets = writes.overlaySets(
+          normalizeSessionSets(
+            snap.sets.filter((s) => s.session_id === id && !s.deleted_at),
+            sess.target_muscle,
+            sess.display_title
+          )
+        );
+        applySets(currentSets);
+
+        const isFirstLoad = !initializedRef.current;
+        initializedRef.current = true;
+        if (isFirstLoad && sess.notes?.trim()) setShowSessionNotesCard(true);
+
+        // 保留目前選取的動作，絕不因背景同步而跳走；第一次載入時依序：未送出的草稿 → 正在做的動作 → 該部位第一個動作
+        if (selectedExIdRef.current && allEx.some((e) => e.id === selectedExIdRef.current)) return;
+
+        const draft = isFirstLoad && sess.status === "in_progress" ? readDockDraft(id) : null;
+        if (draft && allEx.some((e) => e.id === draft.exerciseId)) {
+          selectExercise(draft.exerciseId);
+          setInputWeight(draft.weight);
+          setInputReps(draft.reps);
+          setInputType(draft.type);
+          setInputSubFields(draft.subFields);
+          setInputNotes(draft.notes);
+          return;
+        }
+
         const blocks = groupSetsIntoExerciseBlocks(currentSets);
-        const ghostRecord: Record<string, SetItem[]> = {};
-        const ghostSessionRecord: Record<string, WorkoutSession> = {};
-        const prRecord: Record<string, ExercisePRTarget> = {};
-        queriedCompareKeysRef.current.clear();
-
-        for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-          const exId = blocks[bIdx].exercise_id;
-          const compareKey = makeBlockCompareKey(exId, bIdx);
-          queriedCompareKeysRef.current.add(`${compareKey}::${sessLoc || ""}`);
-          const res = await getLastExerciseSets(exId, id, sessLoc, bIdx, sess);
-          if (isCancelled || loadSeqRef.current !== seq) return;
-          if (res) {
-            ghostRecord[compareKey] = res.sets;
-            ghostSessionRecord[compareKey] = res.session;
-          }
-
-          const prTarget = computeExercisePR(snap.sets, snap.sessions, allEx, exId, id, sessLoc, bIdx, sess);
-          if (prTarget) {
-            prRecord[compareKey] = prTarget;
-          }
+        const currentBlock =
+          blocks.find((b) => b.sets.some((s) => !isSetDone(s, sess))) || blocks[blocks.length - 1];
+        if (currentBlock) {
+          selectExercise(currentBlock.exercise_id);
+          const last = currentBlock.sets[currentBlock.sets.length - 1];
+          setInputWeight(numberToInput(last.weight_kg));
+          setInputReps(numberToInput(last.reps));
+          return;
         }
-        setGhostMap(ghostRecord);
-        setGhostSessionMap(ghostSessionRecord);
-        setPrMap(prRecord);
-
-        // 智慧保留目前選取的動作（使用 Ref 讀取最新選取動作，絕不因背景同步而跳回第一個動作）
-        const distinctExIds = Array.from(new Set(currentSets.map((s) => s.exercise_id)));
-        let initialSelectedId = selectedExIdRef.current;
-        if (!initialSelectedId || (!distinctExIds.includes(initialSelectedId) && !allEx.some((e) => e.id === initialSelectedId))) {
-          if (distinctExIds.length > 0) {
-            initialSelectedId = distinctExIds[0];
-            const firstBlockSets = blocks[0]?.sets || currentSets.filter((s) => s.exercise_id === initialSelectedId);
-            if (firstBlockSets.length > 0) {
-              const last = firstBlockSets[firstBlockSets.length - 1];
-              setInputWeight((prevW) => prevW || (last.weight_kg > 0 ? last.weight_kg.toString() : ""));
-              setInputReps((prevR) => prevR || (last.reps > 0 ? last.reps.toString() : ""));
-            }
-          } else {
-            const matchingEx = allEx.filter((e) => e.muscle_group === sess.target_muscle);
-            const initial = matchingEx[0] || allEx[0];
-            if (initial) {
-              initialSelectedId = initial.id;
-              const initCompareKey = makeBlockCompareKey(initial.id, 0);
-              queriedCompareKeysRef.current.add(`${initCompareKey}::${sessLoc || ""}`);
-              const res = await getLastExerciseSets(initial.id, id, sessLoc, 0, sess);
-              if (isCancelled || loadSeqRef.current !== seq) return;
-              if (res && res.sets.length > 0) {
-                const normalSet = res.sets.find((s) => !isWarmupOrActivation(s)) || res.sets[0];
-                setInputWeight((prevW) => prevW || (normalSet.weight_kg > 0 ? normalSet.weight_kg.toString() : ""));
-                setInputReps((prevR) => prevR || (normalSet.reps > 0 ? normalSet.reps.toString() : ""));
-                setGhostMap((g) => ({ ...g, [initCompareKey]: res.sets }));
-                setGhostSessionMap((g) => ({ ...g, [initCompareKey]: res.session }));
-              }
-            }
-          }
-        }
-        if (initialSelectedId && initialSelectedId !== selectedExIdRef.current) {
-          selectedExIdRef.current = initialSelectedId;
-          setSelectedExId(initialSelectedId);
-        }
+        const initial = allEx.find((e) => e.muscle_group === sess.target_muscle) || allEx[0];
+        if (!initial) return;
+        selectExercise(initial.id);
+        const lastSets = findLastSets(nextHistory, initial.id, sess, 0)?.sets;
+        const reference = lastSets?.find((s) => !isWarmupOrActivation(s)) || lastSets?.[0];
+        setInputWeight(numberToInput(reference?.weight_kg ?? 0));
+        setInputReps(numberToInput(reference?.reps ?? 0));
       } catch (err: any) {
         console.error("Failed to load workout:", err);
-        if (!isCancelled && loadSeqRef.current === seq) {
+        if (!isStale()) {
           setLoadError(err?.message || "無法連線至雲端資料庫，請檢查網路連線後重試");
         }
       } finally {
-        if (!isCancelled && loadSeqRef.current === seq) setLoading(false);
+        if (!isStale()) setLoading(false);
       }
     }
 
@@ -418,18 +426,14 @@ export default function WorkoutDetailPage({
       if (document.visibilityState === "visible") {
         try {
           const { changed } = await refreshFromCloud(false);
-          if (changed && !isCancelled) {
-            await load(false);
-          }
+          if (changed && !isCancelled) await load();
         } catch {}
       }
     }
     document.addEventListener("visibilitychange", handleVisibility);
 
     const handleDataChanged = () => {
-      if (!isCancelled) {
-        void load(false);
-      }
+      if (!isCancelled) void load();
     };
     window.addEventListener("workout:data_changed", handleDataChanged);
 
@@ -438,7 +442,22 @@ export default function WorkoutDetailPage({
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("workout:data_changed", handleDataChanged);
     };
-  }, [id, router, latestSessionNotesRef, sessionNotesDirtyRef, setSessionNotes, setShowSessionNotesCard]);
+  }, [id, writes, latestSessionNotesRef, sessionNotesDirtyRef, setSessionNotes, setShowSessionNotesCard]);
+
+  // 暫存「新增組數」面板的輸入：App 被系統回收或重新整理後，回來仍停在同一個動作與數字
+  const isInProgress = session?.status === "in_progress";
+  useEffect(() => {
+    if (!isInProgress || !selectedExId) return;
+    writeDockDraft({
+      sessionId: id,
+      exerciseId: selectedExId,
+      weight: inputWeight,
+      reps: inputReps,
+      type: inputType,
+      subFields: inputSubFields,
+      notes: inputNotes,
+    });
+  }, [id, isInProgress, selectedExId, inputWeight, inputReps, inputType, inputSubFields, inputNotes]);
 
   // 開啟修改場次標題與資訊 Modal
   function handleOpenEditSessionModal() {
@@ -453,7 +472,7 @@ export default function WorkoutDetailPage({
 
   // 儲存修改場次標題與資訊
   async function handleSaveSessionDetails() {
-    if (!session) return;
+    if (!session || isSavingSession) return;
     const finalDate = editDate.trim() || session.date;
     const finalMuscle = editTargetMuscle.trim() || session.target_muscle;
     const finalLoc = editLocation.trim() || session.location || "三健客";
@@ -468,7 +487,7 @@ export default function WorkoutDetailPage({
       const parts = finalDate.split("-");
       const m = parseInt(parts[1], 10);
       const d = parseInt(parts[2], 10);
-      if (finalMuscle === "游泳" || finalMuscle === "有氧") {
+      if (isNonWeightMuscle(finalMuscle)) {
         const oldRest = session.display_title.replace(/^\d{1,2}\/\d{1,2}\s*\([^)]+\)\s*(?:-\s*)?/, "");
         const suffixMatch = oldRest.match(/(\s*\((?:早上|下午|晚上|全天)\))?(\s*\[[^\]]*\])?$/);
         const suffix = suffixMatch ? `${suffixMatch[1] || ""}${suffixMatch[2] || ""}` : "";
@@ -493,15 +512,15 @@ export default function WorkoutDetailPage({
       sync_status: "synced",
     };
 
+    setIsSavingSession(true);
     try {
       const snap = await fetchCloudSnapshot();
       const nextSessions = snap.sessions.some((s) => s.id === updated.id)
         ? snap.sessions.map((s) => (s.id === updated.id ? updated : s))
         : [...snap.sessions, updated];
-      const indicesMap = computeMonthlyIndices(nextSessions);
-      const dynamicIdx = indicesMap.get(updated.id);
+      const dynamicIdx = computeMonthlyIndices(nextSessions).get(updated.id);
 
-      if (finalMuscle !== "游泳" && finalMuscle !== "有氧" && dynamicIdx) {
+      if (!isNonWeightMuscle(finalMuscle) && dynamicIdx) {
         finalIdx = dynamicIdx;
         if (isAutoTitle) {
           finalTitle = makeTitle(finalIdx);
@@ -513,7 +532,7 @@ export default function WorkoutDetailPage({
         };
       }
 
-      await upsertCloudSession(updated);
+      await writes.saveSession(updated);
 
       const finalSessions = nextSessions.map((s) => (s.id === updated.id ? updated : s));
       const monthReconcileUpdates = collectReconciledMonthSessions(finalSessions, [
@@ -521,186 +540,53 @@ export default function WorkoutDetailPage({
         newMonthKey,
       ]).filter((s) => s.id !== updated.id);
       if (monthReconcileUpdates.length > 0) {
-        await bulkUpsertCloudSessions(monthReconcileUpdates);
+        await writes.enqueue(() => bulkUpsertCloudSessions(monthReconcileUpdates));
       }
 
       setComputedMonthlyIndex(dynamicIdx);
-      setSession(updated);
+      applySession(updated);
       setShowEditSessionModal(false);
-    } catch (err: any) {
-      alert(`雲端儲存場次設定失敗：${err?.message || err}`);
-      return;
-    }
-
-    // ⭐ 若場地變更，立即以新場地刷新所有動作段落的「同順位上次對照 (Ghost) 與 PR」
-    if (finalLoc !== session.location) {
-      await refreshComparisonForCurrentBlocks(sets, finalLoc, exercises);
+    } catch (err) {
+      alert(`雲端儲存場次設定失敗：${describeWriteError(err)}`);
+    } finally {
+      setIsSavingSession(false);
     }
   }
 
-  async function refreshComparisonForCurrentBlocks(
-    targetSets: SetItem[],
-    loc?: string,
-    customExercisesList?: Exercise[]
-  ) {
-    try {
-      const snap = await fetchCloudSnapshot();
-      const exList = customExercisesList || (exercises.length > 0 ? exercises : snap.exercises);
-      const blocks = groupSetsIntoExerciseBlocks(targetSets);
-      const newGhostRecord: Record<string, SetItem[]> = {};
-      const newGhostSessionRecord: Record<string, WorkoutSession> = {};
-      const newPrRecord: Record<string, ExercisePRTarget> = {};
-      queriedCompareKeysRef.current.clear();
-
-      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-        const exId = blocks[bIdx].exercise_id;
-        const k = makeBlockCompareKey(exId, bIdx);
-        queriedCompareKeysRef.current.add(`${k}::${loc || ""}`);
-        const res = await getLastExerciseSets(exId, id, loc, bIdx, session ?? undefined);
-        if (res) {
-          newGhostRecord[k] = res.sets;
-          newGhostSessionRecord[k] = res.session;
-        }
-        const prTarget = computeExercisePR(snap.sets, snap.sessions, exList, exId, id, loc, bIdx, session ?? undefined);
-        if (prTarget) {
-          newPrRecord[k] = prTarget;
-        }
-      }
-      setGhostMap(newGhostRecord);
-      setGhostSessionMap(newGhostSessionRecord);
-      setPrMap(newPrRecord);
-    } catch (e) {
-      console.error("Failed to refresh comparisons:", e);
-    }
-  }
-
-  async function ensureExercisePRLoaded(
-    exId: string,
-    blockIdx = 0,
-    customExercisesList?: Exercise[]
-  ) {
-    const compareKey = makeBlockCompareKey(exId, blockIdx);
-    if (!exId || prMap[compareKey]) return;
-    try {
-      const snap = await fetchCloudSnapshot();
-      const exList = customExercisesList || (exercises.length > 0 ? exercises : snap.exercises);
-      const prTarget = computeExercisePR(
-        snap.sets,
-        snap.sessions,
-        exList,
-        exId,
-        id,
-        session?.location,
-        blockIdx,
-        session ?? undefined
-      );
-      if (prTarget) {
-        setPrMap((prev) => ({ ...prev, [compareKey]: prTarget }));
-      }
-    } catch {}
-  }
-
-  // 切換動作或新增順位時，精準比對「同一動作順位」的上次實測重量與次數預填
-  async function handleSelectExercise(exId: string, overrideTargetBlockIdx?: number) {
-    setSelectedExId(exId);
+  // 切換動作：依「該段落最後一組 → 同順位上次實測 → 本場先前做過 → 任何順位最近一次」帶入重量與次數
+  function handleSelectExercise(exId: string, overrideTargetBlockIdx?: number) {
+    if (!session) return;
+    selectExercise(exId);
     if (overrideTargetBlockIdx === undefined) {
       setDockAppendMode("append_end");
     }
     setInputSubFields([]);
 
     const blocks = groupSetsIntoExerciseBlocks(sets);
-    const lastBlock = blocks[blocks.length - 1];
-    const isContinuingLast = lastBlock?.exercise_id === exId;
+    const isContinuingLast = blocks[blocks.length - 1]?.exercise_id === exId;
     const targetBlockIdx =
-      overrideTargetBlockIdx !== undefined
-        ? overrideTargetBlockIdx
-        : isContinuingLast
-        ? blocks.length - 1
-        : blocks.length;
-    const compareKey = makeBlockCompareKey(exId, targetBlockIdx);
+      overrideTargetBlockIdx ?? (isContinuingLast ? blocks.length - 1 : blocks.length);
+    const targetBlockSets = blocks[targetBlockIdx]?.sets || [];
+    const earlierSets = sets.filter((s) => s.exercise_id === exId);
+    const firstNormal = (list?: SetItem[]) => list?.find((s) => !isWarmupOrActivation(s)) || list?.[0];
 
-    void ensureExercisePRLoaded(exId, targetBlockIdx);
-
-    const targetBlockSets =
-      overrideTargetBlockIdx !== undefined
-        ? blocks[overrideTargetBlockIdx]?.sets || []
-        : isContinuingLast
-        ? lastBlock.sets
-        : [];
-    const sameExEarlierSets = sets.filter((s) => s.exercise_id === exId);
-
-    const cachedGhost = ghostMap[compareKey];
-    if (cachedGhost && cachedGhost.length > 0) {
-      if (targetBlockSets.length > 0) {
-        const last = targetBlockSets[targetBlockSets.length - 1];
-        setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
-        setInputReps(last.reps > 0 ? last.reps.toString() : "");
-      } else {
-        const firstNormal = cachedGhost.find((s) => !isWarmupOrActivation(s)) || cachedGhost[0];
-        setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
-        setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
-      }
-      return;
-    }
-
-    const queryMarker = `${compareKey}::${session?.location || ""}`;
-    if (!queriedCompareKeysRef.current.has(queryMarker)) {
-      queriedCompareKeysRef.current.add(queryMarker);
-      try {
-        const res = await getLastExerciseSets(exId, session?.id, session?.location, targetBlockIdx, session ?? undefined);
-        if (res && res.sets.length > 0) {
-          setGhostMap((prev) => ({ ...prev, [compareKey]: res.sets }));
-          setGhostSessionMap((prev) => ({ ...prev, [compareKey]: res.session }));
-          if (targetBlockSets.length > 0) {
-            const last = targetBlockSets[targetBlockSets.length - 1];
-            setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
-            setInputReps(last.reps > 0 ? last.reps.toString() : "");
-          } else {
-            const firstNormal = res.sets.find((s) => !isWarmupOrActivation(s)) || res.sets[0];
-            setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
-            setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
-          }
-          return;
-        }
-      } catch (e) {
-        console.error("Failed to query last exercise sets:", e);
-      }
-    }
-
-    if (targetBlockSets.length > 0) {
-      const last = targetBlockSets[targetBlockSets.length - 1];
-      setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
-      setInputReps(last.reps > 0 ? last.reps.toString() : "");
-      return;
-    }
-
-    if (sameExEarlierSets.length > 0) {
-      const last = sameExEarlierSets[sameExEarlierSets.length - 1];
-      setInputWeight(last.weight_kg > 0 ? last.weight_kg.toString() : "");
-      setInputReps(last.reps > 0 ? last.reps.toString() : "");
-      return;
-    }
-
-    // 同順位沒有紀錄：用任何順位最近一次的正式組帶入，避免輸入欄空白
-    try {
-      const anyRank = await getLastExerciseSets(exId, session?.id, session?.location, undefined, session ?? undefined);
-      const firstNormal = anyRank?.sets.find((s) => !isWarmupOrActivation(s)) || anyRank?.sets[0];
-      if (firstNormal) {
-        setInputWeight(firstNormal.weight_kg > 0 ? firstNormal.weight_kg.toString() : "");
-        setInputReps(firstNormal.reps > 0 ? firstNormal.reps.toString() : "");
-        return;
-      }
-    } catch {}
-
-    setInputWeight("");
-    setInputReps("");
+    const reference =
+      targetBlockSets[targetBlockSets.length - 1] ||
+      firstNormal(findLastSets(history, exId, session, targetBlockIdx)?.sets) ||
+      earlierSets[earlierSets.length - 1] ||
+      firstNormal(findLastSets(history, exId, session)?.sets);
+    setInputWeight(numberToInput(reference?.weight_kg ?? 0));
+    setInputReps(numberToInput(reference?.reps ?? 0));
   }
 
   // 現場自訂建立新動作 (如啞鈴側平舉) 並直接選取
   async function handleCreateCustomExercise() {
-    if (!newExName.trim()) return;
     const name = newExName.trim();
-    const newEx: Exercise = {
+    if (!name || isCreatingExercise) return;
+
+    // 已有同名動作時直接選取，避免建立出重複動作、把歷史紀錄拆成兩份
+    const existing = exercises.find((e) => e.name.trim() === name);
+    const newEx: Exercise = existing || {
       id: generateCustomExerciseId(),
       name,
       muscle_group: newExMuscle,
@@ -711,33 +597,31 @@ export default function WorkoutDetailPage({
       sync_status: "synced",
     };
 
+    setIsCreatingExercise(true);
     try {
-      await upsertCloudExercise(newEx);
-      const nextExercises = [...exercises, newEx];
-      setExercises(nextExercises);
-      selectedExIdRef.current = newEx.id;
-      setSelectedExId(newEx.id);
+      if (!existing) {
+        await writes.enqueue(async () => {
+          await upsertCloudExercise(newEx);
+        });
+        setExercises((prev) => (prev.some((e) => e.id === newEx.id) ? prev : [...prev, newEx]));
+      }
+      handleSelectExercise(newEx.id);
       setDockExerciseSearch("");
       if (dockMuscleFilter !== "all" && dockMuscleFilter !== newEx.muscle_group) {
         setDockMuscleFilter("all");
       }
-      setInputWeight("");
-      setInputReps("");
       setShowNewExerciseModal(false);
       setNewExName("");
-      void ensureExercisePRLoaded(newEx.id, groupSetsIntoExerciseBlocks(sets).length, nextExercises);
-    } catch (err: any) {
-      alert(`雲端建立動作失敗：${err?.message || err}`);
+    } catch (err) {
+      alert(`雲端建立動作失敗：${describeWriteError(err)}`);
+    } finally {
+      setIsCreatingExercise(false);
     }
   }
 
   // 取得某組 PR 突破詳情 (嚴格比較「同順位」歷史最高紀錄；反向輔助機則以降低輔助重量為突破)
-  function getSetPRDetails(
-    s: SetItem,
-    blockIdx?: number,
-    setsSnapshot: SetItem[] = sets
-  ) {
-    return computeSetPRDetails(s, blockIdx, setsSnapshot, exercises, prMap, (st) => isSetCompleted(st, session?.date));
+  function getSetPRDetails(s: SetItem, blockIdx?: number, setsSnapshot: SetItem[] = sets) {
+    return computeSetPRDetails(s, blockIdx, setsSnapshot, exercises, prMap, isSetCompleted);
   }
 
   // 判斷某組是否突破同順位個人歷史紀錄 (新 PR)
@@ -745,529 +629,249 @@ export default function WorkoutDetailPage({
     return getSetPRDetails(s, blockIdx).isPR;
   }
 
-  // 快速新增單組 (熱身組自動插入至熱身區，正式組依序遞增，防重複點擊)
+  function celebrateIfPR(s: SetItem, blockIdx: number | undefined, setsSnapshot: SetItem[]) {
+    const details = getSetPRDetails(s, blockIdx, setsSnapshot);
+    if (!details.isPR) return;
+    const name = exercises.find((e) => e.id === s.exercise_id)?.name || "此動作";
+    triggerPRCelebration(name, s.weight_kg, s.reps, details.diffText, details.prevText, s.id);
+  }
+
+  // 完成一組後開始休息倒數（補改舊紀錄時不啟動；已有計時中則不重啟）
+  function startRestAfterSet(setId: string) {
+    setLastDoneSetId(setId);
+    if (session?.status !== "in_progress" || isNonWeightMuscle(session.target_muscle)) return;
+    if (!isRestTimerActiveInStorage()) triggerRestForSet(setId);
+  }
+
+  // 新增一組已完成的紀錄 (熱身組自動插入至熱身區，正式組依序遞增)
+  async function addCompletedSet(input: {
+    type: SetType;
+    weight: number;
+    reps: number;
+    subFields: SetSubField[];
+    notes: string;
+  }): Promise<boolean> {
+    const prevSets = [...setsRef.current].sort((a, b) => a.set_order - b.set_order);
+    const blocks = groupSetsIntoExerciseBlocks(prevSets);
+    const lastBlock = blocks[blocks.length - 1];
+    const isContinuingLastBlock = lastBlock?.exercise_id === selectedExId;
+
+    // 決定要追加至哪一個段落：
+    // 1) 若當前最後一個段落就是同一動作 -> 繼續加入該段落（熱身組插入該段熱身區，正式組加到最後）
+    // 2) 若前面做過此動作且中間隔了其他動作 -> 預設在本次訓練最後開立一個獨立新段落（如收尾挑戰組），
+    //    僅當使用者主動選擇「補入前段」時才插入前面的段落。
+    const earlierBlocks = blocks.slice(0, -1).filter((b) => b.exercise_id === selectedExId);
+    const activeBlock = isContinuingLastBlock
+      ? lastBlock
+      : dockAppendMode === "backfill_block"
+      ? earlierBlocks[earlierBlocks.length - 1]
+      : undefined;
+    const blockSets = activeBlock?.sets ?? [];
+
+    let targetOrder = prevSets.reduce((max, s) => Math.max(max, s.set_order), 0) + 1;
+    if (blockSets.length > 0) {
+      if (input.type === "warmup") {
+        const warmups = blockSets.filter((s) => isWarmupOrActivation(s));
+        targetOrder =
+          warmups.length > 0
+            ? Math.max(...warmups.map((s) => s.set_order)) + 1
+            : Math.min(...blockSets.map((s) => s.set_order));
+      } else if (!isContinuingLastBlock) {
+        targetOrder = Math.max(...blockSets.map((s) => s.set_order)) + 1;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const formalIndex =
+      input.type === "warmup" ? 0 : blockSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
+    const newSet: SetItem = {
+      id: generateRandomSetId(),
+      session_id: id,
+      exercise_id: selectedExId,
+      set_order: targetOrder,
+      set_type: input.type,
+      weight_kg: input.weight,
+      reps: input.reps,
+      raw_text: formatSetRawText(formalIndex, input.type, input.weight, input.reps, input.subFields, input.notes),
+      sub_fields: input.subFields.length > 0 ? input.subFields : undefined,
+      notes: input.notes || undefined,
+      is_completed: true,
+      feedback: "completed",
+      created_at: now,
+      updated_at: now,
+      sync_status: "synced",
+    };
+
+    startRestAfterSet(newSet.id);
+    celebrateIfPR(newSet, activeBlock ? blocks.indexOf(activeBlock) : blocks.length, prevSets);
+
+    const shifted = prevSets.map((s) =>
+      s.set_order >= targetOrder ? { ...s, set_order: s.set_order + 1, updated_at: now } : s
+    );
+    const ok = await commitSets([...shifted, newSet], "這組尚未儲存");
+    if (!ok) {
+      cancelRestTriggeredBySet(newSet.id);
+      dismissPRCelebrationFor(newSet.id);
+    }
+    return ok;
+  }
+
+  // 快速新增單組
   async function handleAddSet() {
-    if (isSavingSetRef.current) return;
-    if (!selectedExId || !inputReps) return;
-    const repsNum = parseInt(inputReps, 10) || 0;
-    if (repsNum <= 0) return;
+    const reps = Math.floor(parseInputNumber(inputReps));
+    if (!selectedExId || reps <= 0 || isDoubleTap("add-set")) return;
+    const subFields = inputSubFields;
+    const notes = inputNotes;
+    setInputSubFields([]);
+    setInputNotes("");
+    setDockAppendMode("append_end");
 
-    isSavingSetRef.current = true;
-    const prevSets = sets;
-    const prevInputSubFields = inputSubFields;
-    const prevInputNotes = inputNotes;
-    let didSetRestPrompt = false;
-    let createdSetId = "";
-
-    try {
-      const weightNum = parseFloat(inputWeight) || 0;
-      const sortedPrev = [...prevSets].sort((a, b) => a.set_order - b.set_order);
-      const blocks = groupSetsIntoExerciseBlocks(sortedPrev);
-      const lastBlock = blocks[blocks.length - 1];
-      const isContinuingLastBlock = lastBlock?.exercise_id === selectedExId;
-      const earlierMatchingBlocks = blocks
-        .slice(0, -1)
-        .filter((b) => b.exercise_id === selectedExId);
-
-      // 決定要追加至哪一個段落：
-      // 1) 若當前最後一個段落就是同一動作 -> 繼續加入該段落（熱身組插入該段熱身區，正式組加到最後）
-      // 2) 若前面做過此動作且中間隔了其他動作 -> 預設在本次訓練最後開立一個獨立新段落（如收尾挑戰組），
-      //    僅當使用者主動選擇「補入前段」時才插入前面的段落。
-      const targetBackfillBlock =
-        !isContinuingLastBlock &&
-        dockAppendMode === "backfill_block" &&
-        earlierMatchingBlocks.length > 0
-          ? earlierMatchingBlocks[earlierMatchingBlocks.length - 1]
-          : null;
-      const activeBlock = isContinuingLastBlock ? lastBlock : targetBackfillBlock;
-      const exSets = activeBlock ? activeBlock.sets : [];
-
-      const maxOrder = sortedPrev.reduce((max, s) => Math.max(max, s.set_order), 0);
-      let targetOrder = maxOrder + 1;
-      if (activeBlock && exSets.length > 0) {
-        if (inputType === "warmup") {
-          const warmupSets = exSets.filter((s) => isWarmupOrActivation(s));
-          if (warmupSets.length > 0) {
-            targetOrder = Math.max(...warmupSets.map((s) => s.set_order)) + 1;
-          } else {
-            targetOrder = Math.min(...exSets.map((s) => s.set_order));
-          }
-        } else if (!isContinuingLastBlock) {
-          targetOrder = Math.max(...exSets.map((s) => s.set_order)) + 1;
-        }
-      }
-
-      const setsToShift = sortedPrev.filter((s) => s.set_order >= targetOrder);
-      const shiftedUpdated: SetItem[] = setsToShift.map((s) => ({
-        ...s,
-        set_order: s.set_order + 1,
-        updated_at: new Date().toISOString(),
-        sync_status: "synced" as const,
-      }));
-
-      const targetBlockIdx = activeBlock
-        ? blocks.indexOf(activeBlock)
-        : blocks.length;
-      const formalIndex = inputType === "warmup" ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
-      const raw = formatSetRawText(
-        formalIndex,
-        inputType,
-        weightNum,
-        repsNum,
-        inputSubFields,
-        inputNotes
-      );
-
-      const newSet: SetItem = {
-        id: generateRandomSetId(),
-        session_id: id,
-        exercise_id: selectedExId,
-        set_order: targetOrder,
-        set_type: inputType,
-        weight_kg: weightNum,
-        reps: repsNum,
-        raw_text: raw,
-        sub_fields: inputSubFields.length > 0 ? inputSubFields : undefined,
-        notes: inputNotes || undefined,
-        is_completed: true,
-        feedback: "completed",
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
-      createdSetId = newSet.id;
-
-      // 樂觀 UI 更新 (0ms 延遲：立即更新組數、PR 慶祝與休息提示氣泡)
-      setSets(
-        [...prevSets.map((s) => (s.set_order >= targetOrder ? { ...s, set_order: s.set_order + 1 } : s)), newSet].sort(
-          (a, b) => a.set_order - b.set_order
-        )
-      );
-
-      if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        triggerRestForSet(newSet.id);
-        didSetRestPrompt = true;
-      }
-
-      const prDetails = getSetPRDetails(newSet, targetBlockIdx);
-      if (prDetails.isPR) {
-        const exObj = exercises.find((e) => e.id === newSet.exercise_id);
-        triggerPRCelebration(
-          exObj?.name || "此動作",
-          newSet.weight_kg,
-          newSet.reps,
-          prDetails.diffText,
-          prDetails.prevText,
-          newSet.id
-        );
-      }
-
-      setInputSubFields([]);
-      setInputNotes("");
-      setDockAppendMode("append_end");
-
-      await upsertCloudSets([...shiftedUpdated, newSet]);
-      void ensureExercisePRLoaded(newSet.exercise_id, targetBlockIdx);
-    } catch (err: any) {
-      setSets(prevSets);
-      setInputSubFields(prevInputSubFields);
-      setInputNotes(prevInputNotes);
-      if (didSetRestPrompt) {
-        cancelRestTriggeredBySet(createdSetId);
-      }
-      alert(`雲端儲存組數失敗：${err?.message || err}`);
-    } finally {
-      setTimeout(() => {
-        isSavingSetRef.current = false;
-      }, 350);
+    const ok = await addCompletedSet({
+      type: inputType,
+      weight: parseInputNumber(inputWeight),
+      reps,
+      subFields: cleanSubFields(subFields),
+      notes: notes.trim(),
+    });
+    if (!ok) {
+      setInputSubFields((cur) => (cur.length > 0 ? cur : subFields));
+      setInputNotes((cur) => cur || notes);
     }
   }
 
-  // 重複上一組 (防連續快點重複寫入)
+  // 重複上一組
   async function handleRepeatLastSet() {
-    if (isSavingSetRef.current) return;
-    if (!selectedExId) return;
-    const exSets = sets.filter((s) => s.exercise_id === selectedExId);
-    if (exSets.length === 0) return;
-
-    isSavingSetRef.current = true;
-    const prevSets = sets;
-    let didSetRestPrompt = false;
-    let createdSetId = "";
-
-    try {
-      const last = exSets[exSets.length - 1];
-      const blocks = groupSetsIntoExerciseBlocks(prevSets);
-      const lastBlock = blocks[blocks.length - 1];
-      const isContinuingLast = lastBlock?.exercise_id === selectedExId;
-
-      const maxOrder = prevSets.reduce((max, s) => Math.max(max, s.set_order), 0);
-      const newOrder = maxOrder + 1;
-      const formalIndex = isWarmupOrActivation(last)
-        ? 0
-        : isContinuingLast
-        ? lastBlock.sets.filter((s) => !isWarmupOrActivation(s)).length + 1
-        : 1;
-      const raw = formatSetRawText(
-        formalIndex,
-        last.set_type,
-        last.weight_kg,
-        last.reps,
-        last.sub_fields,
-        ""
-      );
-
-      const newSet: SetItem = {
-        id: generateRandomSetId(),
-        session_id: id,
-        exercise_id: selectedExId,
-        set_order: newOrder,
-        set_type: last.set_type,
-        weight_kg: last.weight_kg,
-        reps: last.reps,
-        raw_text: raw,
-        sub_fields: last.sub_fields,
-        notes: undefined,
-        is_completed: true,
-        feedback: "completed",
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
-      createdSetId = newSet.id;
-
-      // 樂觀 UI 更新 (0ms 延遲)
-      setSets([...prevSets, newSet]);
-
-      if (session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        triggerRestForSet(newSet.id);
-        didSetRestPrompt = true;
-      }
-
-      const targetBlockIdx = isContinuingLast ? blocks.length - 1 : blocks.length;
-      const prDetails = getSetPRDetails(newSet, targetBlockIdx);
-      if (prDetails.isPR) {
-        const exObj = exercises.find((e) => e.id === newSet.exercise_id);
-        triggerPRCelebration(
-          exObj?.name || "此動作",
-          newSet.weight_kg,
-          newSet.reps,
-          prDetails.diffText,
-          prDetails.prevText,
-          newSet.id
-        );
-      }
-
-      await upsertCloudSets([newSet]);
-      void ensureExercisePRLoaded(newSet.exercise_id, targetBlockIdx);
-    } catch (err: any) {
-      setSets(prevSets);
-      if (didSetRestPrompt) {
-        cancelRestTriggeredBySet(createdSetId);
-      }
-      alert(`雲端儲存組數失敗：${err?.message || err}`);
-    } finally {
-      setTimeout(() => {
-        isSavingSetRef.current = false;
-      }, 350);
-    }
+    const exSets = setsRef.current.filter((s) => s.exercise_id === selectedExId);
+    const last = exSets[exSets.length - 1];
+    if (!last || isDoubleTap("add-set")) return;
+    await addCompletedSet({
+      type: isWarmupOrActivation(last) ? "warmup" : last.set_type,
+      weight: last.weight_kg,
+      reps: last.reps,
+      subFields: last.sub_fields ?? [],
+      notes: "",
+    });
   }
 
   // 檢查組數是否已完成
-  function isSetCompleted(s: SetItem, sessionDate?: string): boolean {
-    if (s.is_completed === true) return true;
-    if (s.is_completed === false) return false;
-    if (s.feedback && s.feedback.includes("completed")) return true;
-    if (
-      s.exercise_id === "ex-swim" ||
-      s.exercise_id === "ex-cardio" ||
-      session?.target_muscle === "游泳" ||
-      session?.target_muscle === "有氧"
-    ) {
-      return true;
-    }
-    if (session?.status === "completed") return true;
-    const today = getLocalDateString();
-    if (sessionDate && sessionDate < today) return true;
-    return false;
+  function isSetCompleted(s: SetItem): boolean {
+    return isSetDone(s, session);
   }
 
-  // 標記/切換單組完成狀態 (一組一組往下做，完成時彈出快速休息氣泡，防抖動快點)
+  // 標記/切換單組完成狀態 (一組一組往下做，完成時自動開始休息倒數)
   async function handleToggleSetCompleted(setId: string) {
-    if (isTogglingSetRef.current[setId]) return;
-    isTogglingSetRef.current[setId] = true;
+    const target = setsRef.current.find((s) => s.id === setId);
+    if (!target || isDoubleTap(`toggle:${setId}`)) return;
 
-    const target = sets.find((s) => s.id === setId);
-    if (!target) {
-      delete isTogglingSetRef.current[setId];
-      return;
+    const done = !isSetCompleted(target);
+    const updated = markSetDone(target, done, new Date().toISOString());
+    if (done) {
+      celebrateIfPR(updated, undefined, setsRef.current);
+      startRestAfterSet(setId);
+    } else {
+      cancelRestTriggeredBySet(setId);
+      dismissPRCelebrationFor(setId);
     }
 
-    let didSetRestPrompt = false;
-
-    try {
-      const currentStatus = isSetCompleted(target, session?.date);
-      const newStatus = !currentStatus;
-
-      const updated: SetItem = {
-        ...target,
-        is_completed: newStatus,
-        feedback: newStatus
-          ? (target.feedback ? `${target.feedback.replace(/\|?completed/g, "")}|completed` : "completed")
-          : (target.feedback ? target.feedback.replace(/\|?completed/g, "").trim() || undefined : undefined),
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
-
-      // 樂觀 UI 更新 (0ms 延遲：先更新狀態、休息提示與 PR 慶祝，再背景寫入雲端)
-      setSets((prev) => prev.map((s) => (s.id === setId ? updated : s)));
-
-      if (newStatus) {
-        const prDetails = getSetPRDetails(target);
-        if (prDetails.isPR) {
-          const exObj = exercises.find((e) => e.id === target.exercise_id);
-          triggerPRCelebration(
-            exObj?.name || "此動作",
-            target.weight_kg,
-            target.reps,
-            prDetails.diffText,
-            prDetails.prevText,
-            target.id
-          );
-        }
-      }
-
-      if (newStatus && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-        triggerRestForSet(setId);
-        didSetRestPrompt = true;
-      } else if (!newStatus) {
-        cancelRestTriggeredBySet(setId);
-      }
-
-      await upsertCloudSets([updated]);
-    } catch (err: any) {
-      setSets((prev) => prev.map((s) => (s.id === setId ? target : s)));
-      if (didSetRestPrompt) {
-        cancelRestTriggeredBySet(setId);
-      }
-      alert(`雲端更新組數失敗：${err?.message || err}`);
-    } finally {
-      setTimeout(() => {
-        delete isTogglingSetRef.current[setId];
-      }, 300);
+    const ok = await commitSets(
+      setsRef.current.map((s) => (s.id === setId ? updated : s)),
+      done ? "這組尚未儲存為完成" : "取消完成失敗"
+    );
+    if (!ok && done) {
+      cancelRestTriggeredBySet(setId);
+      dismissPRCelebrationFor(setId);
     }
   }
 
-  // 快速複製該動作段落上一組多做一組 (0.5秒極速加組，防重複快點)
-  async function handleAddOneMoreSet(last: SetItem, blockSets?: SetItem[]) {
-    if (isSavingSetRef.current) return;
-    if (!last) return;
+  // 快速複製該動作段落上一組多做一組：只新增尚未完成的計劃組，不觸發休息倒數（打勾完成時才開始）
+  async function handleAddOneMoreSet(last: SetItem) {
+    if (isDoubleTap("add-one-more")) return;
+    const ordered = [...setsRef.current].sort((a, b) => a.set_order - b.set_order);
+    const blockSets = findContiguousBlockSets(ordered, last.id);
+    if (blockSets.length === 0) return;
 
-    isSavingSetRef.current = true;
-    const prevSets = sets;
-    let didSetRestPrompt = false;
-    let createdSetId = "";
+    const now = new Date().toISOString();
+    const formalIndex = isWarmupOrActivation(last)
+      ? 0
+      : blockSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
+    const setType: SetType = isWarmupOrActivation(last) ? "warmup" : last.set_type;
+    const newSet: SetItem = {
+      id: generateRandomSetId(),
+      session_id: id,
+      exercise_id: last.exercise_id,
+      set_order: 0,
+      set_type: setType,
+      weight_kg: last.weight_kg,
+      reps: last.reps,
+      // 只帶重量與次數：上一組的休／補與感受備註屬於那一組，不該預先寫進還沒做的組
+      raw_text: formatSetRawText(formalIndex, setType, last.weight_kg, last.reps),
+      is_completed: false,
+      created_at: now,
+      updated_at: now,
+      sync_status: "synced",
+    };
 
-    try {
-      const targetBlockSets =
-        blockSets && blockSets.length > 0
-          ? blockSets
-          : findContiguousBlockSets(prevSets, last.id);
-      const exSets = targetBlockSets.length > 0
-        ? targetBlockSets
-        : prevSets.filter((s) => s.exercise_id === last.exercise_id);
-      const formalIndex = isWarmupOrActivation(last) ? 0 : exSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
-      const raw = formatSetRawText(
-        formalIndex,
-        last.set_type,
-        last.weight_kg,
-        last.reps,
-        last.sub_fields,
-        last.notes || ""
-      );
-
-      const newSet: SetItem = {
-        id: generateRandomSetId(),
-        session_id: id,
-        exercise_id: last.exercise_id,
-        set_order: last.set_order + 1,
-        set_type: last.set_type,
-        weight_kg: last.weight_kg,
-        reps: last.reps,
-        raw_text: raw,
-        sub_fields: last.sub_fields,
-        notes: last.notes,
-        is_completed: false,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
-      createdSetId = newSet.id;
-
-      // 插入在該動作段落最後一組之後，並重新計算全體 set_order
-      const sortedPrev = [...prevSets].sort((a, b) => a.set_order - b.set_order);
-      const blockLastByOrder = [...exSets].sort((a, b) => a.set_order - b.set_order).pop() || last;
-      const lastIdx = sortedPrev.findIndex((s) => s.id === blockLastByOrder.id);
-      const newSetsList = [...sortedPrev];
-      if (lastIdx !== -1) {
-        newSetsList.splice(lastIdx + 1, 0, newSet);
-      } else {
-        newSetsList.push(newSet);
-      }
-      const reordered = newSetsList.map((s, idx) => ({
-        ...s,
-        set_order: idx + 1,
-        updated_at: new Date().toISOString(),
-        sync_status: "synced" as const,
-      }));
-
-      // 「多做一組」只是新增尚未完成的計劃組，不觸發休息倒數（打勾完成時才開始）
-      setSets(reordered);
-
-      await upsertCloudSets(reordered);
-    } catch (err: any) {
-      setSets(prevSets);
-      alert(`雲端加組失敗：${err?.message || err}`);
-    } finally {
-      setTimeout(() => {
-        isSavingSetRef.current = false;
-      }, 350);
-    }
+    const blockIds = new Set(blockSets.map((s) => s.id));
+    const insertAt = ordered.reduce((at, s, idx) => (blockIds.has(s.id) ? idx + 1 : at), 0);
+    ordered.splice(insertAt, 0, newSet);
+    await commitSets(resequenceSets(ordered, now), "加組失敗");
   }
 
   // 更換動作段落順序 (上移 / 下移)
   // ⭐ 核心規則：
   // 1. 只有「第 1 個動作」保有熱身組！當原本第 1 個動作被移下去（尚未開始做正式組）時，自動移除其熱身組
   // 2. 被移到第 1 順位的動作若沒有熱身組，自動帶入它過去在第 1 順位的熱身組（或依正式組重量補建漸進熱身組）
-  // 3. 順序變動後立即重新抓取「同順位」的上次對照與 PR
   async function handleMoveExercise(exIdx: number, direction: "up" | "down") {
     const targetIdx = direction === "up" ? exIdx - 1 : exIdx + 1;
-    if (targetIdx < 0 || targetIdx >= setsByExercise.length) return;
+    const blocks = groupSetsIntoExerciseBlocks(setsRef.current);
+    if (!session || targetIdx < 0 || targetIdx >= blocks.length || exIdx >= blocks.length) return;
+    if (isDoubleTap("move-exercise")) return;
 
-    const rawBlocks = groupSetsIntoExerciseBlocks(sets);
-    if (targetIdx < 0 || targetIdx >= rawBlocks.length || exIdx >= rawBlocks.length) return;
-
-    const reorderedBlocks = [...rawBlocks];
+    const reorderedBlocks = [...blocks];
     const [movedBlock] = reorderedBlocks.splice(exIdx, 1);
     reorderedBlocks.splice(targetIdx, 0, movedBlock);
 
     const firstIndexChanged = exIdx === 0 || targetIdx === 0;
-    // 無論是「第1個下移 (0->1)」或「第2個上移 (1->0)」，原本的第1個動作在調換後必定落在 index 1
-    const oldFirstTargetIdx = 1;
     let updatedBlocks = reorderedBlocks;
-    let deletedSetIds: string[] = [];
-
-    if (firstIndexChanged && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧") {
-      const newFirstBlock = reorderedBlocks[0];
-      const newFirstEx = exercises.find((e) => e.id === newFirstBlock.exercise_id);
-      let histFirstSets: SetItem[] | undefined;
-      if (!newFirstBlock.sets.some((s) => isWarmupOrActivation(s))) {
-        try {
-          const hist = await getLastExerciseSets(
-            newFirstBlock.exercise_id,
-            id,
-            session?.location,
-            0,
-            session ?? undefined
-          );
-          histFirstSets = hist?.sets;
-        } catch {}
-      }
-
-      const plan = planFirstExerciseWarmupTransfer({
+    if (firstIndexChanged && !isNonWeightMuscle(session.target_muscle)) {
+      const newFirstExId = reorderedBlocks[0].exercise_id;
+      updatedBlocks = planFirstExerciseWarmupTransfer({
         reorderedBlocks,
         firstIndexChanged,
-        oldFirstTargetIdx,
-        isSetCompletedFn: (st) => isSetCompleted(st, session?.date),
-        newFirstExercise: newFirstEx,
-        historicalFirstBlockSets: histFirstSets,
+        // 無論是「第1個下移 (0->1)」或「第2個上移 (1->0)」，原本的第1個動作在調換後必定落在 index 1
+        oldFirstTargetIdx: 1,
+        isSetCompletedFn: isSetCompleted,
+        newFirstExercise: exercises.find((e) => e.id === newFirstExId),
+        historicalFirstBlockSets: findLastSets(history, newFirstExId, session, 0)?.sets,
         sessionId: id,
-      });
-      updatedBlocks = plan.blocks;
-      deletedSetIds = plan.deletedSetIds;
+      }).blocks;
     }
 
-    // 依據調換後的新段落順序，重新編排所有 sets 的 set_order
-    let currentOrder = 1;
     const now = new Date().toISOString();
-    const newSetsList: SetItem[] = [];
-    const includedIds = new Set<string>(deletedSetIds);
-
-    for (const block of updatedBlocks) {
-      for (const st of block.sets) {
-        includedIds.add(st.id);
-        newSetsList.push({
-          ...st,
-          set_order: currentOrder++,
-          updated_at: now,
-          sync_status: "synced",
-        });
-      }
-    }
-
-    // 補齊未匹配到的組數 (邊緣情況保護)
-    const remainingSets = sets.filter((s) => !includedIds.has(s.id));
-    for (const st of remainingSets) {
-      newSetsList.push({
-        ...st,
-        set_order: currentOrder++,
-        updated_at: now,
-        sync_status: "synced",
-      });
-    }
-
-    try {
-      if (deletedSetIds.length > 0) {
-        await deleteCloudSets(deletedSetIds);
-      }
-      await upsertCloudSets(newSetsList);
-      setSets(newSetsList);
-      void refreshComparisonForCurrentBlocks(newSetsList, session?.location, exercises);
-    } catch (err: any) {
-      alert(`雲端調整動作順序失敗：${err?.message || err}`);
-    }
+    await commitSets(
+      renumberSetLabels(resequenceSets(updatedBlocks.flatMap((b) => b.sets), now), now),
+      "調整動作順序失敗"
+    );
   }
 
   // 微調單一組數順序 (組數上移 / 下移，僅在所屬動作段落與同一區段內移動，熱身與正式組互不跨區)
   async function handleMoveSet(setId: string, direction: "up" | "down") {
-    const block = setsByExercise.find((b) => b.sets.some((s) => s.id === setId));
-    if (!block) return;
-    const exSets = block.sets;
+    const exSets = findContiguousBlockSets(setsRef.current, setId);
     const currIdx = exSets.findIndex((s) => s.id === setId);
-    if (currIdx < 0) return;
-    const targetSet = exSets[currIdx];
-    const swapIdx = direction === "up" ? currIdx - 1 : currIdx + 1;
-    if (swapIdx < 0 || swapIdx >= exSets.length) return;
-    const otherSet = exSets[swapIdx];
-    if (isWarmupOrActivation(targetSet) !== isWarmupOrActivation(otherSet)) return;
+    const target = exSets[currIdx];
+    const other = exSets[direction === "up" ? currIdx - 1 : currIdx + 1];
+    if (!target || !other || isWarmupOrActivation(target) !== isWarmupOrActivation(other)) return;
 
-    const targetOrder = targetSet.set_order;
-    const otherOrder = otherSet.set_order;
     const now = new Date().toISOString();
-
-    const updatedTarget: SetItem = { ...targetSet, set_order: otherOrder, updated_at: now, sync_status: "synced" };
-    const updatedOther: SetItem = { ...otherSet, set_order: targetOrder, updated_at: now, sync_status: "synced" };
-
-    const swapped = sets.map((s) => {
-      if (s.id === targetSet.id) return updatedTarget;
-      if (s.id === otherSet.id) return updatedOther;
+    const swapped = setsRef.current.map((s) => {
+      if (s.id === target.id) return { ...s, set_order: other.set_order, updated_at: now };
+      if (s.id === other.id) return { ...s, set_order: target.set_order, updated_at: now };
       return s;
     });
-    const renumbered = renumberSetLabels(swapped, now);
-    const prevById = new Map(sets.map((s) => [s.id, s]));
-    const changed = renumbered.filter((s) => {
-      const old = prevById.get(s.id);
-      return s.id === targetSet.id || s.id === otherSet.id || !old || old.raw_text !== s.raw_text;
-    });
-
-    try {
-      await upsertCloudSets(changed);
-      setSets(renumbered);
-      const finalTarget = renumbered.find((s) => s.id === updatedTarget.id) || updatedTarget;
-      setEditingSet((cur) => (cur && cur.id === finalTarget.id ? finalTarget : cur));
-    } catch (err: any) {
-      alert(`雲端調整組數順序失敗：${err?.message || err}`);
-    }
+    const next = renumberSetLabels(swapped, now);
+    const moved = next.find((s) => s.id === setId);
+    if (moved) setEditingSet((cur) => (cur?.id === setId ? moved : cur));
+    await commitSets(next, "調整組數順序失敗");
   }
 
   // 乾淨格式化組數文字（過濾殘留 set X: 與新舊休/遞減語法差異，統一為現行標準顯示）
@@ -1275,33 +879,29 @@ export default function WorkoutDetailPage({
     return cleanSetDisplayFor(s, exercises, ex);
   }
 
-  function buildSessionSummaryReport(finalSets: SetItem[]) {
-    const prList: { exName: string; weight: number; reps: number }[] = [];
-    const blocks = groupSetsIntoExerciseBlocks(finalSets);
-    blocks.forEach((block, bIdx) => {
-      const exObj = exercises.find((e) => e.id === block.exercise_id);
-      for (const s of block.sets) {
-        if (getSetPRDetails(s, bIdx, finalSets).isPR) {
-          prList.push({
-            exName: exObj?.name || "未知動作",
-            weight: s.weight_kg,
-            reps: s.reps,
-          });
-          break;
-        }
-      }
-    });
-    return {
-      completedSetsCount: finalSets.length,
-      formalSetsCount: finalSets.filter((s) => !isWarmupOrActivation(s)).length,
-      exercisesCount: new Set(finalSets.map((s) => s.exercise_id)).size,
-      prList,
-    };
+  // 沒填任何數字的空白組
+  function isEmptySet(s: SetItem): boolean {
+    return (
+      !isNonWeightMuscle(session?.target_muscle) &&
+      s.weight_kg === 0 &&
+      s.reps === 0 &&
+      !s.sub_fields?.length
+    );
   }
 
-  // 快捷結算整場為已完成 (無未做組數時)
-  async function handleCompleteSessionQuick() {
-    if (!session) {
+  // 併入輸入框中尚未送出的備註，避免打完字直接按「完成」時遺失
+  function withLatestNotes(sess: WorkoutSession): WorkoutSession {
+    return sessionNotesDirtyRef.current ? { ...sess, notes: latestSessionNotesRef.current } : sess;
+  }
+
+  /**
+   * 結算整場訓練並顯示戰報：
+   * - keep_done：清除未做的計劃組，只保留已完成的組數
+   * - mark_all：把所有組數標記為已完成（忘記打勾時）
+   */
+  async function finishSession(mode: "keep_done" | "mark_all") {
+    const current = sessionRef.current;
+    if (!current) {
       router.push("/");
       return;
     }
@@ -1309,31 +909,48 @@ export default function WorkoutDetailPage({
     isFinishingRef.current = true;
     setIsFinishing(true);
     try {
-      const emptySets = sets.filter(
-        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
+      const now = new Date().toISOString();
+      const prev = setsRef.current;
+      const kept = prev.filter((s) => !isEmptySet(s) && (mode === "mark_all" || isSetCompleted(s)));
+      const finalSets = renumberSetLabels(
+        resequenceSets(
+          kept.map((s) => (isSetCompleted(s) ? s : markSetDone(s, true, now))),
+          now
+        ),
+        now
       );
-      if (emptySets.length > 0) {
-        await deleteCloudSets(emptySets.map((s) => s.id));
-      }
+      const { changed, removedIds } = diffSets(prev, finalSets);
       const updated: WorkoutSession = {
-        ...session,
+        ...withLatestNotes(current),
         status: "completed",
-        updated_at: new Date().toISOString(),
+        updated_at: now,
         sync_status: "synced",
       };
-      await upsertCloudSession(updated);
-      updateActiveSessionStorage();
 
-      const remainingSets = sets.filter((s) => !emptySets.some((e) => e.id === s.id));
-      setSets(remainingSets);
-      setSession(updated);
+      // 先存組數再改場次狀態：中途斷線時訓練仍是「進行中」，可以直接重試
+      await writes.saveSets(changed, removedIds);
+      await writes.saveSession(updated);
+      sessionNotesDirtyRef.current = false;
+
+      applySets(finalSets);
+      applySession(updated);
+      updateActiveSessionStorage();
+      clearDockDraft();
+      stopRestTimer();
+      setPrCelebration(null);
       setShowFinishModal(false);
       setShowExitModal(false);
 
-      setSummaryReportData(buildSessionSummaryReport(remainingSets));
-      setShowCelebrationSummaryModal(true);
-    } catch (err: any) {
-      alert(`雲端完成訓練失敗：${err?.message || err}`);
+      // 清掉未做的動作後順位可能改變，戰報以最終順位重新比對，與存檔後看到的 PR 徽章一致
+      const finalMaps = buildComparisonMaps(
+        history,
+        exercises,
+        updated,
+        groupSetsIntoExerciseBlocks(finalSets).map((b, index) => ({ exerciseId: b.exercise_id, index }))
+      );
+      setSummaryReportData(buildSessionSummary(finalSets, exercises, finalMaps.prMap));
+    } catch (err) {
+      alert(`尚未完成儲存，訓練仍保留為進行中：${describeWriteError(err)}`);
     } finally {
       isFinishingRef.current = false;
       setIsFinishing(false);
@@ -1342,20 +959,13 @@ export default function WorkoutDetailPage({
 
   // 點擊返回鍵：檢查當前訓練進度，彈出確認選項，避免預設將未做完場次當作完整保存
   function handleExitClick() {
-    if (!session) {
+    if (!session || isNonWeightMuscle(session.target_muscle)) {
       router.push("/");
       return;
     }
-
-    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") {
-      router.push("/");
-      return;
-    }
-
-    const uncompleted = sets.filter((s) => !isSetCompleted(s, session.date));
 
     // 若歷史紀錄本身已完成，且現場沒有遺留未做的草稿組數，直接返回首頁
-    if (session.status === "completed" && uncompleted.length === 0) {
+    if (session.status === "completed" && sets.every(isSetCompleted)) {
       router.push("/");
       return;
     }
@@ -1366,88 +976,48 @@ export default function WorkoutDetailPage({
 
   // 結束並只保留已完成組數（自動清除未執行的計劃組數，真實反映訓練紀錄）
   async function handlePruneAndFinish() {
-    if (!session) {
-      router.push("/");
+    if (
+      sets.length > 0 &&
+      !sets.some(isSetCompleted) &&
+      !window.confirm(`目前沒有任何打勾的組數，${sets.length} 組預排組數會全部清除。確定要這樣結束嗎？`)
+    ) {
       return;
     }
-
-    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") {
-      await handleCompleteSessionQuick();
-      return;
-    }
-
-    if (isFinishingRef.current) return;
-    isFinishingRef.current = true;
-    setIsFinishing(true);
-    try {
-      const uncompletedSets = sets.filter((s) => !isSetCompleted(s, session.date));
-      const emptySets = sets.filter(
-        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
-      );
-
-      const idsToDelete = Array.from(new Set([...uncompletedSets.map((s) => s.id), ...emptySets.map((s) => s.id)]));
-      if (idsToDelete.length > 0) {
-        await deleteCloudSets(idsToDelete);
-      }
-
-      // 重整剩餘已完成組數的 set_order
-      const remainingSets = sets.filter((s) => !idsToDelete.includes(s.id));
-      let order = 1;
-      const reordered: SetItem[] = remainingSets.map((s) => ({
-        ...s,
-        set_order: order++,
-        updated_at: new Date().toISOString(),
-        sync_status: "synced" as const,
-      }));
-      if (reordered.length > 0) {
-        await upsertCloudSets(reordered);
-      }
-
-      const updatedSession: WorkoutSession = {
-        ...session,
-        status: "completed",
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
-
-      await upsertCloudSession(updatedSession);
-      updateActiveSessionStorage();
-
-      setSets(reordered);
-      setSession(updatedSession);
-      setShowFinishModal(false);
-      setShowExitModal(false);
-
-      setSummaryReportData(buildSessionSummaryReport(reordered));
-      setShowCelebrationSummaryModal(true);
-    } catch (err: any) {
-      alert(`雲端儲存結束訓練失敗：${err?.message || err}`);
-    } finally {
-      isFinishingRef.current = false;
-      setIsFinishing(false);
-    }
+    await finishSession("keep_done");
   }
 
   // 放棄本次訓練：徹底刪除此場訓練紀錄與所有組數（不留假紀錄，並具備防誤觸二次確認保護）
   async function handleAbandonSessionAndExit() {
-    if (!session) {
-      router.push("/");
-      return;
-    }
     if (isFinishingRef.current) return;
-
     if (!window.confirm("確定要放棄並徹底刪除本次訓練嗎？所有組數資料將被清除且無法復原。")) {
       return;
     }
+    await deleteSessionAndLeave();
+  }
 
+  // 刪除整場
+  async function handleDeleteEntireSession() {
+    if (isFinishingRef.current) return;
+    if (!confirm(`確定要刪除這場訓練【${session?.display_title}】嗎？`)) return;
+    await deleteSessionAndLeave();
+  }
+
+  async function deleteSessionAndLeave() {
     isFinishingRef.current = true;
+    leavingRef.current = true;
     setIsFinishing(true);
     try {
-      await deleteSessionAndReconcile(id);
-      updateActiveSessionStorage();
+      await writes.enqueue(() => deleteSessionAndReconcile(id));
+      // 只清掉屬於這場訓練的進行中狀態與計時，刪除舊紀錄時不影響另一場正在進行的訓練
+      if (session?.status === "in_progress") {
+        updateActiveSessionStorage();
+        clearDockDraft();
+        stopRestTimer();
+      }
       router.push("/");
-    } catch (err: any) {
-      alert(`雲端刪除訓練失敗：${err?.message || err}`);
+    } catch (err) {
+      leavingRef.current = false;
+      alert(`雲端刪除訓練失敗：${describeWriteError(err)}`);
     } finally {
       isFinishingRef.current = false;
       setIsFinishing(false);
@@ -1456,88 +1026,22 @@ export default function WorkoutDetailPage({
 
   // 保留為進行中草稿（稍後繼續訓練）
   async function handleSaveAsDraftAndExit() {
-    if (!session) {
-      router.push("/");
-      return;
-    }
-    if (isFinishingRef.current) return;
+    const current = sessionRef.current;
+    if (!current || isFinishingRef.current) return;
     isFinishingRef.current = true;
     setIsFinishing(true);
-
-    const updatedSession: WorkoutSession = {
-      ...session,
-      status: "in_progress",
-      updated_at: new Date().toISOString(),
-      sync_status: "synced",
-    };
-
     try {
-      await upsertCloudSession(updatedSession);
-      updateActiveSessionStorage(session.id, session.display_title);
-      router.push("/");
-    } catch (err: any) {
-      alert(`雲端儲存草稿失敗：${err?.message || err}`);
-    } finally {
-      isFinishingRef.current = false;
-      setIsFinishing(false);
-    }
-  }
-
-  // 將所有組數皆標記為已完成並結束
-  async function handleMarkAllCompletedAndFinish() {
-    if (!session) {
-      router.push("/");
-      return;
-    }
-    if (isFinishingRef.current) return;
-    isFinishingRef.current = true;
-    setIsFinishing(true);
-
-    try {
-      const emptySets = sets.filter(
-        (s) => s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧"
-      );
-      if (emptySets.length > 0) {
-        await deleteCloudSets(emptySets.map((s) => s.id));
-      }
-
-      const validSets = sets.filter(
-        (s) => !(s.weight_kg === 0 && s.reps === 0 && !s.sub_fields?.length && session.target_muscle !== "游泳" && session.target_muscle !== "有氧")
-      );
-
-      const allCompletedSets = validSets.map((s) => ({
-        ...s,
-        is_completed: true,
-        feedback: s.feedback
-          ? (s.feedback.includes("completed") ? s.feedback : `${s.feedback}|completed`)
-          : "completed",
-        updated_at: new Date().toISOString(),
-        sync_status: "synced" as const,
-      }));
-
-      if (allCompletedSets.length > 0) {
-        await upsertCloudSets(allCompletedSets);
-      }
-
-      const updatedSession: WorkoutSession = {
-        ...session,
-        status: "completed",
+      await writes.saveSession({
+        ...withLatestNotes(current),
+        status: "in_progress",
         updated_at: new Date().toISOString(),
         sync_status: "synced",
-      };
-
-      await upsertCloudSession(updatedSession);
-      updateActiveSessionStorage();
-
-      setSets(allCompletedSets);
-      setSession(updatedSession);
-      setShowFinishModal(false);
-      setShowExitModal(false);
-
-      setSummaryReportData(buildSessionSummaryReport(allCompletedSets));
-      setShowCelebrationSummaryModal(true);
-    } catch (err: any) {
-      alert(`雲端儲存完成訓練失敗：${err?.message || err}`);
+      });
+      sessionNotesDirtyRef.current = false;
+      updateActiveSessionStorage(current.id, current.display_title);
+      router.push("/");
+    } catch (err) {
+      alert(`雲端儲存草稿失敗：${describeWriteError(err)}`);
     } finally {
       isFinishingRef.current = false;
       setIsFinishing(false);
@@ -1550,209 +1054,136 @@ export default function WorkoutDetailPage({
       router.push("/");
       return;
     }
-
-    if (session.target_muscle === "游泳" || session.target_muscle === "有氧") {
-      await handleCompleteSessionQuick();
-      return;
+    if (!isNonWeightMuscle(session.target_muscle)) {
+      // 若還有未完成組數，詢問使用者如何處理
+      if (!sets.every(isSetCompleted)) {
+        setShowFinishModal(true);
+        return;
+      }
+      if (sets.length === 0 && !window.confirm("這場訓練還沒有任何組數，確定要直接結束嗎？")) return;
     }
+    await finishSession("keep_done");
+  }
 
-    const uncompleted = sets.filter((s) => !isSetCompleted(s, session.date));
-
-    // 若還有未完成組數，詢問使用者如何處理
-    if (uncompleted.length > 0) {
-      setShowFinishModal(true);
-      return;
+  // 記錄一筆游泳 / 有氧
+  async function logActivity(
+    template: Pick<Exercise, "id" | "name" | "muscle_group">,
+    rawText: string,
+    notes: string
+  ): Promise<boolean> {
+    if (isDoubleTap("log-activity")) return false;
+    const now = new Date().toISOString();
+    let ex = exercises.find((e) => e.id === template.id || e.name === template.name);
+    if (!ex) {
+      const created: Exercise = {
+        ...template,
+        weight_type: "bodyweight",
+        is_favorite: true,
+        created_at: now,
+        updated_at: now,
+        sync_status: "synced",
+      };
+      try {
+        await writes.enqueue(async () => {
+          await upsertCloudExercise(created);
+        });
+      } catch (err) {
+        alert(`雲端記錄${template.muscle_group}失敗：${describeWriteError(err)}`);
+        return false;
+      }
+      setExercises((prev) => [...prev, created]);
+      ex = created;
     }
-
-    // 全部皆已完成，直接完成並結算
-    await handleCompleteSessionQuick();
+    const newSet: SetItem = {
+      id: generateRandomSetId(),
+      session_id: id,
+      exercise_id: ex.id,
+      set_order: setsRef.current.reduce((max, s) => Math.max(max, s.set_order), 0) + 1,
+      set_type: "normal",
+      weight_kg: 0,
+      reps: 1,
+      is_completed: true,
+      feedback: "completed",
+      raw_text: rawText,
+      notes,
+      created_at: now,
+      updated_at: now,
+      sync_status: "synced",
+    };
+    return commitSets([...setsRef.current, newSet], `雲端記錄${template.muscle_group}失敗`);
   }
 
   // 記錄游泳 (3 個快選：早上游、下午游、晚上游)
   async function handleLogSwim(swimTimeLabel: string) {
-    try {
-      let swimEx = exercises.find((e) => e.id === "ex-swim" || e.name === "游泳");
-      if (!swimEx) {
-        swimEx = {
-          id: "ex-swim",
-          name: "游泳",
-          muscle_group: "游泳",
-          weight_type: "bodyweight",
-          is_favorite: true,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          sync_status: "synced",
-        };
-        await upsertCloudExercise(swimEx);
-        setExercises((prev) => [...prev, swimEx!]);
-      }
-      const maxOrder = sets.reduce((max, s) => Math.max(max, s.set_order), 0);
-      const newOrder = maxOrder + 1;
-      const newSet: SetItem = {
-        id: generateRandomSetId(),
-        session_id: id,
-        exercise_id: swimEx ? swimEx.id : "ex-swim",
-        set_order: newOrder,
-        set_type: "normal",
-        weight_kg: 0,
-        reps: 1,
-        is_completed: true,
-        feedback: "completed",
-        raw_text: `${swimTimeLabel} (${session?.location || "交大游泳池"})`,
-        notes: swimTimeLabel,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
-
-      await upsertCloudSets([newSet]);
-      setSets((prev) => [...prev, newSet]);
-    } catch (err: any) {
-      alert(`雲端記錄游泳失敗：${err?.message || err}`);
-    }
+    await logActivity(
+      { id: "ex-swim", name: "游泳", muscle_group: "游泳" },
+      `${swimTimeLabel} (${session?.location || "交大游泳池"})`,
+      swimTimeLabel
+    );
   }
 
   // 記錄有氧 (操場跑步 / 路跑 / 馬拉松 / 自訂距離備註)
   async function handleLogCardio(cardioLabel: string) {
-    try {
-      let cardioEx = exercises.find((e) => e.id === "ex-cardio" || e.name === "有氧運動");
-      if (!cardioEx) {
-        cardioEx = {
-          id: "ex-cardio",
-          name: "有氧運動",
-          muscle_group: "有氧",
-          weight_type: "bodyweight",
-          is_favorite: true,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          sync_status: "synced",
-        };
-        await upsertCloudExercise(cardioEx);
-        setExercises((prev) => [...prev, cardioEx!]);
-      }
-      const maxOrder = sets.reduce((max, s) => Math.max(max, s.set_order), 0);
-      const newOrder = maxOrder + 1;
-      const noteDetail = cardioNoteInput.trim();
-      const locLabel = session?.location ? ` (${session.location})` : "";
-      const rawText = noteDetail ? `${cardioLabel}${locLabel} - ${noteDetail}` : `${cardioLabel}${locLabel}`;
-      const newSet: SetItem = {
-        id: generateRandomSetId(),
-        session_id: id,
-        exercise_id: cardioEx ? cardioEx.id : "ex-cardio",
-        set_order: newOrder,
-        set_type: "normal",
-        weight_kg: 0,
-        reps: 1,
-        is_completed: true,
-        feedback: "completed",
-        raw_text: rawText,
-        notes: noteDetail ? `${cardioLabel} · ${noteDetail}` : cardioLabel,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: "synced",
-      };
+    const noteDetail = cardioNoteInput.trim();
+    const label = session?.location ? `${cardioLabel} (${session.location})` : cardioLabel;
+    const ok = await logActivity(
+      { id: "ex-cardio", name: "有氧運動", muscle_group: "有氧" },
+      noteDetail ? `${label} - ${noteDetail}` : label,
+      noteDetail ? `${cardioLabel} · ${noteDetail}` : cardioLabel
+    );
+    if (ok) setCardioNoteInput("");
+  }
 
-      await upsertCloudSets([newSet]);
-      setSets((prev) => [...prev, newSet]);
-      setCardioNoteInput("");
-    } catch (err: any) {
-      alert(`雲端記錄有氧失敗：${err?.message || err}`);
-    }
+  async function removeSets(ids: Set<string>, failMessage: string) {
+    const now = new Date().toISOString();
+    const remaining = setsRef.current
+      .filter((s) => !ids.has(s.id))
+      .sort((a, b) => a.set_order - b.set_order);
+    ids.forEach((setId) => {
+      cancelRestTriggeredBySet(setId);
+      dismissPRCelebrationFor(setId);
+    });
+    await commitSets(renumberSetLabels(resequenceSets(remaining, now), now), failMessage);
   }
 
   // 刪除組數
   async function handleDeleteSet(setId: string) {
     if (!confirm("確定刪除此組？")) return;
-    const prevSets = sets;
-    const remaining = [...prevSets]
-      .filter((s) => s.id !== setId)
-      .sort((a, b) => a.set_order - b.set_order);
-    const now = new Date().toISOString();
-    const reordered: SetItem[] = renumberSetLabels(
-      remaining.map((s, idx) => ({
-        ...s,
-        set_order: idx + 1,
-        updated_at: s.set_order !== idx + 1 ? now : s.updated_at,
-        sync_status: "synced" as const,
-      })),
-      now
-    );
-    const changedSets = reordered.filter(
-      (s, idx) => remaining[idx].set_order !== idx + 1 || remaining[idx].raw_text !== s.raw_text
-    );
-
-    setSets(reordered);
-    cancelRestTriggeredBySet(setId);
-
-    try {
-      await deleteCloudSets([setId]);
-      if (changedSets.length > 0) {
-        await upsertCloudSets(changedSets);
-      }
-      void refreshComparisonForCurrentBlocks(reordered, session?.location, exercises);
-    } catch (err: any) {
-      setSets(prevSets);
-      alert(`雲端刪除組數失敗：${err?.message || err}`);
-    }
+    await removeSets(new Set([setId]), "刪除組數失敗");
   }
 
   // 刪除指定動作段落 (僅刪除該卡片的組數，不影響同日其他時段的同名動作)
   async function handleDeleteEntireExercise(blockSets: SetItem[], exName?: string) {
     if (!blockSets || blockSets.length === 0) return;
-    const targetName = exName || "此動作";
-    const deleteIds = new Set(blockSets.map((s) => s.id));
-
-    if (!confirm(`確定要刪除動作段落【${targetName}】及其 ${blockSets.length} 組紀錄嗎？`)) {
+    if (!confirm(`確定要刪除動作段落【${exName || "此動作"}】及其 ${blockSets.length} 組紀錄嗎？`)) {
       return;
     }
-
-    const remaining = [...sets]
-      .filter((s) => !deleteIds.has(s.id))
-      .sort((a, b) => a.set_order - b.set_order);
-    const now = new Date().toISOString();
-    const reordered: SetItem[] = remaining.map((s, idx) => ({
-      ...s,
-      set_order: idx + 1,
-      updated_at: s.set_order !== idx + 1 ? now : s.updated_at,
-      sync_status: "synced" as const,
-    }));
-
-    try {
-      await deleteCloudSets(blockSets.map((s) => s.id));
-      if (reordered.length > 0) {
-        await upsertCloudSets(reordered);
-      }
-      setSets(reordered);
-      void refreshComparisonForCurrentBlocks(reordered, session?.location, exercises);
-    } catch (err: any) {
-      alert(`雲端刪除動作組失敗：${err?.message || err}`);
-    }
+    await removeSets(new Set(blockSets.map((s) => s.id)), "刪除動作失敗");
   }
 
   // 一鍵在已完成的組數附加「休 + N」或「補 N」，免開修改畫面
   async function handleQuickAddSubField(target: SetItem, field: SetSubField) {
     const subs = [...(target.sub_fields || []), field];
-    const blockSets = findContiguousBlockSets(sets, target.id);
-    const exSets = blockSets.length > 0 ? blockSets : [target];
+    const blockSets = findContiguousBlockSets(setsRef.current, target.id);
     const formalIndex = isWarmupOrActivation(target)
       ? 0
-      : exSets.filter((x) => !isWarmupOrActivation(x) && x.set_order <= target.set_order).length;
-    const cleanNotes = sanitizeSetNotes(target.notes) || "";
+      : blockSets.filter((x) => !isWarmupOrActivation(x) && x.set_order <= target.set_order).length;
     const updated: SetItem = {
       ...target,
-      raw_text: formatSetRawText(formalIndex, target.set_type, target.weight_kg, target.reps, subs, cleanNotes),
+      raw_text: formatSetRawText(
+        formalIndex,
+        target.set_type,
+        target.weight_kg,
+        target.reps,
+        subs,
+        sanitizeSetNotes(target.notes) || ""
+      ),
       sub_fields: subs,
       rest_pause_detail: JSON.stringify(subs),
       updated_at: new Date().toISOString(),
       sync_status: "synced",
     };
-    setSets((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-    try {
-      await upsertCloudSets([updated]);
-    } catch (err: any) {
-      setSets((prev) => prev.map((x) => (x.id === target.id ? target : x)));
-      alert(`雲端儲存失敗：${err?.message || err}`);
-    }
+    await commitSets(setsRef.current.map((x) => (x.id === updated.id ? updated : x)), "加做紀錄尚未儲存");
   }
 
   // 開啟修改單組
@@ -1765,260 +1196,165 @@ export default function WorkoutDetailPage({
     setEditSetNotes(sanitizeSetNotes(s.notes) || "");
   }
 
-  // 儲存修改單組
-  async function handleSaveEditSet(markComplete = false) {
-    if (!editingSet) return;
-    const wasCompleted = isSetCompleted(editingSet, session?.date);
-    const completeNow = markComplete && !wasCompleted;
-    const w = parseFloat(editSetWeight) || 0;
-    const r = parseInt(editSetReps, 10) || 0;
-    const isNonWeight = session?.target_muscle === "游泳" || session?.target_muscle === "有氧";
-    if (!isNonWeight && r < 1) {
-      alert("次數至少需為 1 下");
-      return;
-    }
-
-    const blockSets = findContiguousBlockSets(sets, editingSet.id);
-    const exSets =
-      blockSets.length > 0
-        ? blockSets
-        : sets
-            .filter((s) => s.exercise_id === editingSet.exercise_id)
-            .sort((a, b) => a.set_order - b.set_order);
-    const blockSetIds = new Set(exSets.map((s) => s.id));
-    const previewUpdated: SetItem = {
-      ...editingSet,
+  // 對話框目前的輸入值套用到指定組數（不含 raw_text）
+  function applyEditInputs(target: SetItem): SetItem {
+    const subFields = cleanSubFields(editSetSubFields);
+    return {
+      ...target,
+      weight_kg: parseInputNumber(editSetWeight),
+      reps: Math.floor(parseInputNumber(editSetReps)),
       set_type: editSetType,
       raw_text: undefined,
-      notes: editSetNotes || undefined,
-    };
-    const formalIndex =
-      editSetType === "warmup" || isWarmupOrActivation(previewUpdated)
-        ? 0
-        : exSets.filter((s) =>
-            s.id === editingSet.id
-              ? !isWarmupOrActivation(previewUpdated)
-              : !isWarmupOrActivation(s) && s.set_order <= editingSet.set_order
-          ).length;
-
-    const raw = formatSetRawText(
-      formalIndex,
-      editSetType,
-      w,
-      r,
-      editSetSubFields,
-      editSetNotes
-    );
-
-    const updated: SetItem = {
-      ...editingSet,
-      weight_kg: w,
-      reps: r,
-      set_type: editSetType,
-      raw_text: raw,
-      sub_fields: editSetSubFields.length > 0 ? editSetSubFields : undefined,
-      rest_pause_detail: editSetSubFields.length > 0 ? JSON.stringify(editSetSubFields) : undefined,
-      notes: editSetNotes || undefined,
-      ...(completeNow
-        ? {
-            is_completed: true,
-            feedback: editingSet.feedback
-              ? `${editingSet.feedback.replace(/\|?completed/g, "")}|completed`
-              : "completed",
-          }
-        : {}),
+      sub_fields: subFields.length > 0 ? subFields : undefined,
+      rest_pause_detail: subFields.length > 0 ? JSON.stringify(subFields) : undefined,
+      notes: editSetNotes.trim() || undefined,
       updated_at: new Date().toISOString(),
       sync_status: "synced",
     };
+  }
 
-    const isFormal = !isWarmupOrActivation(updated);
-    const toUpdate: SetItem[] = [updated];
+  function buildRawText(s: SetItem, formalIndex: number): string {
+    return formatSetRawText(formalIndex, s.set_type, s.weight_kg, s.reps, s.sub_fields, s.notes || "");
+  }
+
+  // 先關閉對話框再背景寫入；失敗時把剛才輸入的內容原封不動帶回對話框
+  async function commitEdit(original: SetItem, next: SetItem[], failMessage: string): Promise<boolean> {
+    setEditingSet(null);
+    const ok = await commitSets(next, failMessage);
+    if (!ok) {
+      setEditingSet(original);
+      setEditSetWeight(editSetWeight);
+      setEditSetReps(editSetReps);
+      setEditSetType(editSetType);
+      setEditSetSubFields(editSetSubFields);
+      setEditSetNotes(editSetNotes);
+    }
+    return ok;
+  }
+
+  // 儲存修改單組
+  async function handleSaveEditSet(markComplete = false) {
+    if (!editingSet) return;
+    const prevSets = setsRef.current;
+    const original = prevSets.find((s) => s.id === editingSet.id) || editingSet;
+    const wasCompleted = isSetCompleted(original);
+    const completeNow = markComplete && !wasCompleted;
+
+    let updated = applyEditInputs(original);
+    if (!isNonWeightMuscle(session?.target_muscle) && updated.reps < 1) {
+      alert("次數至少需為 1 下");
+      return;
+    }
+    if (completeNow) updated = markSetDone(updated, true, updated.updated_at);
+
+    const blockSets = findContiguousBlockSets(prevSets, original.id).map((s) =>
+      s.id === original.id ? updated : s
+    );
+    const formalIndexOf = (s: SetItem) =>
+      isWarmupOrActivation(s)
+        ? 0
+        : blockSets.filter((x) => !isWarmupOrActivation(x) && x.set_order <= s.set_order).length;
+    updated = { ...updated, raw_text: buildRawText(updated, formalIndexOf(updated)) };
 
     // ⭐ 若修改之組數為正式組且重量 > 0：
     // 使用者若狀態不佳在訓練中調降重量，僅連動同一動作段落內後續尚未完成的正式組，避免誤改收尾挑戰組
-    if (isFormal && w > 0) {
-      const subsequentSets = sets
-        .filter(
-          (s) =>
-            blockSetIds.has(s.id) &&
-            s.set_order > updated.set_order &&
-            !isWarmupOrActivation(s) &&
-            !isSetCompleted(s, session?.date) &&
-            s.id !== updated.id
-        )
-        .sort((a, b) => a.set_order - b.set_order);
-
-      for (const nextSet of subsequentSets) {
-        if (nextSet.weight_kg > w) {
-          const fIdx = exSets.filter(
-            (item) => !isWarmupOrActivation(item) && item.set_order <= nextSet.set_order
-          ).length;
-
-          // 若有次組（休/補/遞減），若 sub_field 中的重量高於 w，也連帶限制
-          const updatedSubFields = nextSet.sub_fields?.map((sub) => {
-            if (sub.weight_kg !== undefined && sub.weight_kg > w) {
-              return { ...sub, weight_kg: w };
-            }
-            return sub;
-          });
-
-          const newRaw = formatSetRawText(
-            fIdx,
-            nextSet.set_type,
-            w,
-            nextSet.reps,
-            updatedSubFields,
-            nextSet.notes || ""
-          );
-
-          toUpdate.push({
-            ...nextSet,
-            weight_kg: w,
-            raw_text: newRaw,
-            sub_fields: updatedSubFields,
-            rest_pause_detail: updatedSubFields ? JSON.stringify(updatedSubFields) : nextSet.rest_pause_detail,
-            updated_at: new Date().toISOString(),
-            sync_status: "synced",
-          });
+    const w = updated.weight_kg;
+    const updates = new Map<string, SetItem>([[updated.id, updated]]);
+    if (!isWarmupOrActivation(updated) && w > 0) {
+      for (const s of blockSets) {
+        if (
+          s.set_order <= updated.set_order ||
+          s.weight_kg <= w ||
+          isWarmupOrActivation(s) ||
+          isSetCompleted(s)
+        ) {
+          continue;
         }
+        // 若有次組（休/補/遞減），若 sub_field 中的重量高於 w，也連帶限制
+        const subFields = s.sub_fields?.map((sub) =>
+          sub.weight_kg !== undefined && sub.weight_kg > w ? { ...sub, weight_kg: w } : sub
+        );
+        const lowered: SetItem = {
+          ...s,
+          weight_kg: w,
+          sub_fields: subFields,
+          rest_pause_detail: subFields ? JSON.stringify(subFields) : s.rest_pause_detail,
+          updated_at: updated.updated_at,
+        };
+        updates.set(s.id, { ...lowered, raw_text: buildRawText(lowered, formalIndexOf(s)) });
       }
     }
+    const next = prevSets.map((s) => updates.get(s.id) || s);
 
-    try {
-      await upsertCloudSets(toUpdate);
-      const updateMap = new Map(toUpdate.map((s) => [s.id, s]));
-      setSets((prev) => prev.map((s) => updateMap.get(s.id) || s));
-      setEditingSet(null);
-    } catch (err: any) {
-      alert(`雲端儲存單組修改失敗：${err?.message || err}`);
-      return;
-    }
+    // 打破個人紀錄 (PR) 時慶祝；只改備註或型態、成績沒變的組不重複慶祝
+    const resultChanged = updated.weight_kg !== original.weight_kg || updated.reps !== original.reps;
+    if (completeNow || (wasCompleted && resultChanged)) celebrateIfPR(updated, undefined, next);
+    if (completeNow) startRestAfterSet(updated.id);
 
-    if (completeNow && session?.target_muscle !== "游泳" && session?.target_muscle !== "有氧" && !isRestTimerActiveInStorage()) {
-      triggerRestForSet(updated.id);
-    }
-
-    // 若修改後打破個人紀錄 (PR) 且為已完成狀態，觸發高光慶祝與卡片發光
-    const prDetails = getSetPRDetails(updated);
-    if (prDetails.isPR && isSetCompleted(updated, session?.date)) {
-      const exObj = exercises.find((e) => e.id === updated.exercise_id);
-      triggerPRCelebration(
-        exObj?.name || "此動作",
-        updated.weight_kg,
-        updated.reps,
-        prDetails.diffText,
-        prDetails.prevText,
-        updated.id
-      );
+    const ok = await commitEdit(original, next, "這組的修改尚未儲存");
+    if (!ok && completeNow) {
+      cancelRestTriggeredBySet(updated.id);
+      dismissPRCelebrationFor(updated.id);
     }
   }
 
   // 將先前被併入前段的某組紀錄移至本次訓練最後（拆成獨立新動作段落，如收尾挑戰組）
   async function handleMoveSetToEndAsNewBlock(targetSet: SetItem) {
-    const prevSets = [...sets].sort((a, b) => a.set_order - b.set_order);
-    const others = prevSets.filter((s) => s.id !== targetSet.id);
-    if (others.length === prevSets.length) return;
+    const ordered = [...setsRef.current].sort((a, b) => a.set_order - b.set_order);
+    const original = ordered.find((s) => s.id === targetSet.id);
+    if (!original) return;
+    const others = ordered.filter((s) => s.id !== original.id);
 
     const now = new Date().toISOString();
-    const w = parseFloat(editSetWeight) || targetSet.weight_kg;
-    const r = parseInt(editSetReps, 10) || targetSet.reps;
-    const updatedTargetBase: SetItem = {
-      ...targetSet,
-      weight_kg: w,
-      reps: r,
-      set_type: editSetType,
-      sub_fields: editSetSubFields.length > 0 ? editSetSubFields : undefined,
-      rest_pause_detail: editSetSubFields.length > 0 ? JSON.stringify(editSetSubFields) : undefined,
-      notes: editSetNotes || undefined,
+    const edited = applyEditInputs(original);
+    const moved: SetItem = {
+      ...edited,
+      weight_kg: edited.weight_kg || original.weight_kg,
+      reps: edited.reps || original.reps,
+      set_order: others.length + 1,
     };
+    // 正式組編號由 renumberSetLabels 依最後段落重排
+    moved.raw_text = buildRawText(moved, 1);
 
-    const reorderedBase = [...others, updatedTargetBase];
-    const blocks = groupSetsIntoExerciseBlocks(
-      reorderedBase.map((s, idx) => ({ ...s, set_order: idx + 1 }))
-    );
-    const lastBlock = blocks[blocks.length - 1];
-    const newFormalIdx = isWarmupOrActivation(updatedTargetBase)
-      ? 0
-      : lastBlock
-      ? lastBlock.sets.filter((s) => !isWarmupOrActivation(s)).length
-      : 1;
-
-    const newRaw = formatSetRawText(
-      newFormalIdx,
-      editSetType,
-      w,
-      r,
-      editSetSubFields,
-      editSetNotes
-    );
-
-    const movedSet: SetItem = {
-      ...updatedTargetBase,
-      raw_text: newRaw,
-      updated_at: now,
-      sync_status: "synced",
-    };
-
-    const finalOrdered: SetItem[] = renumberSetLabels(
-      [...others, movedSet].map((s, idx) => ({
-        ...s,
-        set_order: idx + 1,
-        updated_at: s.id === movedSet.id || s.set_order !== idx + 1 ? now : s.updated_at,
-        sync_status: "synced" as const,
-      })),
-      now
-    );
-
-    const changedSets = finalOrdered.filter((s) => {
-      if (s.id === movedSet.id) return true;
-      const old = prevSets.find((o) => o.id === s.id);
-      return !old || old.set_order !== s.set_order || old.raw_text !== s.raw_text;
-    });
-
-    try {
-      await upsertCloudSets(changedSets);
-      setSets(finalOrdered);
-      setEditingSet(null);
-      void refreshComparisonForCurrentBlocks(finalOrdered, session?.location, exercises);
-    } catch (err: any) {
-      alert(`移動組數至最後失敗：${err?.message || err}`);
-    }
+    const next = renumberSetLabels([...resequenceSets(others, now), moved], now);
+    await commitEdit(original, next, "移動組數至最後失敗");
   }
 
-  // 快速切換場地
+  // 快速切換場地（同順位對照與 PR 會依新場地自動重算）
   async function handleQuickUpdateLocation(newLoc: string) {
-    if (!session) return;
-    let newTitle = session.display_title;
-    if (session.location && newTitle.includes(session.location)) {
-      newTitle = newTitle.replace(session.location, newLoc);
+    const current = sessionRef.current;
+    if (!current) return;
+    setShowLocationQuickPicker(false);
+    if (newLoc === current.location) return;
+
+    let newTitle = current.display_title;
+    if (current.location && newTitle.includes(current.location)) {
+      newTitle = newTitle.replace(current.location, newLoc);
     } else {
       const parts = newTitle.split(" - ");
-      if (parts.length >= 2) {
-        newTitle = `${parts[0]} - ${newLoc} - ${parts.slice(1).join(" - ")}`;
-      } else {
-        newTitle = `${newTitle} - ${newLoc}`;
-      }
+      newTitle =
+        parts.length >= 2
+          ? `${parts[0]} - ${newLoc} - ${parts.slice(1).join(" - ")}`
+          : `${newTitle} - ${newLoc}`;
     }
 
     const updated: WorkoutSession = {
-      ...session,
+      ...current,
       location: newLoc,
       display_title: newTitle,
       updated_at: new Date().toISOString(),
       sync_status: "synced",
     };
-
+    applySession(updated);
     try {
-      await upsertCloudSession(updated);
-      setSession(updated);
-      setShowLocationQuickPicker(false);
-    } catch (err: any) {
-      alert(`雲端更新場地失敗：${err?.message || err}`);
-      return;
+      await writes.saveSession(updated);
+    } catch (err) {
+      const latest = sessionRef.current;
+      if (latest) {
+        applySession({ ...latest, location: current.location, display_title: current.display_title });
+      }
+      alert(`雲端更新場地失敗：${describeWriteError(err)}`);
     }
-
-    // ⭐ 切換場地後，立即以新場地刷新所有動作段落的「同順位上次對照 (Ghost) 與 PR」
-    await refreshComparisonForCurrentBlocks(sets, newLoc, exercises);
   }
 
   // 一鍵複製 Markdown
@@ -2036,18 +1372,6 @@ export default function WorkoutDetailPage({
       setTimeout(() => setCopyToast(false), 2000);
     } else {
       setShowMarkdownModal(true);
-    }
-  }
-
-  // 刪除整場
-  async function handleDeleteEntireSession() {
-    if (!confirm(`確定要刪除這場訓練【${session?.display_title}】嗎？`)) return;
-    try {
-      await deleteSessionAndReconcile(id);
-      updateActiveSessionStorage();
-      router.push("/");
-    } catch (err: any) {
-      alert(`雲端刪除訓練失敗：${err?.message || err}`);
     }
   }
 
@@ -2130,15 +1454,19 @@ export default function WorkoutDetailPage({
   // 訓練整體進度與當前進行中組數（熱身組不計入組數，只統計正式組，依畫面順序決定 nextUpSet）
   const formalSets = sets.filter((s) => !isWarmupOrActivation(s));
   const totalSetsCount = formalSets.length;
-  const completedSetsCount = formalSets.filter((s) => isSetCompleted(s, session.date)).length;
+  const completedSetsCount = formalSets.filter((s) => isSetCompleted(s)).length;
   const flattenedVisualSets = setsByExercise.flatMap((b) => b.sets);
-  const nextUpSet = flattenedVisualSets.find((s) => !isSetCompleted(s, session.date));
-  // 「剛完成」的那一組：畫面順序中最後一個已完成的正式組，顯示「休／補」一鍵快捷
+  // 正式組都打勾、只剩熱身沒勾時，結算說明要講清楚
+  const pendingWarmupCount = sets.filter((s) => isWarmupOrActivation(s) && !isSetCompleted(s)).length;
+  const nextUpSet = flattenedVisualSets.find((s) => !isSetCompleted(s));
+  // 「剛完成」的那一組顯示「休／補」一鍵快捷：優先用剛剛打勾的組（跳著做動作時也正確），否則取畫面順序最後一個
   const lastCompletedFormalSetId = (() => {
     if (session.target_muscle === "游泳" || session.target_muscle === "有氧") return null;
+    const justDone = sets.find((s) => s.id === lastDoneSetId);
+    if (justDone && !isWarmupOrActivation(justDone) && isSetCompleted(justDone)) return justDone.id;
     for (let i = flattenedVisualSets.length - 1; i >= 0; i--) {
       const fs = flattenedVisualSets[i];
-      if (!isWarmupOrActivation(fs) && isSetCompleted(fs, session.date)) return fs.id;
+      if (!isWarmupOrActivation(fs) && isSetCompleted(fs)) return fs.id;
     }
     return null;
   })();
@@ -2163,7 +1491,7 @@ export default function WorkoutDetailPage({
   });
 
   return (
-    <div className="space-y-4 pb-24 max-w-3xl lg:max-w-4xl mx-auto">
+    <div className="space-y-4 pb-16 max-w-3xl lg:max-w-4xl mx-auto">
       {/* 頂部導覽列 — 手機版改為上下兩列佈局避免擠壓 */}
       <WorkoutHeader
         id={id}
@@ -2185,7 +1513,7 @@ export default function WorkoutDetailPage({
       />
 
       {copyToast && (
-        <div className="bg-emerald-500 text-black px-4 py-2.5 rounded-xl text-xs font-black shadow-2xl flex items-center gap-2">
+        <div role="status" className="bg-emerald-500 text-black px-4 py-2.5 rounded-xl text-xs font-black shadow-2xl flex items-center gap-2">
           <Check className="w-4 h-4 stroke-[3]" />
           <span>已複製 Markdown！</span>
         </div>
@@ -2206,7 +1534,7 @@ export default function WorkoutDetailPage({
       {/* 已記錄組數區塊 */}
       <div className="space-y-3">
         {setsByExercise.length === 0 ? (
-          <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-6 text-center text-xs text-gray-500">
+          <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-6 text-center text-xs text-gray-400">
             {session.target_muscle === "游泳"
               ? "目前已記錄為游泳訓練，可點擊下方時段補充記錄！"
               : session.target_muscle === "有氧"
@@ -2233,7 +1561,7 @@ export default function WorkoutDetailPage({
                   session={session}
                   isSetNewPR={isSetNewPR}
                   handleMoveExercise={handleMoveExercise}
-                  handleOpenSwapModal={handleOpenSwapModal}
+                  handleOpenSwapModal={swap.handleOpenSwapModal}
                   handleDeleteEntireExercise={handleDeleteEntireExercise}
                 />
 
@@ -2308,7 +1636,7 @@ export default function WorkoutDetailPage({
               type="button"
               onClick={handleRepeatLastSet}
               disabled={!selectedExId || sets.filter((s) => s.exercise_id === selectedExId).length === 0}
-              className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-emerald-400 font-bold px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95 shrink-0 whitespace-nowrap disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+              className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-emerald-400 font-bold px-3 h-10 rounded-xl flex items-center gap-1 active:scale-95 shrink-0 whitespace-nowrap disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
               title="重複上一組"
             >
               <Repeat className="w-3 h-3 shrink-0" />
@@ -2327,6 +1655,7 @@ export default function WorkoutDetailPage({
             selectedExId={selectedExId}
             handleSelectExercise={handleSelectExercise}
             setNewExMuscle={setNewExMuscle}
+            setNewExName={setNewExName}
             setShowNewExerciseModal={setShowNewExerciseModal}
           />
 
@@ -2406,10 +1735,10 @@ export default function WorkoutDetailPage({
           className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black font-black py-4 rounded-2xl shadow-2xl transition-all active:scale-[0.98] text-base sm:text-lg flex items-center justify-center gap-2 cursor-pointer"
         >
           <Check className="w-5 h-5 stroke-[3]" />
-          <span>{isFinishing ? "正在儲存訓練..." : "完成本次訓練並儲存 (返回日誌)"}</span>
+          <span>{isFinishing ? "正在儲存訓練..." : "完成本次訓練"}</span>
         </button>
         <p className="text-center text-xs text-gray-400 font-medium">
-          點擊後自動儲存所有組數進度並同步雲端，返回訓練日誌首頁
+          每一組打勾時就已存到雲端，這裡會結算並顯示今日戰報
         </p>
       </div>
 
@@ -2451,21 +1780,22 @@ export default function WorkoutDetailPage({
       )}
 
       {/* 替換動作 Modal (現場器材有人在用時一鍵替換) */}
-      {showSwapModal && swapSourceExercise && (
+      {swap.swapSourceExercise && (
         <SwapExerciseModal
-          setShowSwapModal={setShowSwapModal}
-          swapSourceExercise={swapSourceExercise}
-          setSwapSourceExercise={setSwapSourceExercise}
-          setSwapTargetSetIds={setSwapTargetSetIds}
-          swapSearchQuery={swapSearchQuery}
-          setSwapSearchQuery={setSwapSearchQuery}
-          swapMuscleFilter={swapMuscleFilter}
-          setSwapMuscleFilter={setSwapMuscleFilter}
+          onClose={swap.closeSwapModal}
+          swapSourceExercise={swap.swapSourceExercise}
+          swapDoneCount={swap.swapDoneCount}
+          swapTotalCount={swap.swapTotalCount}
+          swapSearchQuery={swap.swapSearchQuery}
+          setSwapSearchQuery={swap.setSwapSearchQuery}
+          swapMuscleFilter={swap.swapMuscleFilter}
+          setSwapMuscleFilter={swap.setSwapMuscleFilter}
           session={session}
           exercises={exercises}
-          handleConfirmSwapExercise={handleConfirmSwapExercise}
+          handleConfirmSwapExercise={swap.handleConfirmSwapExercise}
         />
       )}
+
       {/* 退出確認 Modal */}
       {showExitModal && (
         <ExitSessionModal
@@ -2475,8 +1805,9 @@ export default function WorkoutDetailPage({
           isSetCompleted={isSetCompleted}
           totalSetsCount={totalSetsCount}
           completedSetsCount={completedSetsCount}
+          pendingWarmupCount={pendingWarmupCount}
           isFinishing={isFinishing}
-          handleCompleteSessionQuick={handleCompleteSessionQuick}
+          handleCompleteSession={handlePruneAndFinish}
           handleSaveAsDraftAndExit={handleSaveAsDraftAndExit}
           handleAbandonSessionAndExit={handleAbandonSessionAndExit}
           handlePruneAndFinish={handlePruneAndFinish}
@@ -2489,14 +1820,15 @@ export default function WorkoutDetailPage({
           setShowFinishModal={setShowFinishModal}
           totalSetsCount={totalSetsCount}
           completedSetsCount={completedSetsCount}
+          pendingWarmupCount={pendingWarmupCount}
           isFinishing={isFinishing}
           handlePruneAndFinish={handlePruneAndFinish}
-          handleMarkAllCompletedAndFinish={handleMarkAllCompletedAndFinish}
+          handleMarkAllCompletedAndFinish={() => finishSession("mark_all")}
         />
       )}
 
       {/* 🎉 訓練圓滿完成戰報 Modal */}
-      {showCelebrationSummaryModal && summaryReportData && (
+      {summaryReportData && (
         <CelebrationSummaryModal
           summaryReportData={summaryReportData}
           summaryCopyToast={summaryCopyToast}
@@ -2505,8 +1837,8 @@ export default function WorkoutDetailPage({
           sets={sets}
           exercises={exercises}
           computedMonthlyIndex={computedMonthlyIndex}
-          setShowCelebrationSummaryModal={setShowCelebrationSummaryModal}
-          router={router}
+          onClose={() => setSummaryReportData(null)}
+          onReturnHome={() => router.push("/")}
         />
       )}
 
@@ -2544,6 +1876,7 @@ export default function WorkoutDetailPage({
           setEditLocation={setEditLocation}
           editMonthlyIndex={editMonthlyIndex}
           computedMonthlyIndex={computedMonthlyIndex}
+          isSaving={isSavingSession}
           handleSaveSessionDetails={handleSaveSessionDetails}
         />
       )}
@@ -2558,6 +1891,7 @@ export default function WorkoutDetailPage({
           setNewExMuscle={setNewExMuscle}
           newExType={newExType}
           setNewExType={setNewExType}
+          isCreating={isCreatingExercise}
           handleCreateCustomExercise={handleCreateCustomExercise}
         />
       )}

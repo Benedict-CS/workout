@@ -1,5 +1,6 @@
 import { useState, useRef } from "react";
 import { currentTimeMs } from "@/lib/workout-page-helpers";
+import { stopRestTimer } from "@/lib/rest-timer";
 
 // 做組打勾完成後的快速休息倒數
 // 設為某組 ID 時，RestTimerHud 會直接開始休息倒數
@@ -18,12 +19,7 @@ export function useRestPrompt() {
     const last = lastRestTriggerRef.current;
     if (!last || last.setId !== setId || currentTimeMs() - last.at > 60_000) return;
     lastRestTriggerRef.current = null;
-    try {
-      localStorage.removeItem("workout_timer_end");
-      localStorage.removeItem("workout_timer_info");
-    } catch {}
-    window.dispatchEvent(new Event("workout_timer_stop"));
-    window.dispatchEvent(new Event("workout_timer_update"));
+    stopRestTimer();
   }
 
   return { restPromptSetId, setRestPromptSetId, triggerRestForSet, cancelRestTriggeredBySet };

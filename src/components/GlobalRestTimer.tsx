@@ -1,224 +1,168 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Clock, X, CheckCircle2 } from "lucide-react";
+import {
+  adjustRestTimer,
+  alertRestFinished,
+  consumeRestTimer,
+  formatRestTime,
+  peekRestSeconds,
+  readRestTimerInfo,
+  stopRestTimer,
+  unlockRestTimerAudio,
+} from "@/lib/rest-timer";
 
-interface TimerInfo {
-  sessionId: string;
-  title: string;
-}
+/** 「休息結束」提示停留時間 */
+const FINISHED_VISIBLE_MS = 10_000;
 
 export function GlobalRestTimer() {
   const pathname = usePathname();
   const router = useRouter();
 
   const [remaining, setRemaining] = useState<number | null>(null);
-  const [timerInfo, setTimerInfo] = useState<TimerInfo | null>(null);
   const [isFinished, setIsFinished] = useState(false);
-  const hasAlertedRef = useRef(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const finishTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 如果目前使用者就在當前的 workout 詳情頁，由該頁內建的吸底浮動膠囊展示，避免雙重覆蓋
-  const isCurrentlyInWorkoutPage =
-    pathname.startsWith("/workout/") && pathname !== "/workout/new";
+  // 訓練頁有自己的大字 HUD，這裡不重複顯示
+  const isInWorkoutPage = pathname.startsWith("/workout/") && pathname !== "/workout/new";
 
-  function clearFinishTimeout() {
-    if (finishTimeoutRef.current) {
-      clearTimeout(finishTimeoutRef.current);
-      finishTimeoutRef.current = null;
-    }
-  }
+  // 在使用者點擊時解鎖提示音（觸控的 pointerdown 不算使用者手勢，必須用 pointerup）
+  useEffect(() => {
+    const unlock = () => {
+      if (isInWorkoutPage || peekRestSeconds() !== null) unlockRestTimerAudio();
+    };
+    window.addEventListener("pointerup", unlock, { passive: true });
+    window.addEventListener("keydown", unlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerup", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, [isInWorkoutPage]);
 
   useEffect(() => {
-    if (isCurrentlyInWorkoutPage) {
-      clearFinishTimeout();
-      return;
+    if (isInWorkoutPage) return;
+
+    function clearFinished() {
+      if (finishTimeoutRef.current) {
+        clearTimeout(finishTimeoutRef.current);
+        finishTimeoutRef.current = null;
+      }
+      setIsFinished(false);
     }
 
-    function updateState() {
-      const storedEndStr = localStorage.getItem("workout_timer_end");
-      const storedInfoStr = localStorage.getItem("workout_timer_info");
-
-      if (!storedEndStr) {
-        setRemaining(null);
-        hasAlertedRef.current = false;
+    function sync() {
+      const state = consumeRestTimer();
+      if (state.status === "running") {
+        clearFinished();
+        setRemaining(state.remaining);
+        setSessionId(readRestTimerInfo()?.sessionId ?? null);
         return;
       }
-
-      const endMs = parseInt(storedEndStr, 10);
-      const now = Date.now();
-      const remain = Math.ceil((endMs - now) / 1000);
-
-      if (remain <= 0) {
-        setRemaining(0);
+      setRemaining(null);
+      if (state.status === "finished") {
+        setSessionId(readRestTimerInfo()?.sessionId ?? null);
         setIsFinished(true);
-        localStorage.removeItem("workout_timer_end");
-
-        if (!hasAlertedRef.current) {
-          hasAlertedRef.current = true;
-        }
-
-        clearFinishTimeout();
-        finishTimeoutRef.current = setTimeout(() => {
-          localStorage.removeItem("workout_timer_info");
-          setIsFinished(false);
-          setRemaining(null);
-          hasAlertedRef.current = false;
-          finishTimeoutRef.current = null;
-        }, 4000);
-      } else {
-        clearFinishTimeout();
-        setRemaining(remain);
-        setIsFinished(false);
-      }
-
-      if (storedInfoStr) {
-        try {
-          setTimerInfo(JSON.parse(storedInfoStr));
-        } catch {
-          setTimerInfo(null);
-        }
+        if (state.shouldAlert) alertRestFinished();
+        if (finishTimeoutRef.current) clearTimeout(finishTimeoutRef.current);
+        finishTimeoutRef.current = setTimeout(clearFinished, FINISHED_VISIBLE_MS);
       }
     }
 
-    updateState();
-    const interval = setInterval(updateState, 500);
+    function handleVisibility() {
+      if (document.visibilityState === "visible") sync();
+    }
 
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        updateState();
-      }
-    };
-
-    window.addEventListener("storage", updateState);
-    window.addEventListener("workout_timer_update", updateState);
+    sync();
+    const interval = setInterval(sync, 500);
+    window.addEventListener("storage", sync);
+    window.addEventListener("workout_timer_update", sync);
+    window.addEventListener("workout_timer_stop", clearFinished);
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
       clearInterval(interval);
-      clearFinishTimeout();
-      window.removeEventListener("storage", updateState);
-      window.removeEventListener("workout_timer_update", updateState);
+      clearFinished();
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("workout_timer_update", sync);
+      window.removeEventListener("workout_timer_stop", clearFinished);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [isCurrentlyInWorkoutPage]);
+  }, [isInWorkoutPage]);
 
-  if (isCurrentlyInWorkoutPage) {
-    return null;
-  }
-
-  // 若沒有倒數且未剛結束，不顯示
-  if (remaining === null && !isFinished) {
-    return null;
-  }
-
-  const mins = Math.floor(Math.max(0, remaining ?? 0) / 60);
-  const secs = Math.max(0, remaining ?? 0) % 60;
-  const timeFormatted = `${mins.toString().padStart(2, "0")}:${secs
-    .toString()
-    .padStart(2, "0")}`;
-
-  function handleAdjustSeconds(e: React.MouseEvent, secondsToAdd: number) {
-    e.stopPropagation();
-    clearFinishTimeout();
-    setIsFinished(false);
-    const storedEndStr = localStorage.getItem("workout_timer_end");
-    const endMs = storedEndStr ? parseInt(storedEndStr, 10) : Date.now();
-    const newEnd = endMs + secondsToAdd * 1000;
-    if (newEnd <= Date.now()) {
-      handleDismiss(e);
-      return;
-    }
-    localStorage.setItem("workout_timer_end", newEnd.toString());
-    window.dispatchEvent(new Event("workout_timer_update"));
-  }
-
-  function handleDismiss(e: React.MouseEvent) {
-    e.stopPropagation();
-    clearFinishTimeout();
-    localStorage.removeItem("workout_timer_end");
-    localStorage.removeItem("workout_timer_info");
-    setRemaining(null);
-    setIsFinished(false);
-    hasAlertedRef.current = false;
-    window.dispatchEvent(new Event("workout_timer_update"));
-  }
+  if (isInWorkoutPage || (remaining === null && !isFinished)) return null;
 
   function handleReturnToWorkout() {
-    if (timerInfo?.sessionId) {
-      router.push(`/workout/${timerInfo.sessionId}`);
-    }
+    if (sessionId) router.push(`/workout/${sessionId}`);
   }
 
   return (
     <aside
-      aria-label="全域組間休息計時器"
-      className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none"
+      aria-label="組間休息計時器"
+      className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none"
     >
       {isFinished ? (
-        <div className="flex items-center flex-nowrap whitespace-nowrap gap-2.5 bg-[#0b1f14]/98 border border-emerald-400 backdrop-blur-md rounded-full px-3.5 py-1.5 shadow-2xl shadow-emerald-500/20 text-white select-none animate-pulse">
+        <div
+          role="status"
+          className="flex items-center whitespace-nowrap gap-2 bg-[#0b1f14]/98 border border-emerald-400 backdrop-blur-md rounded-full pl-3.5 pr-1 py-1 shadow-2xl shadow-emerald-500/20 text-white"
+        >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 stroke-[2.5] shrink-0" />
-          <span className="text-xs font-black text-emerald-300 shrink-0 whitespace-nowrap">休息結束！出擊下一組</span>
+          <span className="text-xs font-black text-emerald-300">休息結束！</span>
+          {sessionId && (
+            <button
+              type="button"
+              onClick={handleReturnToWorkout}
+              className="h-10 px-4 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-full active:scale-95 transition-all cursor-pointer shadow"
+            >
+              回訓練
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleReturnToWorkout}
-            className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-full active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap shadow"
-          >
-            回訓練
-          </button>
-          <button
-            type="button"
-            onClick={handleDismiss}
-            className="p-1.5 text-gray-400 hover:text-white rounded-full active:scale-95 transition-all shrink-0"
-            title="關閉通知"
+            onClick={stopRestTimer}
+            className="w-10 h-10 flex items-center justify-center text-gray-300 hover:text-white rounded-full active:scale-95 transition-all cursor-pointer"
+            aria-label="關閉通知"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       ) : (
-        <div
-          onClick={handleReturnToWorkout}
-          className="flex items-center flex-nowrap whitespace-nowrap gap-2 bg-[#10131d]/95 backdrop-blur-md border border-amber-500/50 hover:border-amber-400 rounded-full px-3 py-1.5 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20 transition-all cursor-pointer select-none"
-        >
-          <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-            <Clock className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-            <span className="font-mono font-black text-sm text-amber-300 tracking-wider tabular-nums shrink-0">
-              {timeFormatted}
-            </span>
-            <span className="text-[10px] text-gray-400 font-bold hover:text-white shrink-0 hidden sm:inline">
-              回訓練
-            </span>
-          </div>
-
-          <div className="w-px h-3 bg-white/15 shrink-0" />
-
-          <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-            <button
-              type="button"
-              onClick={(e) => handleAdjustSeconds(e, -30)}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-gray-400 hover:text-white bg-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-              title="減少 30 秒"
-            >
-              -30
-            </button>
-            <button
-              type="button"
-              onClick={(e) => handleAdjustSeconds(e, 30)}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
-              title="增加 30 秒"
-            >
-              +30
-            </button>
-          </div>
-
-          <div className="w-px h-3 bg-white/15 shrink-0" />
-
+        <div className="flex items-center whitespace-nowrap gap-1 bg-[#10131d]/95 backdrop-blur-md border border-amber-500/50 rounded-full px-1 py-1 shadow-2xl shadow-black/80 ring-1 ring-amber-500/20">
           <button
             type="button"
-            onClick={handleDismiss}
-            className="p-1.5 text-gray-400 hover:text-red-400 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
-            title="關閉計時"
+            onClick={handleReturnToWorkout}
+            className="h-10 pl-2.5 pr-2 flex items-center gap-1.5 rounded-full hover:bg-white/5 cursor-pointer"
+            aria-label={`休息剩餘 ${formatRestTime(remaining ?? 0)}，回到訓練`}
+          >
+            <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-mono font-black text-base text-amber-300 tracking-wider tabular-nums">
+              {formatRestTime(remaining ?? 0)}
+            </span>
+            <span className="text-[11px] text-gray-300 font-bold">回訓練</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => adjustRestTimer(-30)}
+            className="h-10 min-w-11 px-2 rounded-full text-xs font-bold text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
+            aria-label="減少 30 秒"
+          >
+            -30
+          </button>
+          <button
+            type="button"
+            onClick={() => adjustRestTimer(30)}
+            className="h-10 min-w-11 px-2 rounded-full text-xs font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 active:scale-95 transition-all cursor-pointer"
+            aria-label="增加 30 秒"
+          >
+            +30
+          </button>
+          <button
+            type="button"
+            onClick={stopRestTimer}
+            className="w-10 h-10 flex items-center justify-center text-gray-400 hover:text-red-400 rounded-full hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
+            aria-label="結束休息"
           >
             <X className="w-4 h-4" />
           </button>

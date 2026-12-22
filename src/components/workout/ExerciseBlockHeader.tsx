@@ -85,26 +85,26 @@ export function ExerciseBlockHeader({
           })()}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* 換順序按鈕：當健身器材有人使用時可彈性調換 */}
           <div className="flex items-center gap-0.5 bg-[#181b26] p-0.5 rounded-lg border border-[#262b3d]">
             <button
               type="button"
               disabled={exIdx === 0}
               onClick={() => handleMoveExercise(exIdx, "up")}
-              className="p-1.5 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
+              className="w-10 h-9 flex items-center justify-center rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
               title="動作順序上移"
             >
-              <ChevronUp className="w-3.5 h-3.5" />
+              <ChevronUp className="w-4 h-4" />
             </button>
             <button
               type="button"
               disabled={exIdx === setsByExercise.length - 1}
               onClick={() => handleMoveExercise(exIdx, "down")}
-              className="p-1.5 rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
+              className="w-10 h-9 flex items-center justify-center rounded text-gray-400 hover:text-white disabled:opacity-20 hover:bg-[#262b3d] transition-all cursor-pointer disabled:cursor-not-allowed"
               title="動作順序下移"
             >
-              <ChevronDown className="w-3.5 h-3.5" />
+              <ChevronDown className="w-4 h-4" />
             </button>
           </div>
 
@@ -112,10 +112,10 @@ export function ExerciseBlockHeader({
           <button
             type="button"
             onClick={() => handleOpenSwapModal(exercise, exSets.map((s) => s.id), exSets[0]?.exercise_id)}
-            className="p-1.5 sm:p-2 bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
-            title={`替換動作【${exercise?.name || "此動作"}】(保留已排組數)`}
+            className="w-10 h-10 flex items-center justify-center bg-[#181b26] hover:bg-[#202533] text-gray-400 hover:text-amber-400 rounded-lg border border-[#262b3d] hover:border-amber-500/40 transition-all cursor-pointer"
+            title={`替換動作【${exercise?.name || "此動作"}】`}
           >
-            <Repeat className="w-3.5 h-3.5" />
+            <Repeat className="w-4 h-4" />
           </button>
 
           {/* 刪除整個動作段落按鈕 (僅移除此卡片段落與組數) */}
@@ -127,10 +127,10 @@ export function ExerciseBlockHeader({
                 exercise?.name || (exSets[0] ? getExerciseDisplayName(exSets[0].exercise_id) : undefined)
               )
             }
-            className="p-1.5 sm:p-2 bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center bg-[#181b26] hover:bg-red-950/40 text-gray-400 hover:text-red-400 rounded-lg border border-[#262b3d] hover:border-red-500/40 transition-all cursor-pointer"
             title={`刪除整個動作段落【${exercise?.name || "此動作"}】及所有組數`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-4 h-4" />
           </button>
         </div>
       </div>
