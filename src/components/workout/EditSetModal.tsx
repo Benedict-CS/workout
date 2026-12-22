@@ -71,7 +71,7 @@ export function EditSetModal({
       label={title}
       onClose={() => setEditingSet(null)}
       closeOnBackdrop={!isDirty}
-      panelClassName="border border-amber-500/40 max-w-sm p-5 space-y-4"
+      panelClassName="scroll-pb-24 border border-amber-500/40 max-w-sm p-5 space-y-4"
     >
         <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
           <h3 className="font-bold text-white text-sm">{title}</h3>
@@ -351,34 +351,33 @@ export function EditSetModal({
           </button>
         )}
 
-        {/* 固定在底部：內容再長也不必捲動就能儲存 */}
-        <div className="sticky bottom-0 -mx-5 -mb-5 px-5 pt-3 pb-4 bg-[#12141c] border-t border-[#262b3d] space-y-2">
+        {/* 固定在底部：內容再長或鍵盤開著都不必捲動就能儲存 */}
+        <div className="sticky -bottom-5 -mx-5 -mb-5 px-5 py-3 bg-[#12141c] border-t border-[#262b3d] flex gap-2">
+          <button
+            type="button"
+            onClick={() => setEditingSet(null)}
+            className="h-12 px-4 shrink-0 bg-[#181b26] text-gray-300 rounded-xl text-sm font-bold cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSaveEditSet(false)}
+            className="flex-1 h-12 bg-amber-500 hover:bg-amber-400 text-black rounded-xl text-sm font-black shadow cursor-pointer"
+          >
+            儲存修改
+          </button>
           {!isSetCompleted(editingSet) && (
             <button
               type="button"
+              aria-label="儲存並完成這組"
               onClick={() => void handleSaveEditSet(true)}
-              className="w-full h-12 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-sm font-black shadow flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+              className="flex-[1.3] h-12 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-sm font-black shadow flex items-center justify-center gap-1 active:scale-[0.98] transition-all cursor-pointer"
             >
               <Check className="w-4 h-4 stroke-[3]" />
-              儲存並完成這組
+              儲存並完成
             </button>
           )}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setEditingSet(null)}
-              className="flex-1 h-11 bg-[#181b26] text-gray-300 rounded-xl text-sm font-bold cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSaveEditSet(false)}
-              className="flex-1 h-11 bg-amber-500 hover:bg-amber-400 text-black rounded-xl text-sm font-black shadow cursor-pointer"
-            >
-              儲存修改
-            </button>
-          </div>
         </div>
     </ModalShell>
   );
