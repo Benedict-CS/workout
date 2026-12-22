@@ -3,6 +3,7 @@ import type { Exercise, SetItem } from "./types";
 import {
   applyPendingSets,
   buildSessionSummary,
+  calculateBarbellPlates,
   cleanSetDisplayFor,
   cleanSubFields,
   computeSetPRDetails,
@@ -17,6 +18,7 @@ import {
   rollbackSets,
 } from "./workout-page-helpers";
 import { makeBlockCompareKey } from "./workout-utils";
+import { calculateBarbellPlates as calcPagePlates } from "./calc";
 import { formatRestTime, resolveRestTimer } from "./rest-timer";
 import { parseDockDraft } from "./workout-draft";
 
@@ -183,5 +185,15 @@ assert.equal(formatRestTime(5), "0:05");
   assert.equal(parseDockDraft(raw, "s", 1000 + 13 * 3600_000), null);
   assert.equal(parseDockDraft("{oops", "s", 2000), null);
 }
+
+// 槓片速算：訓練頁與動作庫必須給出相同配置
+for (const total of [20, 22.5, 60, 70, 90, 100, 142.5, 61]) {
+  const mine = calculateBarbellPlates(total, 20);
+  const shared = calcPagePlates(total, 20);
+  assert.deepEqual(mine?.plates, shared.plates.map(({ weight, count }) => ({ weight, count })));
+  assert.equal(mine?.remainder, shared.remaining);
+}
+assert.equal(calculateBarbellPlates(0), null);
+assert.equal(calculateBarbellPlates(15, 20)?.isBarOnly, true);
 
 console.log("workout-page-helpers tests passed");

@@ -1,4 +1,5 @@
 // 訓練頁面 (src/app/workout/[id]/page.tsx) 使用的純函式工具（不依賴元件 state）
+import { calculateBarbellPlates as calculatePlatesPerSide } from "@/lib/calc";
 import { resolveCanonicalExerciseId } from "@/lib/db/cloud";
 import {
   computeOrderMatchedExercisePR,
@@ -179,28 +180,14 @@ export const LOCATION_OPTIONS = [
 ];
 
 // 🏋️ 奧運槓槓片速算 (Barbell Plate Calculator)
+// 槓片規格只維護在 calc.ts，與動作庫的「槓片/熱身試算」共用同一份清單，兩處答案一致
 export function calculateBarbellPlates(totalWeight: number, bar: number = 20) {
   if (totalWeight <= 0) return null;
-  if (totalWeight <= bar) {
-    return { perSide: 0, plates: [], isBarOnly: true, remainder: 0 };
-  }
-  const targetPerSide = (totalWeight - bar) / 2;
-  const availablePlates = [25, 20, 15, 10, 5, 2.5, 1.25, 0.5];
-  let remaining = targetPerSide;
-  const plates: { weight: number; count: number }[] = [];
-
-  for (const p of availablePlates) {
-    if (remaining >= p) {
-      const count = Math.floor(remaining / p);
-      plates.push({ weight: p, count });
-      remaining = Math.round((remaining - count * p) * 100) / 100;
-    }
-  }
-
+  const { sideWeight, plates, remaining } = calculatePlatesPerSide(totalWeight, bar);
   return {
-    perSide: targetPerSide,
-    plates,
-    isBarOnly: false,
+    perSide: sideWeight,
+    plates: plates.map(({ weight, count }) => ({ weight, count })),
+    isBarOnly: totalWeight <= bar,
     remainder: remaining,
   };
 }
