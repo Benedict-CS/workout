@@ -160,7 +160,7 @@ export function formatSessionToMarkdown(
       if (s.set_type === "drop" && (!s.sub_fields || s.sub_fields.length === 0) && !notes.includes("遞減組")) {
         note += " (遞減組)";
       }
-      const cleanFeedback = s.feedback ? s.feedback.replace(/\|?completed/g, "").trim() : "";
+      const cleanFeedback = s.feedback ? s.feedback.replace(/\|?(?:completed|not_done)/g, "").trim() : "";
       if (cleanFeedback || notes) {
         const extra = cleanFeedback || notes;
         if (extra && !note.includes(extra)) {

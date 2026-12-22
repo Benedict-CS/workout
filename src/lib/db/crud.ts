@@ -134,7 +134,8 @@ export async function getPreviousSessionTemplate(
 ): Promise<{ session: WorkoutSession; exerciseIds: string[]; sets: SetItem[] } | null> {
   const snap = await fetchCloudSnapshot();
   const sessions = snap.sessions
-    .filter((s) => !s.deleted_at && s.target_muscle.includes(targetMuscle))
+    // 進行中的場次還沒做完，不能當「上一次菜單」
+    .filter((s) => !s.deleted_at && s.status !== "in_progress" && s.target_muscle.includes(targetMuscle))
     .sort(compareSessionsChronological)
     .reverse();
 

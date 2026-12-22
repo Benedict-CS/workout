@@ -367,6 +367,24 @@ function serializeSessionRow(s: WorkoutSession) {
   };
 }
 
+/**
+ * 已完成場次中「取消打勾」的標記，存在 feedback 欄。舊資料沒有任何標記，在已完成場次一律視為已做，
+ * 所以取消打勾必須明確寫下來，否則重新載入後又會變回完成。
+ */
+const NOT_DONE_MARK = "not_done";
+
+const hasNotDoneMark = (feedback?: string | null) =>
+  Boolean(feedback?.split("|").includes(NOT_DONE_MARK));
+
+function withoutSetMarks(feedback?: string | null): string {
+  return (feedback || "")
+    .replace(/\|?completed/g, "")
+    .split("|")
+    .filter((part) => part.trim() && part !== NOT_DONE_MARK)
+    .join("|")
+    .trim();
+}
+
 function parseSetRow(rst: any, parentSession?: WorkoutSession): SetItem {
   let subFields = undefined;
   if (typeof rst.rest_pause_detail === "string" && rst.rest_pause_detail.trim().startsWith("[")) {
@@ -391,6 +409,8 @@ function parseSetRow(rst: any, parentSession?: WorkoutSession): SetItem {
   const hasCompletedFeedback = Boolean(rst.feedback?.includes("completed"));
   const isCompleted = hasCompletedFeedback
     ? true
+    : hasNotDoneMark(rst.feedback)
+    ? false
     : parentSession?.status === "in_progress"
     ? false
     : undefined;
@@ -431,8 +451,8 @@ function serializeSetRow(s: SetItem) {
     forced_reps: s.forced_reps || null,
     is_failure: !!s.is_failure,
     feedback: [
-      (s.feedback || "").replace(/\|?completed/g, "").trim(),
-      s.is_completed ? "completed" : "",
+      withoutSetMarks(s.feedback),
+      s.is_completed ? "completed" : hasNotDoneMark(s.feedback) ? NOT_DONE_MARK : "",
     ]
       .filter(Boolean)
       .join("|") || null,
@@ -1302,7 +1322,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       const parent = sessMap.get(rs.id);
       if (!parent) continue;
       for (const [setId, st] of setMap.entries()) {
-        if (st.session_id !== rs.id || st.feedback?.includes("completed")) continue;
+        if (st.session_id !== rs.id || st.feedback?.includes("completed") || hasNotDoneMark(st.feedback)) continue;
         if (touchedAfter(setId, requestStartedAt)) continue;
         const derived = parent.status === "in_progress" ? false : undefined;
         if (st.is_completed !== derived) setMap.set(setId, { ...st, is_completed: derived });
@@ -1502,12 +1522,29 @@ export async function deleteCloudExercise(exerciseId: string): Promise<void> {
   }));
 }
 
-export async function upsertCloudSets(sets: SetItem[]): Promise<SetItem[]> {
+export async function upsertCloudSets(
+  sets: SetItem[],
+  parentSessions: WorkoutSession[] = []
+): Promise<SetItem[]> {
   if (sets.length === 0) return [];
+
+  // 進行中場次的未打勾組數只是計劃，不需標記；已完成場次的才是使用者刻意取消
+  const finishedIds = new Set(
+    [...(cachedSnapshot?.sessions || []), ...parentSessions]
+      .filter((s) => s.status === "completed")
+      .map((s) => s.id)
+  );
+  const markCompletion = (s: SetItem) =>
+    s.is_completed === false
+      ? [withoutSetMarks(s.feedback), finishedIds.has(s.session_id) ? NOT_DONE_MARK : ""]
+          .filter(Boolean)
+          .join("|") || undefined
+      : s.feedback;
 
   const uniqueSets = dedupeById(
     sets.map((s) => ({
       ...s,
+      feedback: markCompletion(s),
       exercise_id: resolveCanonicalExerciseId(s.exercise_id),
       sync_status: "synced" as const,
     }))
@@ -1663,7 +1700,7 @@ export async function importBackupToCloud(data: {
   }
 
   if (data.sets?.length) {
-    await upsertCloudSets(data.sets);
+    await upsertCloudSets(data.sets, data.sessions);
   }
 
   if (data.bigThree?.length) {

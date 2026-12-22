@@ -830,7 +830,7 @@ async function main() {
     };
     assert.equal(await stored({ is_completed: true, feedback: "completed" }), "completed");
     assert.equal(await stored({ is_completed: true, feedback: "太重|completed" }), "太重|completed");
-    assert.equal(await stored({ is_completed: false, feedback: "completed" }), null);
+    assert.equal(await stored({ is_completed: false, feedback: "completed" }), "not_done");
   });
 
   await test("deleting a session renumbers from fresh data and still succeeds if renumbering fails", async () => {
@@ -1104,6 +1104,69 @@ async function main() {
     await flush();
     assert.deepEqual(await shown(), [64]);
     assert.equal(gets("full").length, 1);
+  });
+
+  await test("unticking a set in a finished session survives a reload; legacy rows still count as done", async () => {
+    server.exercises.set("ex-bench", exerciseRow("ex-bench", "槓鈴臥推"));
+    server.sessions.set("s1", sessionRow("s1", "completed"));
+    server.sets.set("a", setRow("a", "s1", 1, { feedback: "剛好|completed" }));
+    server.sets.set("legacy", setRow("legacy", "s1", 2, { feedback: null }));
+    server.sessions.set("s2", sessionRow("s2", "in_progress"));
+    server.sets.set("p", setRow("p", "s2", 1));
+    const state = async (force = false) => {
+      const { sets } = await cloud.fetchCloudSnapshot(force);
+      return Object.fromEntries(sets.map((s) => [s.id, s.is_completed]));
+    };
+    const get = async (id: string) => (await cloud.fetchCloudSnapshot()).sets.find((s) => s.id === id)!;
+    assert.deepEqual(await state(), { a: true, legacy: undefined, p: false });
+
+    await cloud.upsertCloudSets([{ ...(await get("a")), is_completed: false, feedback: "剛好" }]);
+    assert.deepEqual(await state(true), { a: false, legacy: undefined, p: false }, "after reload");
+    const { feedback: unticked } = server.sets.get("a")!;
+    assert.ok(!unticked.includes("completed"), "older app versions must not read it as done");
+    // an unrelated change to the session must not flip it back
+    serverPut("sessions", { ...server.sessions.get("s1")! });
+    await cloud.refreshFromCloud(false);
+    assert.equal((await state()).a, false);
+
+    // editing keeps it unticked, ticking again leaves no trace of the marker
+    await cloud.upsertCloudSets([{ ...(await get("a")), weight_kg: 65 }]);
+    assert.equal((await state(true)).a, false);
+    await cloud.upsertCloudSets([{ ...(await get("a")), is_completed: true }]);
+    assert.equal(server.sets.get("a")!.feedback, "剛好|completed");
+    assert.equal((await state(true)).a, true);
+
+    // planned sets of a running session are stored as before, so finishing it keeps its old meaning
+    await cloud.upsertCloudSets([{ ...(await get("p")), weight_kg: 50 }]);
+    assert.equal(server.sets.get("p")!.feedback, null);
+    const s2 = (await cloud.fetchCloudSnapshot()).sessions.find((s) => s.id === "s2")!;
+    await cloud.upsertCloudSession({ ...s2, status: "completed" });
+    assert.equal((await state(true)).p, undefined);
+  });
+
+  await test("last menu comes from the latest finished session, not the one in progress", async () => {
+    const { getPreviousSessionTemplate } = await import("./crud");
+    seedBasic();
+    server.sessions.set("s9", sessionRow("s9", "in_progress", { date: "2026-12-02" }));
+    server.sets.set("n1", setRow("n1", "s9", 1, { feedback: "completed" }));
+    const template = (await getPreviousSessionTemplate("胸", "三健客"))!;
+    assert.equal(template.session.id, "s1");
+    assert.equal(template.sets.length, 2);
+    server.sessions.delete("s1");
+    await cloud.fetchCloudSnapshot(true);
+    assert.equal(await getPreviousSessionTemplate("胸"), null);
+  });
+
+  await test("connection errors are not TypeErrors, so the workout page queue does not multiply retries", async () => {
+    seedBasic();
+    const set = (await cloud.fetchCloudSnapshot()).sets[0];
+    networkDown = true;
+    calls = [];
+    await assert.rejects(
+      () => cloud.upsertCloudSets([set]),
+      (err: unknown) => err instanceof Error && !(err instanceof TypeError) && /網路/.test(err.message)
+    );
+    assert.equal(calls.length, 2);
   });
 
   Date.now = realDateNow;
