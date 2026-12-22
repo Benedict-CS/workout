@@ -79,6 +79,8 @@ const server = {
 type Call = { method: string; mode?: string; params: Record<string, string>; body?: any };
 let calls: Call[] = [];
 let networkDown = false;
+/** Number of upcoming requests that fail at the network level before reaching the server. */
+let dropRequests = 0;
 /** When set, delta responses are computed at request time but delivered only after the gate resolves. */
 let deltaGate: Promise<void> | null = null;
 /** Same idea for mode=full. */
@@ -96,6 +98,7 @@ function resetServer() {
   for (const m of Object.values(server)) m.clear();
   calls = [];
   networkDown = false;
+  dropRequests = 0;
   deltaGate = null;
   fullGate = null;
   postGates = [];
@@ -123,6 +126,10 @@ const since = (m: Map<string, Row>, sinceIso: string) =>
   const body = init?.body ? JSON.parse(init.body) : undefined;
   calls.push({ method, mode: params.mode, params, body });
 
+  if (dropRequests > 0) {
+    dropRequests--;
+    throw new TypeError("Failed to fetch");
+  }
   if (networkDown) throw new TypeError("Failed to fetch");
   assert.equal(url.pathname, "/api/cloud");
 
@@ -486,19 +493,19 @@ async function main() {
     nav.onLine = false;
     const snap = await cloud.fetchCloudSnapshot(false);
     assert.equal(snap, first, "returns cached snapshot instead of throwing");
-    assert.equal(gets("delta").length, 1, "delta was attempted");
+    assert.equal(gets("delta").length, 1, "delta was attempted once, no pointless retry while offline");
 
     // Actual behavior: network failure while navigator.onLine === true rethrows
     nav.onLine = true;
     advance(11_000);
-    await assert.rejects(() => cloud.fetchCloudSnapshot(false), /Failed to fetch/);
+    await assert.rejects(() => cloud.fetchCloudSnapshot(false), /網路/);
 
     // Offline when the daily full resync is due: keep showing the cached data
     nav.onLine = false;
     advance(25 * 60 * 60 * 1000);
     assert.equal((await cloud.fetchCloudSnapshot(false)).sets.length, first.sets.length);
     // An explicit forced fetch still reports the failure
-    await assert.rejects(() => cloud.fetchCloudSnapshot(true), /Failed to fetch/);
+    await assert.rejects(() => cloud.fetchCloudSnapshot(true), /網路/);
   });
 
   await test("6. session status change via delta re-derives set completion", async () => {
@@ -754,10 +761,36 @@ async function main() {
     seedBasic();
     await cloud.fetchCloudSnapshot(false);
     networkDown = true;
-    await assert.rejects(() => cloud.upsertCloudSets([localSet("st1", "s1", 1)]), /Failed to fetch/);
+    await assert.rejects(() => cloud.upsertCloudSets([localSet("st1", "s1", 1)]), /網路/);
     networkDown = false;
     await cloud.upsertCloudSets([localSet("st1", "s1", 1, { reps: 11 })]);
     assert.equal(server.sets.get("st1")!.reps, 11);
+  });
+
+  await test("a brief network drop is retried once, for reads and writes", async () => {
+    seedBasic();
+    dropRequests = 1;
+    await cloud.fetchCloudSnapshot(false);
+    dropRequests = 1;
+    await cloud.upsertCloudSets([localSet("st1", "s1", 1, { reps: 12 })]);
+    assert.equal(server.sets.get("st1")!.reps, 12);
+    assert.equal(server.sets.size, 2, "no duplicates");
+  });
+
+  await test("import is visible even if an older delta was in flight", async () => {
+    seedBasic();
+    const first = await cloud.fetchCloudSnapshot(false);
+    advance(11_000);
+    const { gate, release } = gated();
+    deltaGate = gate;
+    const older = cloud.refreshFromCloud(false);
+    await flush();
+    const importing = cloud.importBackupToCloud({ sessions: [{ ...first.sessions[0], id: "restored" }] });
+    await flush();
+    deltaGate = null;
+    release();
+    await Promise.all([older, importing]);
+    assert.ok((await cloud.fetchCloudSnapshot(false)).sessions.some((s) => s.id === "restored"));
   });
 
   await test("getting back our own write is not reported as a change; a real remote change is", async () => {
