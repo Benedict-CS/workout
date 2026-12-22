@@ -29,6 +29,12 @@ async function ensureBucket(supabase: SupabaseClient): Promise<void> {
   }
 }
 
+/** 檔名採台灣日期：排程在台灣週一 04:00 執行，用 UTC 日期會標成前一天 */
+export function backupFileName(now: Date): string {
+  const taipei = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+  return `backup-${taipei.toISOString().slice(0, 10)}.json`;
+}
+
 /** 匯出所有資料表（含已軟刪除列）為 JSON 上傳至私有 Storage bucket，並只保留最近 BACKUP_KEEP_COUNT 份 */
 export async function runFullBackup(supabase: SupabaseClient, now = new Date()) {
   await ensureBucket(supabase);
@@ -36,8 +42,13 @@ export async function runFullBackup(supabase: SupabaseClient, now = new Date()) 
   const tables: Record<string, any[]> = {};
   for (const t of TABLES) tables[t] = await fetchWholeTable(supabase, t);
 
+  // 讀到空資料代表資料庫或權限異常：中止，避免空備份逐週把舊的好備份擠掉
+  if (tables.workout_sessions.length === 0 || tables.workout_sets.length === 0) {
+    throw new Error("Backup aborted: workout tables returned no rows");
+  }
+
   const payload = JSON.stringify({ exportedAt: now.toISOString(), version: 1, tables });
-  const fileName = `backup-${now.toISOString().slice(0, 10)}.json`;
+  const fileName = backupFileName(now);
   const { error: uploadError } = await supabase.storage
     .from(BACKUP_BUCKET)
     .upload(fileName, new Blob([payload], { type: "application/json" }), {
@@ -52,7 +63,11 @@ export async function runFullBackup(supabase: SupabaseClient, now = new Date()) 
   if (listError) throw new Error(`List backups failed: ${listError.message}`);
   const backups = (files || []).filter((f) => /^backup-\d{4}-\d{2}-\d{2}\.json$/.test(f.name));
   const stale = backups.slice(BACKUP_KEEP_COUNT).map((f) => f.name);
-  if (stale.length > 0) await supabase.storage.from(BACKUP_BUCKET).remove(stale);
+  if (stale.length > 0) {
+    const { error: removeError } = await supabase.storage.from(BACKUP_BUCKET).remove(stale);
+    // 新備份已成功，清理失敗只記錄，下週會再清一次
+    if (removeError) console.warn(`[weekly-backup] prune failed: ${removeError.message}`);
+  }
 
   return {
     fileName,

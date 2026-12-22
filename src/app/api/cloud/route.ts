@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAuthenticatedUser } from "@/lib/server/auth";
 import { getSupabaseAdmin } from "@/lib/server/supabaseAdmin";
+import { BadRequestError, readId, readIds, readJsonBody, readRows } from "@/lib/server/cloudRequest";
 
 const PAGE_SIZE = 1000;
 
@@ -58,14 +59,6 @@ const REQUIRED_EXERCISES = [
  */
 function stampServerTime<T extends Record<string, any>>(rows: T[], nowIso: string): T[] {
   return rows.map((r) => ({ ...r, updated_at: nowIso }));
-}
-
-function dedupeById<T extends { id: string }>(items: T[]): T[] {
-  const map = new Map<string, T>();
-  for (const item of items) {
-    if (item?.id) map.set(item.id, item);
-  }
-  return Array.from(map.values());
 }
 
 async function fetchAllPages(
@@ -138,7 +131,10 @@ async function ensureExercisesExist(
     .filter((item): item is (typeof REQUIRED_EXERCISES)[number] => Boolean(item));
 
   if (missing.length > 0) {
-    await supabase.from("exercises").upsert(missing, { onConflict: "id" });
+    // 只補真的不存在的動作，不覆寫使用者已調整過的設定（例如常用標記）
+    await supabase
+      .from("exercises")
+      .upsert(missing, { onConflict: "id", ignoreDuplicates: true });
   }
 }
 
@@ -218,8 +214,8 @@ export async function GET(req: Request) {
       rawExercises,
       rawSets,
       rawBigThree,
-      { count: bwMetaCount },
-      { count: inbodyMetaCount },
+      { count: bwMetaCount, error: bwMetaError },
+      { count: inbodyMetaCount, error: inbodyMetaError },
     ] = await Promise.all([
       fetchAllPages(
         supabase,
@@ -268,8 +264,9 @@ export async function GET(req: Request) {
         rawExercises,
         rawSets,
         rawBigThree,
-        hasBwMeta: (bwMetaCount ?? 0) > 0,
-        hasInbodyMeta: (inbodyMetaCount ?? 0) > 0,
+        // 計數查詢失敗時當作「已有資料」，否則前端會誤以為雲端全空而重新灌入初始種子
+        hasBwMeta: Boolean(bwMetaError) || (bwMetaCount ?? 0) > 0,
+        hasInbodyMeta: Boolean(inbodyMetaError) || (inbodyMetaCount ?? 0) > 0,
       },
       { headers: { "Cache-Control": "no-store" } }
     );
@@ -291,26 +288,25 @@ export async function POST(req: Request) {
   }
 
   try {
+    const body = await readJsonBody(req);
+    const action = body.action as string;
     const supabase = getSupabaseAdmin();
-    const body = await req.json();
-    const action = body?.action as string;
     const now = new Date().toISOString();
 
     switch (action) {
       case "upsert_sessions": {
-        const rows = stampServerTime(dedupeById((body.rows || []) as any[]), now);
+        const rows = stampServerTime(readRows(body), now);
         for (let i = 0; i < rows.length; i += 150) {
           const { error } = await supabase
             .from("workout_sessions")
             .upsert(rows.slice(i, i + 150), { onConflict: "id" });
           if (error) throw new Error(error.message);
         }
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       case "delete_session": {
-        const sessionId = body.sessionId as string;
-        if (!sessionId) throw new Error("Missing sessionId");
+        const sessionId = readId(body.sessionId);
         const { error: setsErr } = await supabase
           .from("workout_sets")
           .update({ deleted_at: now, updated_at: now })
@@ -321,33 +317,32 @@ export async function POST(req: Request) {
           .update({ deleted_at: now, updated_at: now })
           .eq("id", sessionId);
         if (sessErr) throw new Error(sessErr.message);
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       case "upsert_exercises": {
-        const rows = stampServerTime(dedupeById((body.rows || []) as any[]), now);
+        const rows = stampServerTime(readRows(body), now);
         for (let i = 0; i < rows.length; i += 150) {
           const { error } = await supabase
             .from("exercises")
             .upsert(rows.slice(i, i + 150), { onConflict: "id" });
           if (error) throw new Error(error.message);
         }
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       case "delete_exercise": {
-        const id = body.id as string;
-        if (!id) throw new Error("Missing exercise id");
+        const id = readId(body.id);
         const { error } = await supabase
           .from("exercises")
           .update({ deleted_at: now, updated_at: now })
           .eq("id", id);
         if (error) throw new Error(error.message);
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       case "upsert_sets": {
-        const rows = stampServerTime(dedupeById((body.rows || []) as any[]), now);
+        const rows = stampServerTime(readRows(body), now);
         let ensuredExercises = false;
         for (let i = 0; i < rows.length; i += 150) {
           const chunk = rows.slice(i, i + 150);
@@ -373,11 +368,11 @@ export async function POST(req: Request) {
             }
           }
         }
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       case "delete_sets": {
-        const ids = (body.ids || []) as string[];
+        const ids = readIds(body);
         for (let i = 0; i < ids.length; i += 150) {
           const { error } = await supabase
             .from("workout_sets")
@@ -385,17 +380,17 @@ export async function POST(req: Request) {
             .in("id", ids.slice(i, i + 150));
           if (error) throw new Error(error.message);
         }
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       case "upsert_big_three": {
-        if (!body.row) throw new Error("Missing big_three row");
+        readId(body.row?.id);
         const row = { ...body.row, updated_at: now };
         const { error } = await supabase
           .from("big_three_records")
           .upsert(row, { onConflict: "id" });
         if (error) throw new Error(error.message);
-        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json({ ok: true, updated_at: now }, { headers: { "Cache-Control": "no-store" } });
       }
 
       default:
@@ -405,6 +400,12 @@ export async function POST(req: Request) {
         );
     }
   } catch (err: any) {
+    if (err instanceof BadRequestError) {
+      return NextResponse.json(
+        { error: err.message },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     return NextResponse.json(
       { error: err?.message || "寫入雲端資料失敗" },
       { status: 500, headers: { "Cache-Control": "no-store" } }
