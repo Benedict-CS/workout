@@ -36,7 +36,7 @@
   - 一啟動就直接顯示大字 Bar，不做縮小／展開切換模式。
   - 微調按鈕對稱：只有 **`-30` 與 `+30`**（不要 `+60`）。
   - 歸零時切換為翡翠綠高亮「休息結束！出擊下一組保持節奏 💪」＋「開始下一組」按鈕，點擊即關閉；搭配 Web Audio 雙音叮咚與原生震動（`navigator.vibrate`）。
-- **打勾完成一組／新增一組後：直接自動開始 2:30（150 秒）休息倒數**（目前程式行為；若已有計時中則不重啟）。不再跳出需要再點一次的「開始休息 2:30」提示氣泡，也沒有 `60s` 按鈕。（舊規範曾寫「提示氣泡永久停留、需點擊才開始」，已被現行程式取代。）
+- **打勾完成一組／新增一組後：直接自動開始休息倒數**，秒數依動作決定（`workout-utils.ts`）：孤立／小肌群 90 秒、大重量複合動作 180 秒、其餘 150 秒（目前程式行為；若已有計時中則不重啟）。不再跳出需要再點一次的「開始休息」提示氣泡，也沒有 `60s` 按鈕。（舊規範曾寫「提示氣泡永久停留、需點擊才開始」，已被現行程式取代。）
 
 ## 3. 資料架構：全雲端單一來源（NO Local DB）
 
@@ -96,17 +96,23 @@
 - 以 `AuthGuard` 守衛全站。帳密**只**存在 Vercel 環境變數 `WORKOUT_USERNAME` / `WORKOUT_PASSWORD`（本機放 `.env.local`）；**嚴禁**寫進程式碼、文件或 commit；環境變數未設定時伺服器一律拒絕登入。GitHub repo `Benedict-CS/workout` 為 **public**。
 - 帳密比對為定長雜湊後 constant-time 比較；錯誤訊息不區分帳號或密碼錯。
 - 登入失敗鎖定（`src/lib/server/loginThrottle.ts`）：同 IP 15 分鐘內失敗 5 次鎖 15 分鐘（429），狀態在伺服器實例記憶體，僅為第二層防護；另有 Vercel Firewall 規則 `login-rate-limit`（`POST /api/auth/login` 每 IP 每小時 10 次）。
-- 登入狀態：勾選「記住此裝置」用 localStorage，否則 sessionStorage。
+- 登入狀態：憑證是 HttpOnly cookie（`workout_session`，HMAC 簽章）；勾選「記住此裝置」為 30 天，否則為瀏覽器工作階段（最長 24 小時）。localStorage 的 `workout_auth_ok_v1` 只是「先顯示畫面」的提示，不是憑證。登出必須由伺服器清除 cookie，請求失敗時維持登入並告知使用者。
 
 ## 9. PWA、iOS 安全區與快取
 
 - 頂部元素須有 `pt-[max(...,env(safe-area-inset-top))]`（避開瀏海／動態島）；底部浮動元素須有 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`（避開 Home Bar）。
-- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v24`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
+- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v25`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
+- **離線行為**：離線只能瀏覽（畫面來自 SW 的 HTML／靜態檔，資料來自 `cloud.ts` 的唯讀快取），寫入一律需要連線。文案不得宣稱「離線紀錄」。
+- **安全更新**：新 HTML 只在它引用的靜態檔全部到齊後才寫入快取；抓不到新版時沿用舊版離線頁，連首頁都沒有就不啟用新版。最近 3 個訓練頁會一起帶到新版。行為由 `src/lib/service-worker.test.ts` 驗證。
+- 新版啟用後自動重新整理，但訓練頁、輸入中、彈窗開啟或 `aria-busy="true"`（匯入／匯出中）時延後，等使用者離開 App 再套用。長時間執行的操作請標 `aria-busy`。
+- 弱訊號：整頁導覽 3 秒、頁面內切換（RSC）5 秒逾時後改用離線頁。
+- 頂部狀態：綠點＝已同步、「未同步」＝雲端讀取失敗（點擊重試）、「離線」＝沒有網路；狀態來源 `src/lib/sync-status.ts`。
 - SW 只快取 HTML 導覽、Next 靜態檔與圖示；API、RSC、其他資料請求不快取。預快取逐項 fetch（單項失敗不拖垮整批）。`src/app/layout.tsx` 註冊用 `updateViaCache: 'none'` 並呼叫 `reg.update()`；`next.config.ts` 讓 `/sw.js` 為 `no-cache, no-store, must-revalidate`。
 
 ## 10. 驗證與部署
 
-- 每次修改後在本地確認：`npx tsc --noEmit`、`npm run lint`、`npm test`（`workout-blocks.test.ts` + `cloud-sync.test.ts`）、`npm run build` 皆 0 錯誤。
+- 每次修改後在本地確認：`npx tsc --noEmit`、`npm run lint`、`npm test`（測試清單見 `package.json`）、`npm run build` 皆 0 錯誤。
 - 部署：已驗證 push `master` 會自動部署到 Vercel Production（約 30 秒，`vercel ls` 可見）；不需要手動 `npm run deploy`（僅作備援）。部署完成以 `npx vercel inspect <url>` 的 `status: Ready` 為準，並以 HTTP 請求確認線上回應。
 - Vercel 啟用 `vercel_authentication`：匿名 `curl` 回 302 到 SSO 代表有保護，不代表部署失敗；**不要為了測試而關閉 SSO**，也不要把 Automation Protection Bypass secret 寫進 Git。
+- 兩種 JSON 備份不可混用：設定頁「匯出 JSON 備份」（`sessions`／`sets`）可在設定頁還原；每週自動備份（`tables.*`，資料庫原始列）不能，設定頁會辨識並提示。
 - 專案根目錄不要再新增 AI 規則文件；新規則補在本文件。

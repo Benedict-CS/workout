@@ -13,6 +13,7 @@
 
 1. **全雲端單一來源 (Cloud-Only, Supabase)**
    * 所有資料直接讀寫 Supabase（經 `/api/cloud`），手機與電腦永遠一致；不使用本地 IndexedDB／離線雙軌同步（詳見 WORKOUT_RULES.md 第 3 節）。
+   * 可安裝為 PWA；沒有訊號時仍能開啟並瀏覽既有紀錄，新增與修改需要連線。
 
 2. **符合真實重訓的靈活組數型態 (Real-World Set Logging)**
    * **正式組 (Normal)**：重量 × 次數（自動計算 1RM 與總量）。
@@ -36,9 +37,9 @@
 
 ## 🛠 技術棧 (Tech Stack)
 
-* **前端框架**：[Next.js 15/16](https://nextjs.org/) (App Router) + [React 19](https://react.dev/)
+* **前端框架**：[Next.js 16](https://nextjs.org/) (App Router) + [React 19](https://react.dev/)
 * **樣式系統**：[Tailwind CSS v4](https://tailwindcss.com/)
-* **雲端資料庫與驗證**：[Supabase](https://supabase.com/) (PostgreSQL + RLS 安全政策)
+* **雲端資料庫與驗證**：[Supabase](https://supabase.com/) (PostgreSQL；只由伺服器端 `/api/cloud` 存取)
 * **圖表與視覺化**：原生 React SVG（`NativeCharts.tsx`，禁用 Recharts）
 * **圖標庫**：[Lucide React](https://lucide.dev/)
 * **部署平台**：[Vercel](https://vercel.com/)
@@ -49,30 +50,35 @@
 
 ```text
 workout/
+├── public/
+│   ├── sw.js                  # Service Worker（離線開啟、安全更新）
+│   ├── manifest.json          # PWA 設定
+│   └── icons/
 ├── src/
 │   ├── app/
-│   │   ├── layout.tsx         # 響應式 App 外框與手機底部導航
-│   │   ├── page.tsx           # 首頁總覽 (三項 PR、月頻率、近期日誌)
-│   │   ├── workout/
-│   │   │   ├── new/page.tsx   # 新增訓練場次 (部位、日期)
-│   │   │   └── [id]/page.tsx  # 單場訓練記組 (幽靈對比、休補/遞減)
-│   │   ├── history/page.tsx   # 歷史訓練總表 (月份篩選、搜尋)
-│   │   ├── exercises/page.tsx # 動作庫與 1RM 最佳紀錄
-│   │   └── settings/page.tsx  # Supabase 雲端設定與 JSON 備份
-│   ├── lib/
-│   │   ├── types.ts           # 完整 TypeScript 型別定義
-│   │   ├── parser/            # Markdown 訓練日誌自動解析核心
-│   │   └── db/
-│   │       ├── schema.ts      # 舊版 Dexie 定義（遺留，勿擴充）
-│   │       ├── crud.ts        # 資料庫查詢與 1RM 計算
-│   │       ├── seed.ts        # 初始資料自動預載機制
-│   │       └── seed-data.json # 歷史日誌種子資料
-├── supabase/
-│   └── migrations/
-│       └── 001_init.sql       # Supabase 雲端 PostgreSQL 結構與 RLS
-├── scripts/
-│   └── import-markdown.ts     # Markdown 日誌批次匯入腳本
-└── package.json
+│   │   ├── layout.tsx         # App 外框、Service Worker 註冊
+│   │   ├── page.tsx           # 首頁（開始／繼續訓練、本週節奏、月份日誌）
+│   │   ├── workout/new/       # 新增訓練場次
+│   │   ├── workout/[id]/      # 單場訓練記組
+│   │   ├── history/           # 歷史月曆
+│   │   ├── analytics/         # 訓練分析
+│   │   ├── exercises/         # 動作庫
+│   │   ├── settings/          # 登出、動作庫入口、備份匯出與還原
+│   │   └── api/               # auth（登入）、cloud（資料讀寫）、backup/weekly（每週備份）
+│   ├── components/            # 導覽、頂部狀態、休息計時器、訓練頁元件、原生 SVG 圖表
+│   ├── contexts/AuthContext.tsx
+│   ├── hooks/                 # 跨頁共用 hook
+│   └── lib/
+│       ├── db/cloud.ts        # 雲端讀寫與唯讀快取（主要資料層）
+│       ├── db/crud.ts         # 查詢與計算
+│       ├── db/schema.ts、seed.ts  # 舊版 Dexie 遺留，勿擴充
+│       ├── server/            # 伺服器端驗證、登入鎖定、備份
+│       ├── sync-status.ts     # 頂部同步狀態
+│       ├── parser/            # Markdown 日誌解析
+│       └── *.test.ts          # npm test
+├── supabase/migrations/       # 資料庫結構
+├── scripts/                   # 一次性資料整理腳本（歷史用途）
+└── vercel.json                # 區域與每週備份排程
 ```
 
 ---
@@ -84,35 +90,34 @@ workout/
 npm install
 ```
 
-### 2. 啟動開發伺服器
+### 2. 設定環境變數
+複製 `.env.example` 為 `.env.local` 並填入 Supabase 與登入設定（不要 commit）。未設定登入帳密時，伺服器會拒絕所有登入。
+
+### 3. 啟動開發伺服器
 ```bash
 npm run dev
 ```
-瀏覽器開啟 [http://localhost:3000](http://localhost:3000) 即可使用。初次啟動時，系統會自動預載過去 5 個月的歷史訓練資料。
+瀏覽器開啟 [http://localhost:3000](http://localhost:3000)。
 
-### 3. 重新解析與匯入 Markdown 日誌
-若有新的 Markdown 格式日誌，可執行：
+### 4. 驗證
 ```bash
-npm run import-data
+npm test && npx tsc --noEmit && npm run lint && npm run build
 ```
+
+### 5. 匯入 Markdown 日誌
+在 App 的「設定 → 從檔案還原」選擇 `.md` 檔；雲端已有的訓練會自動略過。
 
 ---
 
 ## ☁️ 雲端配置與部署 (Supabase & Vercel)
 
-### 1. Supabase 資料庫設定
-1. 在 [Supabase](https://supabase.com/) 建立新專案（免費版支援 2 個獨立專案）。
-2. 在 **SQL Editor** 貼上並執行 `supabase/migrations/001_init.sql`。
-3. 取得 **Project URL** 與 **anon public key**，填入專案的 `.env.local` 或在網頁「設定」中填入。
+### 1. Supabase
+1. 在 [Supabase](https://supabase.com/) 建立專案。
+2. 在 **SQL Editor** 依序執行 `supabase/migrations/` 內的檔案。
+3. 將連線資訊填入 `.env.local`（本機）與 Vercel 環境變數（正式站）。
 
-### 2. Vercel 部署
-```bash
-# 登入 Vercel CLI (若未登入)
-npx vercel login
-
-# 一鍵部署生產版本
-npm run deploy
-```
+### 2. Vercel
+推送到 `master` 會自動部署到正式站，不需要手動部署；`npm run deploy` 僅作備援。
 
 ---
 
