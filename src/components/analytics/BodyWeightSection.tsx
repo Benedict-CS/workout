@@ -29,6 +29,7 @@ export function BodyWeightSection({
   const [newMuscleValue, setNewMuscleValue] = useState("");
   const [bwMetricTab, setBwMetricTab] = useState<"weight" | "fat">("weight");
   const [bwRange, setBwRange] = useState<"all" | "90d" | "30d">("all");
+  const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
   const [bwSaving, setBwSaving] = useState(false);
   const [showBwList, setShowBwList] = useState(false);
 
@@ -113,12 +114,38 @@ export function BodyWeightSection({
     }
   }
 
+  // 手動紀錄只是蓋過同一天的匯入紀錄，並沒有刪掉它；刪除手動紀錄後匯入值會重新出現，
+  // 因此立即重新讀取一次並告知使用者，而不是等到下次全量同步才突然冒出來
   async function handleDeleteBodyWeight(record: BodyWeightRecord) {
-    if (!confirm(`確定刪除 ${record.date}（${record.weight_kg} kg）的體重紀錄？`)) return;
+    const isManual = record.source === "manual";
+    if (
+      !confirm(
+        `確定刪除 ${record.date}（${record.weight_kg} kg）的體重紀錄？` +
+          (isManual ? "\n若同一天另有匯入的紀錄，刪除後會改為顯示匯入值。" : "")
+      )
+    )
+      return;
+    setDeleteNotice(null);
     try {
       await deleteCloudBodyWeight(record.id);
     } catch (err: any) {
       alert(`雲端刪除體重失敗：${err?.message || err}`);
+      return;
+    }
+    if (!isManual) {
+      setDeleteNotice(`已刪除 ${record.date} 的體重紀錄`);
+      return;
+    }
+    try {
+      const restored = (await fetchCloudSnapshot(true)).bodyWeights.find((b) => b.date === record.date);
+      window.dispatchEvent(new CustomEvent("workout:data_changed"));
+      setDeleteNotice(
+        restored
+          ? `已刪除手動紀錄，${record.date} 改為顯示原本的匯入值 ${restored.weight_kg} kg`
+          : `已刪除 ${record.date} 的體重紀錄`
+      );
+    } catch {
+      setDeleteNotice(`已刪除 ${record.date} 的手動紀錄；若當天另有匯入值，下次同步後會顯示`);
     }
   }
 
@@ -340,6 +367,12 @@ export function BodyWeightSection({
         </button>
       </div>
 
+      {deleteNotice && (
+        <p role="status" className="text-xs text-cyan-200 bg-cyan-500/10 border border-cyan-500/30 rounded-xl px-3 py-2">
+          {deleteNotice}
+        </p>
+      )}
+
       {showBwList && (
         <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1 border-t border-[#262b3d]/40 pt-2">
           {bodyWeights.slice().reverse().map((b) => (
@@ -350,6 +383,9 @@ export function BodyWeightSection({
               <div className="flex items-center gap-2">
                 <span className="font-mono text-gray-300 text-[11px]">{b.date}</span>
                 <span className="font-bold text-white">{b.weight_kg} kg</span>
+                {b.source && (
+                  <span className="text-[11px] text-gray-400">{b.source === "manual" ? "手動" : "匯入"}</span>
+                )}
               </div>
               <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1">
                 {typeof b.body_fat_pct === "number" && (
