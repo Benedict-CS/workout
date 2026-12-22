@@ -1055,7 +1055,7 @@ export default function HomePage() {
                             <button
                               type="button"
                               onClick={(e) => handleCopy(e, sess, "text")}
-                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-cyan-400 min-h-11 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-cyan-500/40 transition-colors cursor-pointer active:scale-95"
+                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-cyan-400 min-h-11 px-2 whitespace-nowrap rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-cyan-500/40 transition-colors cursor-pointer active:scale-95"
                               title="複製簡潔純文字"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
@@ -1065,7 +1065,7 @@ export default function HomePage() {
                             <button
                               type="button"
                               onClick={(e) => handleCopy(e, sess, "markdown")}
-                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-emerald-400 min-h-11 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-emerald-500/40 transition-colors cursor-pointer active:scale-95"
+                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-emerald-400 min-h-11 px-2 whitespace-nowrap rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-emerald-500/40 transition-colors cursor-pointer active:scale-95"
                               title="複製完整 Markdown"
                             >
                               <Copy className="w-3.5 h-3.5" />
@@ -1075,7 +1075,7 @@ export default function HomePage() {
                             <button
                               type="button"
                               onClick={(e) => handleDeleteSession(e, sess)}
-                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-red-400 min-h-11 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-red-500/40 transition-colors cursor-pointer active:scale-95"
+                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-red-400 min-h-11 px-2 whitespace-nowrap rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-red-500/40 transition-colors cursor-pointer active:scale-95"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>刪除</span>
