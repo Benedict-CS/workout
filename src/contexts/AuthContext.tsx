@@ -12,11 +12,14 @@ interface AuthContextType {
     password: string,
     remember?: boolean
   ) => Promise<{ success: boolean; error?: string }>;
-  logout: () => Promise<void>;
+  /** 伺服器確認登出才回傳 true；失敗時維持登入狀態 */
+  logout: () => Promise<boolean>;
 }
 
 const LEGACY_STORAGE_KEYS = ["workout_auth_user", "workout_auth_token", "workout_auth_remember"];
 const AUTH_HINT_KEY = "workout_auth_ok_v1";
+// 弱訊號時驗證請求可能一直掛著，逾時就先顯示登入畫面，不卡在載入中
+const AUTH_CHECK_TIMEOUT_MS = 12_000;
 
 function clearLegacyAuthStorage() {
   try {
@@ -46,7 +49,7 @@ const AuthContext = createContext<AuthContextType>({
   isLoading: true,
   user: null,
   login: async () => ({ success: false }),
-  logout: async () => {},
+  logout: async () => false,
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -58,6 +61,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // 初始化向伺服器驗證 HttpOnly session cookie (有既有登入提示時先並發渲染頁面，避免串行等待)
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), AUTH_CHECK_TIMEOUT_MS);
     clearLegacyAuthStorage();
 
     try {
@@ -73,6 +78,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch("/api/auth/me", {
           credentials: "include",
           cache: "no-store",
+          signal: controller.signal,
         });
         if (res.status === 401) {
           if (!cancelled) {
@@ -107,6 +113,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } finally {
+        clearTimeout(timer);
         if (!cancelled) {
           setIsLoading(false);
         }
@@ -128,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       window.removeEventListener("workout:unauthorized", handleUnauthorized);
     };
   }, []);
@@ -173,13 +181,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    // 登入憑證是 HttpOnly cookie，只有伺服器能清除：請求失敗時不可假裝已登出，
+    // 否則重新整理就會自動登入回來
     try {
-      await fetch("/api/auth/logout", {
-        method: "POST",
-        credentials: "include",
-      });
+      const res = await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+      if (!res.ok) return false;
     } catch {
-      // 忽略網路錯誤，仍清除前端狀態
+      return false;
     }
 
     clearLegacyAuthStorage();
@@ -189,6 +197,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       setIsAuthenticated(false);
     });
+    return true;
   };
 
   return (

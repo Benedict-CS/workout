@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Workout - 力量訓練日誌",
   "short_name": "Workout",
-  "description": "專業力量訓練離線記錄 App，支援漸進式超負荷、休補暫停與歷史對比",
+  "description": "個人力量訓練日誌：快速記組、組間休息計時與歷史對比",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -38,6 +38,31 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "lang": "zh-TW",
+  "shortcuts": [
+    {
+      "name": "開新訓練",
+      "url": "/workout/new",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "歷史月曆",
+      "url": "/history",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

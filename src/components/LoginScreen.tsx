@@ -65,7 +65,7 @@ export function LoginScreen() {
 
         {/* 錯誤警告橫幅 */}
         {error && (
-          <div className="flex items-center gap-2 p-3 bg-red-500/15 border border-red-500/40 rounded-xl text-red-300 text-xs font-semibold animate-in shake duration-200">
+          <div role="alert" className="flex items-center gap-2 p-3 bg-red-500/15 border border-red-500/40 rounded-xl text-red-300 text-sm font-semibold">
             <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
             <span>{error}</span>
           </div>
@@ -75,33 +75,40 @@ export function LoginScreen() {
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* 帳號欄位 */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-gray-300 tracking-wide">
-              帳號 (Username)
+            <label htmlFor="login-username" className="block text-xs font-bold text-gray-300 tracking-wide">
+              帳號
             </label>
             <div className="relative flex items-center">
               <User className="absolute left-3.5 w-4 h-4 text-gray-400 pointer-events-none" />
               <input
+                id="login-username"
+                name="username"
                 type="text"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={username}
                 onChange={(e) => {
                   setUsername(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="請輸入帳號 (Benedict)"
+                placeholder="請輸入帳號"
                 autoComplete="username"
-                className="w-full bg-[#181b26] border border-[#262b3d] hover:border-gray-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/50 rounded-xl py-2.5 pl-10 pr-3.5 text-sm text-gray-100 placeholder-gray-500 outline-none transition-all"
+                className="w-full bg-[#181b26] border border-[#262b3d] hover:border-gray-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/50 rounded-xl py-3 pl-10 pr-3.5 text-sm text-gray-100 placeholder-gray-500 outline-none transition-all"
               />
             </div>
           </div>
 
           {/* 密碼欄位 */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-gray-300 tracking-wide">
-              密碼 (Password)
+            <label htmlFor="login-password" className="block text-xs font-bold text-gray-300 tracking-wide">
+              密碼
             </label>
             <div className="relative flex items-center">
               <Lock className="absolute left-3.5 w-4 h-4 text-gray-400 pointer-events-none" />
               <input
+                id="login-password"
+                name="password"
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => {
@@ -110,12 +117,13 @@ export function LoginScreen() {
                 }}
                 placeholder="請輸入密碼"
                 autoComplete="current-password"
-                className="w-full bg-[#181b26] border border-[#262b3d] hover:border-gray-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/50 rounded-xl py-2.5 pl-10 pr-10 text-sm text-gray-100 placeholder-gray-500 outline-none transition-all font-mono tracking-wider"
+                className="w-full bg-[#181b26] border border-[#262b3d] hover:border-gray-600 focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400/50 rounded-xl py-3 pl-10 pr-12 text-sm text-gray-100 placeholder-gray-500 outline-none transition-all font-mono tracking-wider"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 p-1 text-gray-400 hover:text-gray-200 transition-colors cursor-pointer"
+                className="absolute right-0.5 w-11 h-11 flex items-center justify-center text-gray-400 hover:text-gray-200 transition-colors cursor-pointer"
+                aria-label={showPassword ? "隱藏密碼" : "顯示密碼"}
                 title={showPassword ? "隱藏密碼" : "顯示密碼"}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -124,15 +132,15 @@ export function LoginScreen() {
           </div>
 
           {/* 記住登入狀態核取方塊 */}
-          <div className="flex items-center justify-between pt-1">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
+          <div className="flex items-center justify-between">
+            <label className="flex items-center gap-2.5 min-h-11 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={remember}
                 onChange={(e) => setRemember(e.target.checked)}
-                className="w-4 h-4 rounded border-[#262b3d] bg-[#181b26] text-emerald-500 focus:ring-0 focus:ring-offset-0 cursor-pointer accent-emerald-500"
+                className="w-5 h-5 rounded border-[#262b3d] bg-[#181b26] text-emerald-500 focus:ring-0 focus:ring-offset-0 cursor-pointer accent-emerald-500"
               />
-              <span className="text-xs text-gray-400 hover:text-gray-300">
+              <span className="text-sm text-gray-300">
                 記住此裝置登入狀態
               </span>
             </label>
@@ -142,10 +150,14 @@ export function LoginScreen() {
           <button
             type="submit"
             disabled={isSubmitting}
-            className="w-full mt-2 flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black shadow-[0_0_20px_rgba(16,185,129,0.35)] hover:shadow-[0_0_25px_rgba(16,185,129,0.5)] active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer"
+            aria-busy={isSubmitting}
+            className="w-full min-h-12 flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black shadow-[0_0_20px_rgba(16,185,129,0.35)] hover:shadow-[0_0_25px_rgba(16,185,129,0.5)] active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer"
           >
             {isSubmitting ? (
-              <span className="inline-block w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
+              <>
+                <span className="inline-block w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
+                <span>登入中...</span>
+              </>
             ) : (
               <>
                 <span>登入系統</span>
@@ -158,7 +170,7 @@ export function LoginScreen() {
         {/* 底部提示 */}
         <div className="pt-2 border-t border-[#262b3d]/60 text-center">
           <p className="text-[11px] text-gray-400">
-            僅供授權使用者存取 • 離線支援與雲端同步
+            僅供授權使用者存取
           </p>
         </div>
       </div>

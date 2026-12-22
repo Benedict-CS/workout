@@ -1,179 +1,110 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
   CalendarDays,
-  Plus,
-  TrendingUp,
-  Settings,
-  Play,
   Dumbbell,
+  Play,
+  Plus,
+  Settings,
+  TrendingUp,
+  type LucideIcon,
 } from "lucide-react";
-import { getActiveInProgressSession } from "@/lib/db/cloud";
+import { useActiveSessionId } from "@/hooks/useActiveSession";
+
+function NavItem({
+  href,
+  label,
+  icon: Icon,
+  active,
+}: {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  active: boolean;
+}) {
+  return (
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={`flex flex-col items-center justify-center gap-1 min-h-12 py-1.5 px-1 sm:px-2.5 rounded-xl transition-colors duration-200 active:scale-95 whitespace-nowrap min-w-0 border ${
+        active
+          ? "text-emerald-400 font-black bg-emerald-500/10 border-emerald-500/25"
+          : "text-gray-400 hover:text-gray-200 border-transparent"
+      }`}
+    >
+      <Icon className={`w-5 h-5 shrink-0 ${active ? "stroke-[2.5]" : ""}`} />
+      <span className="text-[11px] sm:text-xs leading-tight">{label}</span>
+    </Link>
+  );
+}
 
 export function BottomNav() {
   const pathname = usePathname();
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const activeSessionId = useActiveSessionId();
 
-  const isHome = pathname === "/";
-  const isHistory = pathname === "/history";
-  const isNew = pathname === "/workout/new";
-  const isAnalytics = pathname === "/analytics";
   const isExercises = pathname.startsWith("/exercises");
-  const isSettings = pathname === "/settings" || isExercises;
-  const isCurrentWorkout = pathname.startsWith("/workout/") && pathname !== "/workout/new";
+  // 只有正在看「進行中那場」才算訓練中；翻閱已完成的舊訓練時，中間按鈕仍可繼續或開新訓練
+  const isInActiveWorkout = !!activeSessionId && pathname === `/workout/${activeSessionId}`;
+  const hasOngoingWorkout = !!activeSessionId && !isInActiveWorkout;
 
-  useEffect(() => {
-    function checkActive() {
-      getActiveInProgressSession()
-        .then((sess) => {
-          if (sess && !sess.deleted_at && sess.status === "in_progress") {
-            setActiveSessionId(sess.id);
-            try {
-              localStorage.setItem("active_workout_session_id", sess.id);
-              localStorage.setItem("active_workout_session_title", sess.display_title);
-            } catch {}
-          } else {
-            try {
-              localStorage.removeItem("active_workout_session_id");
-              localStorage.removeItem("active_workout_session_title");
-            } catch {}
-            setActiveSessionId(null);
-          }
-        })
-        .catch(() => {});
-    }
-
-    checkActive();
-    window.addEventListener("storage", checkActive);
-    window.addEventListener("workout_session_update", checkActive);
-    window.addEventListener("workout:data_changed", checkActive);
-    return () => {
-      window.removeEventListener("storage", checkActive);
-      window.removeEventListener("workout_session_update", checkActive);
-      window.removeEventListener("workout:data_changed", checkActive);
-    };
-  }, [pathname]);
-
-  const centerHref = isCurrentWorkout
-    ? pathname
-    : activeSessionId
-    ? `/workout/${activeSessionId}`
-    : "/workout/new";
-
-  const hasOngoingWorkout = !isCurrentWorkout && !!activeSessionId;
+  const center = isInActiveWorkout
+    ? { href: pathname, label: "訓練中", Icon: Dumbbell }
+    : hasOngoingWorkout
+    ? { href: `/workout/${activeSessionId}`, label: "繼續訓練", Icon: Play }
+    : { href: "/workout/new", label: "開新訓練", Icon: Plus };
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0b0d14]/90 backdrop-blur-xl border-t border-[#262b3d]/80 px-2 sm:px-4 pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] select-none shadow-[0_-8px_30px_rgba(0,0,0,0.6)]">
+    <nav
+      aria-label="主要導覽"
+      className="fixed bottom-0 left-0 right-0 z-40 bg-[#0b0d14]/90 backdrop-blur-xl border-t border-[#262b3d]/80 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-1.5 pb-[max(0.6rem,env(safe-area-inset-bottom))] select-none shadow-[0_-8px_30px_rgba(0,0,0,0.6)]"
+    >
       <div className="max-w-2xl lg:max-w-3xl mx-auto grid grid-cols-5 items-center gap-1 text-xs font-semibold">
-        {/* 1. 訓練日誌 */}
-        <Link
-          href="/"
-          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
-            isHome
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
-              : "text-gray-400 hover:text-gray-200 border border-transparent"
-          }`}
-        >
-          <Activity className={`w-[18px] h-[18px] shrink-0 ${isHome ? "stroke-[2.5]" : ""}`} />
-          <span className="text-[10px] sm:text-xs">訓練日誌</span>
-        </Link>
+        <NavItem href="/" label="訓練日誌" icon={Activity} active={pathname === "/"} />
+        <NavItem href="/history" label="歷史月曆" icon={CalendarDays} active={pathname === "/history"} />
 
-        {/* 2. 歷史月曆 */}
+        {/* 中間核心按鈕：開新訓練 / 繼續進行中的訓練 */}
         <Link
-          href="/history"
-          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
-            isHistory
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
-              : "text-gray-400 hover:text-gray-200 border border-transparent"
-          }`}
+          href={center.href}
+          aria-current={isInActiveWorkout || pathname === center.href ? "page" : undefined}
+          className="group flex flex-col items-center justify-self-center -mt-5 shrink-0"
         >
-          <CalendarDays className={`w-[18px] h-[18px] shrink-0 ${isHistory ? "stroke-[2.5]" : ""}`} />
-          <span className="text-[10px] sm:text-xs">歷史月曆</span>
-        </Link>
-
-        {/* 3. 中軸核心訓練鈕：有訓練時呈現琥珀金/柔綠脈衝光暈與「正在訓練」標籤 */}
-        <div className="flex flex-col items-center justify-self-center -mt-5 shrink-0">
-          <Link
-            href={centerHref}
-            className={`relative flex items-center justify-center w-12 h-12 rounded-full shadow-2xl active:scale-90 transition-all cursor-pointer ${
-              isCurrentWorkout
-                ? "bg-emerald-400 text-black ring-4 ring-emerald-400/50 shadow-[0_0_20px_rgba(16,185,129,0.5)] scale-105"
-                : hasOngoingWorkout
-                ? "bg-gradient-to-tr from-amber-400 via-amber-300 to-amber-400 text-black ring-4 ring-amber-400/50 shadow-[0_0_25px_rgba(245,158,11,0.6)] animate-pulse scale-105"
-                : isNew
-                ? "bg-emerald-400 text-black ring-4 ring-emerald-400/50 shadow-[0_0_18px_rgba(16,185,129,0.4)] scale-105"
-                : "bg-emerald-500 hover:bg-emerald-400 text-black shadow-[0_0_15px_rgba(16,185,129,0.3)] hover:scale-105"
+          <span
+            className={`relative flex items-center justify-center w-12 h-12 rounded-full text-black transition-all group-active:scale-90 ${
+              hasOngoingWorkout
+                ? "bg-amber-400 ring-4 ring-amber-400/40 shadow-[0_0_20px_rgba(245,158,11,0.45)]"
+                : isInActiveWorkout || pathname === "/workout/new"
+                ? "bg-emerald-400 ring-4 ring-emerald-400/50"
+                : "bg-emerald-500 group-hover:bg-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.3)]"
             }`}
-            title={
-              isCurrentWorkout
-                ? "目前正在訓練中"
-                : hasOngoingWorkout
-                ? "點此立即返回進行中的訓練"
-                : "開新訓練"
-            }
           >
-            {/* 呼吸光環效果 */}
             {hasOngoingWorkout && (
               <span className="absolute -inset-1 rounded-full bg-amber-400/25 animate-ping pointer-events-none" />
             )}
-
-            {isCurrentWorkout ? (
-              <Dumbbell className="w-5 h-5 stroke-[2.5]" />
-            ) : hasOngoingWorkout ? (
-              <Play className="w-5 h-5 fill-black stroke-none ml-0.5" />
-            ) : (
-              <Plus className="w-6 h-6 stroke-[3]" />
-            )}
-          </Link>
-
-          {/* 狀態微標籤 */}
+            <center.Icon
+              className={
+                hasOngoingWorkout ? "w-5 h-5 fill-black stroke-none ml-0.5" : "w-6 h-6 stroke-[2.75]"
+              }
+            />
+          </span>
           <span
-            className={`text-[10px] mt-1 font-black tracking-tight leading-none px-1.5 py-0.5 rounded-full transition-colors ${
-              isCurrentWorkout
-                ? "text-emerald-400 bg-emerald-500/10"
-                : hasOngoingWorkout
-                ? "text-amber-300 bg-amber-500/20 border border-amber-500/40 shadow-sm animate-pulse"
-                : "text-gray-400"
+            className={`text-[11px] mt-1 font-black leading-none py-0.5 whitespace-nowrap ${
+              hasOngoingWorkout ? "text-amber-300" : isInActiveWorkout ? "text-emerald-400" : "text-gray-300"
             }`}
           >
-            {isCurrentWorkout
-              ? "訓練中"
-              : hasOngoingWorkout
-              ? "正在訓練"
-              : "開新訓練"}
+            {center.label}
           </span>
-        </div>
-
-        {/* 4. 訓練分析 */}
-        <Link
-          href="/analytics"
-          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
-            isAnalytics
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
-              : "text-gray-400 hover:text-gray-200 border border-transparent"
-          }`}
-        >
-          <TrendingUp className={`w-[18px] h-[18px] shrink-0 ${isAnalytics ? "stroke-[2.5]" : ""}`} />
-          <span className="text-[10px] sm:text-xs">訓練分析</span>
         </Link>
 
-        {/* 5. 系統設定 (內含動作庫管理與備份還原，保持左右對稱 2-1-2 佈局) */}
-        <Link
+        <NavItem href="/analytics" label="訓練分析" icon={TrendingUp} active={pathname === "/analytics"} />
+        <NavItem
           href="/settings"
-          className={`flex flex-col items-center gap-1 py-1.5 px-1 sm:px-2.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 whitespace-nowrap min-w-0 ${
-            isSettings
-              ? "text-emerald-400 font-black bg-emerald-500/10 border border-emerald-500/25 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
-              : "text-gray-400 hover:text-gray-200 border border-transparent"
-          }`}
-          title="設定、動作庫管理與備份"
-        >
-          <Settings className={`w-[18px] h-[18px] shrink-0 ${isSettings ? "stroke-[2.5]" : ""}`} />
-          <span className="text-[10px] sm:text-xs">{isExercises ? "動作庫" : "設定"}</span>
-        </Link>
+          label={isExercises ? "動作庫" : "設定"}
+          icon={Settings}
+          active={pathname === "/settings" || isExercises}
+        />
       </div>
     </nav>
   );

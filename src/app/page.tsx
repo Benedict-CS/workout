@@ -59,6 +59,18 @@ interface MonthGroupData {
   };
 }
 
+/** YYYY-MM-DD 轉為當地時間中午，加減天數時不受時區影響 */
+function parseLocalDate(dateStr: string): Date {
+  return new Date(`${dateStr}T12:00:00`);
+}
+
+function formatDaysAgo(dateStr: string, todayStr: string): string {
+  const days = Math.round((parseLocalDate(todayStr).getTime() - parseLocalDate(dateStr).getTime()) / 86_400_000);
+  if (days <= 0) return "今天";
+  if (days === 1) return "昨天";
+  return `${days} 天前`;
+}
+
 export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -67,9 +79,23 @@ export default function HomePage() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const exercisesMap = useMemo(() => new Map(exercises.map((e) => [e.id, e])), [exercises]);
 
+  // 主畫面 App 常駐不重新載入：切回來若已跨日，更新「今天」、本週與當月
+  const [todayStr, setTodayStr] = useState(() => getLocalDateString());
+  useEffect(() => {
+    const updateToday = () => {
+      if (document.visibilityState === "visible") setTodayStr(getLocalDateString());
+    };
+    document.addEventListener("visibilitychange", updateToday);
+    window.addEventListener("focus", updateToday);
+    return () => {
+      document.removeEventListener("visibilitychange", updateToday);
+      window.removeEventListener("focus", updateToday);
+    };
+  }, []);
+
   // 本週訓練規律度計算 (週一至週日) - 頂層 Hook 確保每次 Render 順序絕對一致
   const currentWeekDays = useMemo(() => {
-    const now = new Date();
+    const now = parseLocalDate(todayStr);
     const dayOfWeek = (now.getDay() + 6) % 7; // 0 = Mon, 6 = Sun
     const monday = new Date(now);
     monday.setDate(now.getDate() - dayOfWeek);
@@ -79,8 +105,6 @@ export default function HomePage() {
     const allSessionDates = new Set(
       monthGroups.flatMap((g) => g.sessions.map((s) => s.date))
     );
-
-    const todayStr = getLocalDateString(now);
 
     for (let i = 0; i < 7; i++) {
       const d = new Date(monday);
@@ -94,11 +118,17 @@ export default function HomePage() {
       });
     }
     return weekDates;
-  }, [monthGroups]);
+  }, [monthGroups, todayStr]);
 
   const thisWeekWorkoutCount = currentWeekDays.filter((d) => d.hasWorkout).length;
 
-  const [copyToast, setCopyToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function showToast(text: string, ok = true) {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ text, ok });
+    toastTimerRef.current = setTimeout(() => setToast(null), 2500);
+  }
 
   // 當前正在進行中的訓練 (若有，置頂醒目顯示防止鎖屏跳出後找不到)
   const [activeSession, setActiveSession] = useState<WorkoutSession | null>(null);
@@ -131,14 +161,28 @@ export default function HomePage() {
     monthGroups.flatMap((g) => g.sessions)
   );
 
-  // 鍵盤 ← / → 鍵左右切換月份 (防在輸入框中誤觸)
+  const goToMonth = useCallback(
+    (index: number) => {
+      const next = Math.min(Math.max(index, 0), Math.max(0, monthGroups.length - 1));
+      setSelectedMonthIndex(next);
+      selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
+    },
+    [monthGroups]
+  );
+
+  // 鍵盤 ← / → 鍵左右切換月份 (防在輸入框中誤觸)，Esc 關閉月份選單
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setShowMonthDropdown(false);
+        return;
+      }
+      // Alt+← 是瀏覽器「上一頁」等系統快捷鍵，不攔截
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const activeEl = document.activeElement;
       if (
         activeEl &&
-        (activeEl.tagName === "INPUT" ||
-          activeEl.tagName === "TEXTAREA" ||
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName) ||
           activeEl.getAttribute("contenteditable") === "true")
       ) {
         return;
@@ -146,24 +190,16 @@ export default function HomePage() {
 
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        setSelectedMonthIndex((prev) => {
-          const next = Math.max(0, prev - 1);
-          selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
-          return next;
-        });
+        goToMonth(selectedMonthIndex - 1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        setSelectedMonthIndex((prev) => {
-          const next = Math.min(monthGroups.length > 0 ? monthGroups.length - 1 : 0, prev + 1);
-          selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
-          return next;
-        });
+        goToMonth(selectedMonthIndex + 1);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [monthGroups]);
+  }, [goToMonth, selectedMonthIndex]);
 
   // 單場點擊切換展開/收合
   function toggleExpand(sessionId: string) {
@@ -271,7 +307,8 @@ export default function HomePage() {
       let targetIdx = groups.length - 1;
       if (!hasInitializedMonthRef.current && groups.length > 0) {
         hasInitializedMonthRef.current = true;
-        targetIdx = groups.length - 1;
+        // 預設停在當月；若有預先建立的未來場次，不會因此跳到未來月份
+        targetIdx = groups.findIndex((g) => g.monthKey === currentMonthKey);
         selectedMonthKeyRef.current = groups[targetIdx]?.monthKey || null;
       } else if (selectedMonthKeyRef.current && groups.length > 0) {
         const foundIdx = groups.findIndex((g) => g.monthKey === selectedMonthKeyRef.current);
@@ -299,66 +336,62 @@ export default function HomePage() {
     };
   }, [loadData]);
 
+  // 跨月時重新整理月份清單，補上新的當月（只用記憶體內的資料，不強制重抓）
+  const thisMonthKey = todayStr.slice(0, 7);
+  const loadedMonthKeyRef = useRef(thisMonthKey);
+  useEffect(() => {
+    if (loadedMonthKeyRef.current === thisMonthKey) return;
+    // 原本停在「當月」的話，跟著換到新的當月
+    if (selectedMonthKeyRef.current === loadedMonthKeyRef.current) {
+      selectedMonthKeyRef.current = thisMonthKey;
+    }
+    loadedMonthKeyRef.current = thisMonthKey;
+    void loadData();
+  }, [thisMonthKey, loadData]);
+
   // 首頁直接刪除訓練場次
   async function handleDeleteSession(e: React.MouseEvent, sess: WorkoutSession) {
     e.preventDefault();
     e.stopPropagation();
 
-    if (!confirm(`確定要刪除這場訓練【${sess.display_title}】嗎？\n此操作將同時刪除該場次的所有組數記錄。`)) {
+    const title = titleOf(sess);
+    if (!confirm(`確定要刪除這場訓練【${title}】嗎？\n此操作將同時刪除該場次的所有組數記錄。`)) {
       return;
     }
 
     try {
       await deleteSessionAndReconcile(sess.id);
-
-      setCopyToast(`已刪除【${sess.display_title}】！`);
-      setTimeout(() => setCopyToast(null), 2500);
-
+      showToast(`已刪除【${title}】`);
       await loadData();
     } catch (err) {
       console.error("Failed to delete session:", err);
-      alert("刪除失敗，請再試一次。");
+      alert("刪除失敗，請確認網路連線後再試一次。");
     }
   }
 
-  async function handleCopyMarkdown(e: React.MouseEvent, session: WorkoutSession) {
-    e.preventDefault();
-    e.stopPropagation();
-    const sets = sessionSetsMap[session.id] || [];
-    const computedIdx = monthlyIndicesMap.get(session.id) || session.monthly_index;
-    const sessionWithComputedTitle: WorkoutSession = {
-      ...session,
-      display_title: cleanSessionTitle(session.display_title, session.target_muscle, computedIdx),
-      monthly_index: computedIdx,
-    };
-    const md = formatSessionToMarkdown(sessionWithComputedTitle, sets, exercises);
-    const copied = await copyTextToClipboard(md);
-    setCopyToast(
-      copied
-        ? `已複製【${cleanSessionTitle(session.display_title, session.target_muscle, computedIdx)}】完整 Markdown！`
-        : "複製失敗，請進入訓練頁面手動複製"
+  function titleOf(session: WorkoutSession): string {
+    return cleanSessionTitle(
+      session.display_title,
+      session.target_muscle,
+      monthlyIndicesMap.get(session.id) || session.monthly_index
     );
-    setTimeout(() => setCopyToast(null), 2000);
   }
 
-  async function handleCopyPlainText(e: React.MouseEvent, session: WorkoutSession) {
+  async function handleCopy(e: React.MouseEvent, session: WorkoutSession, format: "markdown" | "text") {
     e.preventDefault();
     e.stopPropagation();
-    const sets = sessionSetsMap[session.id] || [];
-    const computedIdx = monthlyIndicesMap.get(session.id) || session.monthly_index;
-    const sessionWithComputedTitle: WorkoutSession = {
+    const title = titleOf(session);
+    const target: WorkoutSession = {
       ...session,
-      display_title: cleanSessionTitle(session.display_title, session.target_muscle, computedIdx),
-      monthly_index: computedIdx,
+      display_title: title,
+      monthly_index: monthlyIndicesMap.get(session.id) || session.monthly_index,
     };
-    const text = formatSessionToPlainText(sessionWithComputedTitle, sets, exercises);
-    const copied = await copyTextToClipboard(text);
-    setCopyToast(
-      copied
-        ? `已複製【${cleanSessionTitle(session.display_title, session.target_muscle, computedIdx)}】簡潔純文字！`
-        : "複製失敗，請進入訓練頁面手動複製"
+    const formatSession = format === "markdown" ? formatSessionToMarkdown : formatSessionToPlainText;
+    const copied = await copyTextToClipboard(
+      formatSession(target, sessionSetsMap[session.id] || [], exercises)
     );
-    setTimeout(() => setCopyToast(null), 2000);
+    if (copied) showToast(`已複製【${title}】${format === "markdown" ? "完整 Markdown" : "簡潔純文字"}`);
+    else showToast("複製失敗，請進入訓練頁面手動複製", false);
   }
 
   if (loading) {
@@ -373,14 +406,14 @@ export default function HomePage() {
   if (loadError && monthGroups.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[55vh] text-center space-y-3 max-w-md mx-auto px-4">
-        <p className="text-sm font-bold text-red-300">{loadError}</p>
+        <p role="alert" className="text-sm font-bold text-red-300">{loadError}</p>
         <button
           type="button"
           onClick={() => {
             setLoading(true);
             void loadData();
           }}
-          className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black cursor-pointer active:scale-95"
+          className="px-5 min-h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-black cursor-pointer active:scale-95"
         >
           重新載入
         </button>
@@ -393,21 +426,90 @@ export default function HomePage() {
         selectedMuscleFilter === "all" ? true : s.target_muscle.includes(selectedMuscleFilter)
       )
     : [];
+  const latestSession = monthGroups
+    .flatMap((g) => g.sessions)
+    .filter((sess) => sess.date <= todayStr)
+    .at(-1);
   const allCurrentExpanded =
     visibleSessions.length > 0 && visibleSessions.every((s) => expandedSessionIds.has(s.id));
 
   return (
     <div className="space-y-4 pb-16 max-w-2xl lg:max-w-none mx-auto">
-      {/* 複製提示 Toast */}
-      {copyToast && (
-        <div className="bg-emerald-500 text-black px-4 py-2 rounded-xl text-xs font-black shadow-2xl flex items-center gap-2 animate-in fade-in duration-150">
-          <Check className="w-4 h-4 stroke-[3]" />
-          <span>{copyToast}</span>
+      {/* 操作結果提示：固定在底部導覽上方，捲到哪裡都看得到 */}
+      <div
+        role="status"
+        className="fixed left-4 right-4 bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] z-50 flex justify-center pointer-events-none"
+      >
+        {toast && (
+          <div
+            className={`px-4 py-2.5 rounded-xl text-sm font-bold shadow-2xl flex items-center gap-2 ${
+              toast.ok ? "bg-emerald-500 text-black" : "bg-red-600 text-white"
+            }`}
+          >
+            {toast.ok && <Check className="w-4 h-4 stroke-[3] shrink-0" />}
+            <span>{toast.text}</span>
+          </div>
+        )}
+      </div>
+
+      {/* 已有畫面但更新失敗：保留原資料並提示可重試 */}
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 pl-3 pr-1 text-xs text-amber-200"
+        >
+          <span className="py-2">更新失敗，目前顯示先前載入的紀錄</span>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="shrink-0 min-h-11 px-3 font-black text-amber-300 cursor-pointer"
+          >
+            重試
+          </button>
         </div>
       )}
 
-      {/* PWA 加入主畫面提示 Banner */}
-      <PWAInstallBanner />
+      {/* ⚡ 正在進行中的訓練置頂橫幅 (防止手機鎖屏或切換頁面後迷路找不到訓練) */}
+      {activeSession && (
+        <div className="bg-gradient-to-r from-emerald-950/80 via-[#13221b] to-emerald-950/80 border-2 border-emerald-500 rounded-2xl p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="text-xs font-black text-emerald-400 uppercase tracking-wider">
+                正在進行中的訓練
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-black text-white text-base truncate">
+                {titleOf(activeSession)}
+              </h3>
+              {(() => {
+                const sessSets = sessionSetsMap[activeSession.id] || [];
+                const formalSets = sessSets.filter((st) => !isWarmupOrActivationSet(st));
+                const completedFormal = formalSets.filter((s) => s.is_completed !== false).length;
+                const warmupCount = sessSets.length - formalSets.length;
+                return (
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    已做 {completedFormal} / {formalSets.length} 組正式組
+                    {warmupCount > 0 && <span className="text-gray-400 ml-1">(+{warmupCount} 組熱身)</span>}
+                  </p>
+                );
+              })()}
+            </div>
+
+            <Link
+              href={`/workout/${activeSession.id}`}
+              className="bg-emerald-500 hover:bg-emerald-400 text-black px-4 min-h-12 rounded-xl font-black text-sm flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-black stroke-none" />
+              <span>繼續訓練</span>
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* 📅 本週訓練規律度 (Consistency Tracker) */}
       <section className="bg-gradient-to-r from-[#11141e] via-[#141824] to-[#11141e] border border-[#262b3d] rounded-2xl p-3 sm:p-3.5 shadow-sm space-y-2">
@@ -427,15 +529,17 @@ export default function HomePage() {
           {currentWeekDays.map((d) => (
             <div
               key={d.dateStr}
+              aria-label={`${d.dateStr}${d.isToday ? "（今天）" : ""}${d.hasWorkout ? "，已訓練" : ""}`}
+              role="img"
               className={`py-1.5 px-0.5 rounded-xl border flex flex-col items-center justify-center transition-all ${
                 d.hasWorkout
-                  ? "bg-emerald-500/20 border-emerald-500/60 text-emerald-300 shadow-sm shadow-emerald-500/20"
+                  ? `bg-emerald-500/20 text-emerald-300 ${d.isToday ? "border-emerald-300" : "border-emerald-500/60"}`
                   : d.isToday
                   ? "bg-[#181b26] border-gray-500 text-white font-bold"
-                  : "bg-[#141620]/60 border-[#262b3d]/40 text-gray-500"
+                  : "bg-[#141620]/60 border-[#262b3d]/40 text-gray-400"
               }`}
             >
-              <span className="text-[10px] font-bold block opacity-75">
+              <span className="text-[11px] font-bold block opacity-80">
                 週{d.dayLabel}
               </span>
               <span className="mt-0.5 text-xs font-black font-mono">
@@ -444,56 +548,36 @@ export default function HomePage() {
             </div>
           ))}
         </div>
-      </section>
 
-      {/* ⚡ 正在進行中的訓練置頂橫幅 (防止手機鎖屏或切換頁面後迷路找不到訓練) */}
-      {activeSession && (
-        <div className="bg-gradient-to-r from-emerald-950/80 via-[#13221b] to-emerald-950/80 border-2 border-emerald-500 rounded-2xl p-4 shadow-2xl shadow-emerald-500/20 animate-in slide-in-from-top-2 duration-200 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-              <span className="text-xs font-black text-emerald-400 uppercase tracking-wider">
-                正在進行中的訓練
-              </span>
-            </div>
-            <span className="text-[10px] bg-emerald-500 text-black px-2 py-0.5 rounded-md font-black tracking-wider">
-              LIVE 進行中
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <h3 className="font-black text-white text-base truncate">
-                {cleanSessionTitle(
-                  activeSession.display_title,
-                  activeSession.target_muscle,
-                  monthlyIndicesMap.get(activeSession.id) || activeSession.monthly_index
-                )}
-              </h3>
-              {(() => {
-                const sessSets = sessionSetsMap[activeSession.id] || [];
-                const formalSets = sessSets.filter((st) => !isWarmupOrActivationSet(st));
-                const completedFormal = formalSets.filter((s) => s.is_completed !== false).length;
-                const warmupCount = sessSets.length - formalSets.length;
-                return (
-                  <p className="text-xs text-gray-400 mt-0.5">
-                    已做 {completedFormal} / {formalSets.length} 組正式組
-                    {warmupCount > 0 && <span className="text-gray-500 ml-1">(+{warmupCount} 組熱身)</span>} • 點擊立即恢復現場記錄
-                  </p>
-                );
-              })()}
-            </div>
-
+        {/* 沒有進行中的訓練時：顯示最近一次練了什麼，並可直接開始 */}
+        {!activeSession && (
+          <div className="flex items-center justify-between gap-3 pt-0.5">
+            <p className="text-xs text-gray-400 min-w-0 truncate">
+              {latestSession ? (
+                <>
+                  最近一次：
+                  <strong className="text-gray-200 font-bold">
+                    {getPrimaryMuscle(latestSession.target_muscle)}
+                  </strong>
+                  （{formatDaysAgo(latestSession.date, todayStr)}）
+                </>
+              ) : (
+                "還沒有訓練紀錄"
+              )}
+            </p>
             <Link
-              href={`/workout/${activeSession.id}`}
-              className="bg-emerald-500 hover:bg-emerald-400 text-black px-4 py-2.5 rounded-xl font-black text-xs flex items-center gap-1.5 shadow-lg active:scale-95 transition-all shrink-0 cursor-pointer"
+              href="/workout/new"
+              className="shrink-0 min-h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-black flex items-center gap-1.5 active:scale-95 transition-all"
             >
               <Play className="w-3.5 h-3.5 fill-black stroke-none" />
-              <span>繼續訓練 ➔</span>
+              <span>開始訓練</span>
             </Link>
           </div>
-        </div>
-      )}
+        )}
+      </section>
+
+      {/* PWA 加入主畫面提示 Banner */}
+      <PWAInstallBanner />
 
       {/* 月份分頁導航列 (順序排列，支援鍵盤左右鍵 ← → 與點選切換) */}
       <div className="space-y-2.5">
@@ -502,12 +586,8 @@ export default function HomePage() {
           <button
             type="button"
             disabled={selectedMonthIndex <= 0}
-            onClick={() => {
-              const next = Math.max(0, selectedMonthIndex - 1);
-              setSelectedMonthIndex(next);
-              selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
-            }}
-            className="px-2 py-1.5 sm:px-3 sm:py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm whitespace-nowrap"
+            onClick={() => goToMonth(selectedMonthIndex - 1)}
+            className="px-2 min-h-11 sm:px-3 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-xs font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm whitespace-nowrap"
             title="查看上個月 (可按鍵盤 ← 鍵)"
           >
             <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
@@ -518,7 +598,8 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setShowMonthDropdown(!showMonthDropdown)}
-              className="flex items-center gap-1 sm:gap-1.5 py-1 px-2 sm:px-2.5 rounded-xl hover:bg-[#181b26] transition-colors cursor-pointer whitespace-nowrap"
+              aria-expanded={showMonthDropdown}
+              className="flex items-center gap-1 sm:gap-1.5 min-h-8 px-2 sm:px-2.5 rounded-xl hover:bg-[#181b26] transition-colors cursor-pointer whitespace-nowrap"
               title="點擊切換月份"
             >
               <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
@@ -541,20 +622,21 @@ export default function HomePage() {
                     return (
                       <button
                         key={mg.monthKey}
+                        ref={isCur ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
+                        aria-current={isCur ? "true" : undefined}
                         type="button"
                         onClick={() => {
-                          setSelectedMonthIndex(idx);
-                          selectedMonthKeyRef.current = mg.monthKey;
+                          goToMonth(idx);
                           setShowMonthDropdown(false);
                         }}
-                        className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between cursor-pointer transition-colors ${
+                        className={`w-full text-left px-3 min-h-11 rounded-xl text-sm font-bold flex items-center justify-between cursor-pointer transition-colors ${
                           isCur
                             ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
                             : "text-gray-300 hover:bg-[#202533]"
                         }`}
                       >
                         <span>{mg.monthTitle}</span>
-                        <span className="text-[10px] text-gray-400 font-normal">
+                        <span className="text-xs text-gray-400 font-normal">
                           {mg.stats.total} 場
                         </span>
                       </button>
@@ -572,12 +654,8 @@ export default function HomePage() {
           <button
             type="button"
             disabled={selectedMonthIndex >= monthGroups.length - 1}
-            onClick={() => {
-              const next = Math.min(monthGroups.length - 1, selectedMonthIndex + 1);
-              setSelectedMonthIndex(next);
-              selectedMonthKeyRef.current = monthGroups[next]?.monthKey || null;
-            }}
-            className="px-2 py-1.5 sm:px-3 sm:py-2 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm whitespace-nowrap"
+            onClick={() => goToMonth(selectedMonthIndex + 1)}
+            className="px-2 min-h-11 sm:px-3 bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] text-gray-200 hover:text-white disabled:opacity-30 disabled:pointer-events-none rounded-xl text-xs font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm whitespace-nowrap"
             title="查看下個月 (可按鍵盤 → 鍵)"
           >
             <span className="shrink-0">下個月</span>
@@ -663,7 +741,7 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={() => toggleExpandAll(visibleSessions)}
-                    className="text-xs text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer py-1 px-1.5"
+                    className="text-xs text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer min-h-11 px-2 -my-2"
                   >
                     {allCurrentExpanded ? "全部收合" : "全部展開"}
                   </button>
@@ -685,13 +763,14 @@ export default function HomePage() {
                         key={m}
                         type="button"
                         onClick={() => setSelectedMuscleFilter(m)}
-                        className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap active:scale-95 shrink-0 ${
+                        aria-pressed={isActive}
+                        className={`px-3 min-h-10 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap active:scale-95 shrink-0 ${
                           isActive
                             ? "bg-emerald-500 text-black shadow-sm font-black"
                             : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
                         }`}
                       >
-                        {label} {count > 0 && <span className={`text-[10px] ml-0.5 ${isActive ? "text-black/80 font-black" : "text-gray-500"}`}>{count}</span>}
+                        {label} {count > 0 && <span className={`text-[11px] ml-0.5 ${isActive ? "text-black/80 font-black" : "text-gray-400"}`}>{count}</span>}
                       </button>
                     );
                   })}
@@ -702,11 +781,15 @@ export default function HomePage() {
                 <div className="text-center py-10 space-y-2.5 bg-[#181b26]/50 border border-[#262b3d]/60 rounded-xl">
                   <p className="text-xs text-gray-400">這個月還沒有訓練紀錄</p>
                   <Link
-                    href={`/workout/new?date=${currentGroup.monthKey}-01`}
-                    className="inline-flex items-center gap-1.5 bg-[#181b26] hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95"
+                    href={
+                      currentGroup.monthKey === thisMonthKey
+                        ? "/workout/new"
+                        : `/workout/new?date=${currentGroup.monthKey}-01`
+                    }
+                    className="inline-flex items-center gap-1.5 bg-[#181b26] hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 px-4 min-h-11 rounded-xl text-sm font-bold transition-all active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                    <span>開始此月的訓練</span>
+                    <span>{currentGroup.monthKey === thisMonthKey ? "開始本月第一次訓練" : "補記此月的訓練"}</span>
                   </Link>
                 </div>
               ) : (
@@ -723,7 +806,7 @@ export default function HomePage() {
                         <button
                           type="button"
                           onClick={() => setSelectedMuscleFilter("all")}
-                          className="text-xs text-emerald-400 font-bold hover:underline cursor-pointer"
+                          className="text-sm text-emerald-400 font-bold hover:underline cursor-pointer min-h-11 px-3"
                         >
                           清除篩選顯示全部
                         </button>
@@ -800,7 +883,7 @@ export default function HomePage() {
                                 <span className="text-[11px] sm:text-xs bg-amber-950/40 text-amber-300 px-2 py-0.5 rounded border border-amber-500/40 font-bold">
                                   已做 {formalSets.filter((s) => s.is_completed !== false).length}/{formalSets.length} 組
                                   {sessSets.length > formalSets.length && (
-                                    <span className="text-gray-500 ml-1 text-[10px]">
+                                    <span className="text-gray-400 ml-1 text-[10px]">
                                       (+{sessSets.length - formalSets.length}熱身)
                                     </span>
                                   )}
@@ -809,7 +892,7 @@ export default function HomePage() {
                                 <span className="text-[11px] sm:text-xs bg-[#090a0f] text-gray-300 px-2 py-0.5 rounded border border-[#262b3d] font-semibold">
                                   {formalSets.length} 組
                                   {sessSets.length > formalSets.length && (
-                                    <span className="text-gray-500 ml-1 text-[10px]">
+                                    <span className="text-gray-400 ml-1 text-[10px]">
                                       (+{sessSets.length - formalSets.length}熱身)
                                     </span>
                                   )}
@@ -829,12 +912,12 @@ export default function HomePage() {
                                     key={block.sets[0]?.id || `${block.exercise_id}-${bIdx}`}
                                     className="text-[10px] text-gray-400 bg-[#12141c] border border-[#262b3d]/80 px-1.5 py-0.5 rounded"
                                   >
-                                    {exName} {count > 0 && <span className="text-gray-500 font-mono font-bold">×{count}</span>}
+                                    {exName} {count > 0 && <span className="text-gray-400 font-mono font-bold">×{count}</span>}
                                   </span>
                                 );
                               })}
                               {exBlocks.length > 4 && (
-                                <span className="text-[10px] text-gray-500">
+                                <span className="text-[10px] text-gray-400">
                                   +{exBlocks.length - 4}動作
                                 </span>
                               )}
@@ -842,12 +925,13 @@ export default function HomePage() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0 mt-0.5">
+                        <div className="flex items-center sm:gap-1 shrink-0 -mt-2 -mr-2 sm:mt-0 sm:mr-0">
                           {/* 一鍵複製整場訓練純文字 (僅桌機顯示於收合列，手機保留於展開詳情) */}
                           <button
                             type="button"
-                            onClick={(e) => handleCopyPlainText(e, sess)}
-                            className="hidden sm:inline-flex p-1.5 text-gray-400 hover:text-cyan-400 hover:bg-[#262b3d] rounded-lg transition-all cursor-pointer"
+                            onClick={(e) => handleCopy(e, sess, "text")}
+                            aria-label="複製純文字"
+                            className="hidden sm:inline-flex w-9 h-9 items-center justify-center text-gray-400 hover:text-cyan-400 hover:bg-[#262b3d] rounded-lg transition-all cursor-pointer"
                             title="一鍵複製此場簡潔純文字 (適合 LINE / 微信)"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
@@ -856,28 +940,41 @@ export default function HomePage() {
                           {/* 一鍵複製整場訓練 Markdown 按鈕 (包含所有動作與組數) */}
                           <button
                             type="button"
-                            onClick={(e) => handleCopyMarkdown(e, sess)}
-                            className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-[#262b3d] rounded-lg transition-all cursor-pointer"
+                            onClick={(e) => handleCopy(e, sess, "markdown")}
+                            aria-label="複製 Markdown"
+                            className="inline-flex w-11 h-11 sm:w-9 sm:h-9 items-center justify-center text-gray-400 hover:text-emerald-400 hover:bg-[#262b3d] rounded-lg transition-all cursor-pointer"
                             title="一鍵複製此場完整訓練紀錄 (含所有動作與組數)"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* 刪除按鈕 */}
+                          {/* 刪除按鈕 (手機避免誤觸，改由展開後的工具列操作) */}
                           <button
                             type="button"
                             onClick={(e) => handleDeleteSession(e, sess)}
-                            className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-950/40 rounded-lg transition-all cursor-pointer"
+                            aria-label="刪除此場訓練"
+                            className="hidden sm:inline-flex w-9 h-9 items-center justify-center text-gray-400 hover:text-red-400 hover:bg-red-950/40 rounded-lg transition-all cursor-pointer"
                             title="刪除此場訓練"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
 
-                          <ChevronDown
-                            className={`w-4 h-4 text-gray-400 transition-transform duration-200 ${
-                              isExpanded ? "rotate-180 text-emerald-400" : ""
-                            }`}
-                          />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleExpand(sess.id);
+                            }}
+                            aria-expanded={isExpanded}
+                            aria-label={`${isExpanded ? "收合" : "展開"}${cleanedTitle}`}
+                            className="inline-flex w-11 h-11 sm:w-9 sm:h-9 items-center justify-center rounded-lg cursor-pointer"
+                          >
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform duration-200 ${
+                                isExpanded ? "rotate-180 text-emerald-400" : "text-gray-400"
+                              }`}
+                            />
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -886,7 +983,7 @@ export default function HomePage() {
                     {isExpanded && (
                       <div className="px-4 py-3 bg-[#0f1118] border-t border-[#262b3d]/60 space-y-3 animate-in fade-in duration-150">
                         {exBlocks.length === 0 ? (
-                          <div className="text-gray-500 text-xs py-2">
+                          <div className="text-gray-400 text-xs py-2">
                             尚無詳細組數紀錄
                           </div>
                         ) : (
@@ -933,7 +1030,7 @@ export default function HomePage() {
                                         <div
                                           key={st.id || sIdx}
                                           className={`text-xs font-mono tracking-tight font-medium flex items-center justify-between gap-2 min-w-0 ${
-                                            isPending ? "text-gray-500 italic" : "text-gray-200"
+                                            isPending ? "text-gray-400 italic" : "text-gray-200"
                                           }`}
                                         >
                                           <span className="min-w-0 break-words">- {displayText}</span>
@@ -957,8 +1054,8 @@ export default function HomePage() {
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={(e) => handleCopyPlainText(e, sess)}
-                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-cyan-400 py-1.5 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-cyan-500/40 transition-colors cursor-pointer active:scale-95"
+                              onClick={(e) => handleCopy(e, sess, "text")}
+                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-cyan-400 min-h-11 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-cyan-500/40 transition-colors cursor-pointer active:scale-95"
                               title="複製簡潔純文字"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
@@ -967,8 +1064,8 @@ export default function HomePage() {
 
                             <button
                               type="button"
-                              onClick={(e) => handleCopyMarkdown(e, sess)}
-                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-emerald-400 py-1.5 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-emerald-500/40 transition-colors cursor-pointer active:scale-95"
+                              onClick={(e) => handleCopy(e, sess, "markdown")}
+                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-emerald-400 min-h-11 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-emerald-500/40 transition-colors cursor-pointer active:scale-95"
                               title="複製完整 Markdown"
                             >
                               <Copy className="w-3.5 h-3.5" />
@@ -978,7 +1075,7 @@ export default function HomePage() {
                             <button
                               type="button"
                               onClick={(e) => handleDeleteSession(e, sess)}
-                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-red-400 py-1.5 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-red-500/40 transition-colors cursor-pointer active:scale-95"
+                              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 text-gray-400 hover:text-red-400 min-h-11 px-2.5 rounded-lg bg-[#181b26] border border-[#262b3d] hover:border-red-500/40 transition-colors cursor-pointer active:scale-95"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>刪除</span>
@@ -987,14 +1084,14 @@ export default function HomePage() {
 
                           <Link
                             href={`/workout/${sess.id}`}
-                            className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg font-bold transition-all active:scale-95 text-center ${
+                            className={`flex items-center justify-center gap-1.5 min-h-11 px-3 rounded-lg text-sm font-bold transition-all active:scale-95 text-center ${
                               sess.status === "in_progress"
                                 ? "text-amber-300 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 shadow-sm"
                                 : "text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30"
                             }`}
                           >
                             <Pencil className="w-3.5 h-3.5" />
-                            <span>{sess.status === "in_progress" ? "▶ 繼續本次訓練" : "進入記錄 / 修改組數"}</span>
+                            <span>{sess.status === "in_progress" ? "繼續本次訓練" : "進入記錄 / 修改組數"}</span>
                           </Link>
                         </div>
                       </div>

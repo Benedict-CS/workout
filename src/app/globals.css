@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  /* 原生元件（日期選單、下拉、捲軸）使用深色樣式 */
+  color-scheme: dark;
   --background: #090a0f;
   --surface: #12141c;
   --surface-card: #181b26;
@@ -61,6 +63,20 @@ a,
 [role="button"] {
   /* 所有按鈕與可點擊連結消除 300ms 點擊延遲 */
   touch-action: manipulation;
+}
+
+/* 鍵盤操作時清楚標示焦點（觸控與滑鼠點擊不顯示） */
+:where(a, button, [role="button"], summary):focus-visible {
+  outline: 2px solid #34d399;
+  outline-offset: 2px;
+}
+
+/* 使用者在系統設定「減少動態效果」時，停用脈動等裝飾動畫 */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-ping {
+    animation: none;
+  }
 }
 
 /* 隱藏橫向滾動條 (用於動作膠囊列) */
