@@ -2,19 +2,24 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Timer, X } from "lucide-react";
-
-export const DEFAULT_REST_SECONDS = 150;
+import {
+  adjustRestTimer,
+  alertRestFinished,
+  consumeRestTimer,
+  DEFAULT_REST_SECONDS,
+  formatRestTime,
+  peekRestSeconds,
+  startRestTimer,
+  stopRestTimer,
+} from "@/lib/rest-timer";
 
 export function isRestTimerActiveInStorage(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    const raw = localStorage.getItem("workout_timer_end");
-    if (!raw) return false;
-    const end = parseInt(raw, 10);
-    return Number.isFinite(end) && end > Date.now();
-  } catch {
-    return false;
-  }
+  return peekRestSeconds() !== null;
+}
+
+function restTitle(targetMuscle?: string, location?: string): string {
+  if (!targetMuscle) return "訓練休息";
+  return location ? `${targetMuscle} (${location})` : targetMuscle;
 }
 
 interface HeaderRestTimerButtonProps {
@@ -30,93 +35,84 @@ export function HeaderRestTimerButton({
   sessionTargetMuscle,
   onStartTimer,
 }: HeaderRestTimerButtonProps) {
-  const [timerActive, setTimerActive] = useState(false);
-  const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
+  const [seconds, setSeconds] = useState<number | null>(null);
 
   useEffect(() => {
-    function sync() {
-      try {
-        const storedEndStr = localStorage.getItem("workout_timer_end");
-        if (!storedEndStr) {
-          setTimerActive(false);
-          setTimerSeconds(null);
-          return;
-        }
-        const endMs = parseInt(storedEndStr, 10);
-        const remain = Math.ceil((endMs - Date.now()) / 1000);
-        if (remain <= 0) {
-          setTimerActive(false);
-          setTimerSeconds(null);
-        } else {
-          setTimerActive(true);
-          setTimerSeconds(remain);
-        }
-      } catch {
-        setTimerActive(false);
-        setTimerSeconds(null);
-      }
-    }
-
+    const sync = () => setSeconds(peekRestSeconds());
     sync();
     const interval = setInterval(sync, 500);
     window.addEventListener("workout_timer_update", sync);
-    window.addEventListener("workout_timer_stop", sync);
     window.addEventListener("storage", sync);
     return () => {
       clearInterval(interval);
       window.removeEventListener("workout_timer_update", sync);
-      window.removeEventListener("workout_timer_stop", sync);
       window.removeEventListener("storage", sync);
     };
   }, []);
 
+  const active = seconds !== null;
+
   function handleClick() {
-    if (timerActive) {
-      try {
-        localStorage.removeItem("workout_timer_end");
-        localStorage.removeItem("workout_timer_info");
-      } catch {}
-      setTimerActive(false);
-      setTimerSeconds(null);
-      window.dispatchEvent(new Event("workout_timer_stop"));
-      window.dispatchEvent(new Event("workout_timer_update"));
+    if (active) {
+      stopRestTimer();
     } else {
       onStartTimer?.();
-      const end = Date.now() + DEFAULT_REST_SECONDS * 1000;
-      try {
-        localStorage.setItem("workout_timer_end", end.toString());
-        const loc = sessionLocation ? ` (${sessionLocation})` : "";
-        const title = sessionTargetMuscle ? `${sessionTargetMuscle}${loc}` : "訓練休息";
-        localStorage.setItem("workout_timer_info", JSON.stringify({ sessionId, title }));
-      } catch {}
-      setTimerActive(true);
-      setTimerSeconds(DEFAULT_REST_SECONDS);
-      window.dispatchEvent(new Event("workout_timer_update"));
+      startRestTimer(DEFAULT_REST_SECONDS, {
+        sessionId,
+        title: restTitle(sessionTargetMuscle, sessionLocation),
+      });
     }
   }
 
+  const label = active ? "結束休息計時" : "開始組間休息計時";
   return (
     <button
       type="button"
       onClick={handleClick}
-      className={`p-2.5 rounded-xl border flex items-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${
-        timerActive
-          ? "bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse font-black"
+      className={`h-11 min-w-11 px-2.5 rounded-xl border flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer shrink-0 ${
+        active
+          ? "bg-amber-500/20 text-amber-300 border-amber-500/40 font-black"
           : "bg-[#12141c] hover:bg-[#181b26] border-[#262b3d] text-gray-300 hover:text-white"
       }`}
-      title={timerActive ? "點擊結束休息計時" : "手動啟動組間休息計時"}
+      title={label}
+      aria-label={label}
     >
-      <Timer
-        className={`w-4 h-4 ${timerActive ? "text-amber-400 animate-spin" : "text-gray-400"}`}
-        style={timerActive ? { animationDuration: "3s" } : undefined}
-      />
-      {timerActive && timerSeconds !== null && timerSeconds > 0 ? (
+      <Timer className={`w-4 h-4 ${active ? "text-amber-400" : "text-gray-400"}`} />
+      {active && (
         <span className="text-xs font-mono font-black text-amber-300 tabular-nums hidden sm:inline">
-          {Math.floor(timerSeconds / 60)}:{(timerSeconds % 60).toString().padStart(2, "0")}
+          {formatRestTime(seconds)}
         </span>
-      ) : null}
+      )}
     </button>
   );
+}
+
+// 倒數期間保持螢幕亮著：手機放地上時不會自動鎖屏，數字看得到、結束提示音也才響得出來
+function useScreenAwake(active: boolean) {
+  useEffect(() => {
+    if (!active || typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    let cancelled = false;
+    let lock: WakeLockSentinel | null = null;
+
+    async function acquire() {
+      if (cancelled || document.visibilityState !== "visible" || (lock && !lock.released)) return;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (cancelled) void next.release();
+        else lock = next;
+      } catch {
+        // 省電模式等情況會被拒絕：忽略即可
+      }
+    }
+
+    void acquire();
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", acquire);
+      void lock?.release().catch(() => {});
+    };
+  }, [active]);
 }
 
 interface RestTimerHudProps {
@@ -139,324 +135,124 @@ export function RestTimerHud({
   restSeconds,
   onDismissRestPrompt,
 }: RestTimerHudProps) {
-  const restSecondsRef = useRef(restSeconds);
-  useEffect(() => {
-    restSecondsRef.current = restSeconds;
-  }, [restSeconds]);
-  const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
-  const [timerActive, setTimerActive] = useState<boolean>(false);
-  const [timerFinished, setTimerFinished] = useState<boolean>(false);
-  const targetEndTimeRef = useRef<number | null>(null);
-  const finishTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const onDismissRestPromptRef = useRef(onDismissRestPrompt);
-  onDismissRestPromptRef.current = onDismissRestPrompt;
+  const [seconds, setSeconds] = useState<number | null>(null);
+  const [finished, setFinished] = useState(false);
 
-  function clearFinishTimeout() {
-    if (finishTimeoutRef.current) {
-      clearTimeout(finishTimeoutRef.current);
-      finishTimeoutRef.current = null;
-    }
-  }
-
-  function getAudioContext(): AudioContext | null {
-    if (typeof window === "undefined") return null;
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx) {
-          audioCtxRef.current = new AudioCtx();
-        }
-      }
-      if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-      return audioCtxRef.current;
-    } catch {
-      return null;
-    }
-  }
-
-  function playRestTimerBeep() {
-    try {
-      const ctx = getAudioContext();
-      if (!ctx) return;
-      if (ctx.state === "suspended") {
-        ctx.resume().catch(() => {});
-      }
-
-      const now = ctx.currentTime;
-
-      const osc1 = ctx.createOscillator();
-      const gain1 = ctx.createGain();
-      osc1.type = "sine";
-      osc1.frequency.setValueAtTime(880, now);
-      gain1.gain.setValueAtTime(0.0001, now);
-      gain1.gain.exponentialRampToValueAtTime(0.2, now + 0.02);
-      gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
-      osc1.connect(gain1);
-      gain1.connect(ctx.destination);
-      osc1.start(now);
-      osc1.stop(now + 0.25);
-
-      const osc2 = ctx.createOscillator();
-      const gain2 = ctx.createGain();
-      osc2.type = "sine";
-      osc2.frequency.setValueAtTime(1760, now + 0.18);
-      gain2.gain.setValueAtTime(0.0001, now + 0.18);
-      gain2.gain.exponentialRampToValueAtTime(0.2, now + 0.2);
-      gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-      osc2.connect(gain2);
-      gain2.connect(ctx.destination);
-      osc2.start(now + 0.18);
-      osc2.stop(now + 0.55);
-    } catch (err) {
-      console.warn("Rest timer beep failed:", err);
-    }
-  }
+  useScreenAwake(seconds !== null);
 
   useEffect(() => {
-    // 在使用者第一次點擊時就建立並解鎖音效，自動開始的休息倒數結束時才響得出提示音（iOS 需使用者手勢）
-    const unlockAudio = () => {
-      getAudioContext();
-    };
-    window.addEventListener("pointerdown", unlockAudio, { passive: true });
-    window.addEventListener("keydown", unlockAudio, { passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", unlockAudio);
-      window.removeEventListener("keydown", unlockAudio);
-      try {
-        if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
-          audioCtxRef.current.close().catch(() => {});
-          audioCtxRef.current = null;
-        }
-      } catch {}
-    };
-  }, []);
-
-  const playRestTimerBeepRef = useRef<() => void>(() => {});
-  playRestTimerBeepRef.current = playRestTimerBeep;
-
-  useEffect(() => {
-    function syncTimerState() {
-      const storedEndStr = localStorage.getItem("workout_timer_end");
-      if (!storedEndStr) {
-        setTimerActive(false);
-        setTimerSeconds(null);
-        targetEndTimeRef.current = null;
+    function sync() {
+      const state = consumeRestTimer();
+      if (state.status === "running") {
+        setSeconds(state.remaining);
+        setFinished(false);
         return;
       }
-
-      const endMs = parseInt(storedEndStr, 10);
-      const now = Date.now();
-      const remain = Math.ceil((endMs - now) / 1000);
-
-      if (remain <= 0) {
-        setTimerSeconds(0);
-        setTimerActive(false);
-        targetEndTimeRef.current = null;
-        localStorage.removeItem("workout_timer_end");
-
-        if (now - endMs < 8000) {
-          playRestTimerBeepRef.current();
-          if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-            try {
-              navigator.vibrate([200, 100, 200]);
-            } catch {}
-          }
-        }
-
-        clearFinishTimeout();
-        setTimerFinished(true);
-      } else {
-        clearFinishTimeout();
-        targetEndTimeRef.current = endMs;
-        setTimerSeconds(remain);
-        setTimerActive(true);
-        setTimerFinished(false);
+      setSeconds(null);
+      if (state.status === "finished") {
+        setFinished(true);
+        if (state.shouldAlert) alertRestFinished();
       }
     }
-
-    function handleStopEvent() {
-      clearFinishTimeout();
-      setTimerActive(false);
-      setTimerSeconds(null);
-      targetEndTimeRef.current = null;
-      setTimerFinished(false);
+    function handleStop() {
+      setSeconds(null);
+      setFinished(false);
+    }
+    function handleVisibility() {
+      if (document.visibilityState === "visible") sync();
     }
 
-    syncTimerState();
-    const interval = setInterval(syncTimerState, 500);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        syncTimerState();
-      }
-    };
-
-    window.addEventListener("workout_timer_update", syncTimerState);
-    window.addEventListener("workout_timer_stop", handleStopEvent);
-    window.addEventListener("storage", syncTimerState);
+    sync();
+    const interval = setInterval(sync, 500);
+    window.addEventListener("workout_timer_update", sync);
+    window.addEventListener("workout_timer_stop", handleStop);
+    window.addEventListener("storage", sync);
     document.addEventListener("visibilitychange", handleVisibility);
-
     return () => {
       clearInterval(interval);
-      clearFinishTimeout();
-      window.removeEventListener("workout_timer_update", syncTimerState);
-      window.removeEventListener("workout_timer_stop", handleStopEvent);
-      window.removeEventListener("storage", syncTimerState);
+      window.removeEventListener("workout_timer_update", sync);
+      window.removeEventListener("workout_timer_stop", handleStop);
+      window.removeEventListener("storage", sync);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
 
-  function startRestTimer(seconds: number) {
-    clearFinishTimeout();
-    onDismissRestPrompt();
-    getAudioContext();
-    const end = Date.now() + seconds * 1000;
-    targetEndTimeRef.current = end;
-    setTimerSeconds(seconds);
-    setTimerActive(true);
-    setTimerFinished(false);
-    try {
-      localStorage.setItem("workout_timer_end", end.toString());
-      const loc = sessionLocation ? ` (${sessionLocation})` : "";
-      const title = sessionTargetMuscle ? `${sessionTargetMuscle}${loc}` : "訓練休息";
-      localStorage.setItem(
-        "workout_timer_info",
-        JSON.stringify({
-          sessionId,
-          title,
-        })
-      );
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_timer_update"));
-    }
-  }
-
-  function adjustRestSeconds(seconds: number) {
-    clearFinishTimeout();
-    setTimerFinished(false);
-    const storedEndStr = typeof window !== "undefined" ? localStorage.getItem("workout_timer_end") : null;
-    const currentEnd = storedEndStr ? parseInt(storedEndStr, 10) : (targetEndTimeRef.current || Date.now());
-    const newEnd = currentEnd + seconds * 1000;
-    const now = Date.now();
-    const remain = Math.ceil((newEnd - now) / 1000);
-
-    if (remain <= 0) {
-      stopRestTimer();
-      return;
-    }
-
-    targetEndTimeRef.current = newEnd;
-    setTimerSeconds(remain);
-    setTimerActive(true);
-    try {
-      localStorage.setItem("workout_timer_end", newEnd.toString());
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_timer_update"));
-    }
-  }
-
-  function stopRestTimer() {
-    clearFinishTimeout();
-    setTimerActive(false);
-    setTimerSeconds(null);
-    targetEndTimeRef.current = null;
-    setTimerFinished(false);
-    try {
-      localStorage.removeItem("workout_timer_end");
-      localStorage.removeItem("workout_timer_info");
-    } catch {}
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("workout_timer_update"));
-    }
-  }
-
-  // 打勾完成一組 / 新增一組後直接開始 2:30 休息倒數，不再多跳一個「開始休息」提示要再點一次
-  const startRestTimerRef = useRef<(seconds: number) => void>(() => {});
-  startRestTimerRef.current = startRestTimer;
+  // 打勾完成一組 / 新增一組後直接開始休息倒數，不再多跳一個「開始休息」提示要再點一次
+  const beginRestRef = useRef<() => void>(() => {});
   useEffect(() => {
-    if (!restPromptSetId) return;
-    if (!isRestTimerActiveInStorage()) {
-      startRestTimerRef.current(restSecondsRef.current || DEFAULT_REST_SECONDS);
-    } else {
-      onDismissRestPromptRef.current();
-    }
+    beginRestRef.current = () => {
+      if (!isRestTimerActiveInStorage()) {
+        startRestTimer(restSeconds || DEFAULT_REST_SECONDS, {
+          sessionId,
+          title: restTitle(sessionTargetMuscle, sessionLocation),
+        });
+      }
+      onDismissRestPrompt();
+    };
+  });
+  useEffect(() => {
+    if (restPromptSetId) beginRestRef.current();
   }, [restPromptSetId]);
 
-  if (hidden) return null;
+  if (hidden || (seconds === null && !finished)) return null;
 
   return (
-    <>
-      {/* 🚀 休息計時器：大字放遠看 HUD Bar (字體 text-3xl/4xl 巨型金色發光，放地上遠遠看一清二楚，不擋組數列表與編輯操作) */}
-      {((timerActive && timerSeconds !== null && timerSeconds > 0) || timerFinished) && (
-        <div className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 pointer-events-auto max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
-          {timerFinished ? (
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 sm:gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-emerald-500/30 text-white select-none animate-pulse">
-              <div className="flex items-center gap-2">
-                <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
-                <div className="flex flex-col">
-                  <span className="text-xs sm:text-sm font-black text-emerald-300 shrink-0">休息結束！</span>
-                  <span className="text-[10px] sm:text-[11px] text-gray-300 shrink-0">出擊下一組保持節奏 💪</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={stopRestTimer}
-                className="px-2.5 sm:px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 shadow-lg"
-              >
-                開始下一組
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center flex-nowrap whitespace-nowrap gap-2 sm:gap-2.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl px-3 sm:px-4 py-2 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30">
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <Timer className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-spin shrink-0" style={{ animationDuration: "3s" }} />
-                <span className="font-mono font-black text-3xl sm:text-4xl text-amber-300 tracking-wider tabular-nums shrink-0 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
-                  {Math.floor((timerSeconds || 0) / 60)}:{((timerSeconds || 0) % 60).toString().padStart(2, "0")}
-                </span>
-              </div>
-
-              <div className="w-px h-6 bg-white/20 shrink-0" />
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => adjustRestSeconds(-30)}
-                  className="px-2 py-1.5 rounded-lg text-xs font-black text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="減少 30 秒"
-                >
-                  -30
-                </button>
-                <button
-                  type="button"
-                  onClick={() => adjustRestSeconds(30)}
-                  className="px-2 py-1.5 rounded-lg text-xs font-black text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-90 transition-all cursor-pointer shrink-0"
-                  title="增加 30 秒"
-                >
-                  +30
-                </button>
-              </div>
-
-              <div className="w-px h-6 bg-white/20 shrink-0" />
-
-              <button
-                type="button"
-                onClick={stopRestTimer}
-                className="p-1.5 text-gray-400 hover:text-red-400 rounded-lg hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
-                title="結束休息"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+    // 休息計時器：大字放遠看 HUD Bar（放地上遠遠看一清二楚，不擋組數列表與編輯操作）
+    <div className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
+      {finished ? (
+        <div
+          role="status"
+          className="flex items-center whitespace-nowrap gap-3 bg-[#0b1f14]/98 border-2 border-emerald-400 backdrop-blur-md rounded-2xl pl-3.5 pr-1.5 py-1.5 shadow-2xl shadow-emerald-500/30 text-white"
+        >
+          <Check className="w-5 h-5 text-emerald-400 stroke-[3] shrink-0" />
+          <div className="flex flex-col">
+            <span className="text-sm font-black text-emerald-300">休息結束！</span>
+            <span className="text-[11px] text-gray-300">出擊下一組保持節奏 💪</span>
+          </div>
+          <button
+            type="button"
+            onClick={stopRestTimer}
+            className="h-11 px-4 bg-emerald-500 hover:bg-emerald-400 text-black text-sm font-black rounded-xl active:scale-95 transition-all cursor-pointer shadow-lg"
+          >
+            開始下一組
+          </button>
+        </div>
+      ) : (
+        <div
+          role="timer"
+          aria-label="組間休息倒數"
+          className="flex items-center whitespace-nowrap gap-1.5 bg-[#0d0f17]/98 backdrop-blur-md border border-amber-500/60 rounded-2xl pl-3.5 pr-1 py-1 shadow-2xl shadow-black/90 ring-1 ring-amber-500/30"
+        >
+          <Timer className="w-5 h-5 text-amber-400 shrink-0" />
+          <span className="font-mono font-black text-3xl sm:text-4xl text-amber-300 tracking-wider tabular-nums mr-1.5 drop-shadow-[0_2px_14px_rgba(251,191,36,0.65)]">
+            {formatRestTime(seconds ?? 0)}
+          </span>
+          <button
+            type="button"
+            onClick={() => adjustRestTimer(-30)}
+            className="h-11 min-w-12 rounded-xl text-sm font-black text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 active:scale-95 transition-all cursor-pointer"
+            aria-label="減少 30 秒"
+          >
+            -30
+          </button>
+          <button
+            type="button"
+            onClick={() => adjustRestTimer(30)}
+            className="h-11 min-w-12 rounded-xl text-sm font-black text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 active:scale-95 transition-all cursor-pointer"
+            aria-label="增加 30 秒"
+          >
+            +30
+          </button>
+          <button
+            type="button"
+            onClick={stopRestTimer}
+            className="w-11 h-11 flex items-center justify-center text-gray-400 hover:text-red-400 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
+            aria-label="結束休息"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
       )}
-    </>
+    </div>
   );
 }

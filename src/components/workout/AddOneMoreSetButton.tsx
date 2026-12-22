@@ -5,7 +5,7 @@ import type { Exercise, SetItem } from "@/lib/types";
 export interface AddOneMoreSetButtonProps {
   exSets: SetItem[];
   exercise: Exercise | undefined;
-  handleAddOneMoreSet: (last: SetItem, blockSets?: SetItem[]) => Promise<void>;
+  handleAddOneMoreSet: (last: SetItem) => Promise<void>;
 }
 
 export function AddOneMoreSetButton({
@@ -21,8 +21,8 @@ export function AddOneMoreSetButton({
     <div className="pt-1.5 flex justify-end">
       <button
         type="button"
-        onClick={() => handleAddOneMoreSet(lastSetInBlock, exSets)}
-        className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-sm"
+        onClick={() => handleAddOneMoreSet(lastSetInBlock)}
+        className="text-xs bg-[#181b26] hover:bg-[#202533] border border-[#262b3d] hover:border-emerald-500/50 text-emerald-400 font-bold px-3 h-10 rounded-xl flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-sm"
         title="快速複製上一組的重量與次數加做一組"
       >
         <Plus className="w-3.5 h-3.5 stroke-[3]" />

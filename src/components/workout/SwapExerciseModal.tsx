@@ -1,15 +1,17 @@
 import type { Dispatch, SetStateAction } from "react";
-import { Repeat, Search, X } from "lucide-react";
+import { Repeat, Search } from "lucide-react";
 import { HIDDEN_LEGACY_EXERCISE_IDS } from "@/lib/db/cloud";
 import { getPrimaryMuscle } from "@/lib/workout-utils";
 import type { Exercise, WorkoutSession } from "@/lib/types";
+import { ModalCloseButton, ModalShell } from "./ModalShell";
 
 // 替換動作 Modal (現場器材有人在用時一鍵替換)
 export interface SwapExerciseModalProps {
-  setShowSwapModal: Dispatch<SetStateAction<boolean>>;
+  onClose: () => void;
   swapSourceExercise: Exercise;
-  setSwapSourceExercise: Dispatch<SetStateAction<Exercise | null>>;
-  setSwapTargetSetIds: Dispatch<SetStateAction<string[]>>;
+  /** 段落中已完成的組數與總組數 */
+  swapDoneCount: number;
+  swapTotalCount: number;
   swapSearchQuery: string;
   setSwapSearchQuery: Dispatch<SetStateAction<string>>;
   swapMuscleFilter: string;
@@ -20,10 +22,10 @@ export interface SwapExerciseModalProps {
 }
 
 export function SwapExerciseModal({
-  setShowSwapModal,
+  onClose,
   swapSourceExercise,
-  setSwapSourceExercise,
-  setSwapTargetSetIds,
+  swapDoneCount,
+  swapTotalCount,
   swapSearchQuery,
   setSwapSearchQuery,
   swapMuscleFilter,
@@ -33,51 +35,42 @@ export function SwapExerciseModal({
   handleConfirmSwapExercise,
 }: SwapExerciseModalProps) {
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto"
-      onClick={() => {
-        setShowSwapModal(false);
-        setSwapSourceExercise(null);
-        setSwapTargetSetIds([]);
-      }}
+    <ModalShell
+      label="替換動作"
+      onClose={onClose}
+      panelClassName="border border-amber-500/40 max-w-md p-5 space-y-3.5"
     >
-      <div
-        className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-3.5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
           <div>
             <h3 className="font-bold text-white text-sm flex items-center gap-1.5">
               <Repeat className="w-4 h-4 text-amber-400" />
               <span>替換動作</span>
             </h3>
-            <p className="text-[11px] text-gray-400 mt-0.5">
-              將【<span className="text-amber-300 font-bold">{swapSourceExercise.name}</span>】替換為其他動作，保留已排組數
+            <p className="text-xs text-gray-400 mt-0.5">
+              將【<span className="text-amber-300 font-bold">{swapSourceExercise.name}</span>】換成其他動作
+            </p>
+            <p className="text-xs text-gray-400 mt-1">
+              {swapDoneCount === 0
+                ? `${swapTotalCount} 組會帶入新動作的上次重量`
+                : swapDoneCount === swapTotalCount
+                ? "這段已全部完成：只更正動作名稱，重量與次數不變"
+                : `已完成的 ${swapDoneCount} 組不會被清掉，未做的 ${swapTotalCount - swapDoneCount} 組帶入新動作的上次重量`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowSwapModal(false);
-              setSwapSourceExercise(null);
-              setSwapTargetSetIds([]);
-            }}
-            className="text-gray-400 hover:text-white p-1"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <ModalCloseButton onClose={onClose} />
         </div>
 
         {/* 搜尋欄位與部位篩選 */}
         <div className="space-y-2">
           <div className="relative">
-            <Search className="w-4 h-4 text-gray-500 absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search"
+              aria-label="搜尋動作"
               placeholder="搜尋欲替換之動作名稱..."
               value={swapSearchQuery}
               onChange={(e) => setSwapSearchQuery(e.target.value)}
-              className="w-full bg-[#181b26] border border-[#262b3d] rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-gray-500 outline-none focus:border-amber-400"
+              className="w-full bg-[#181b26] border border-[#262b3d] rounded-xl pl-9 pr-3 h-11 text-base sm:text-sm text-white placeholder-gray-500 outline-none focus:border-amber-400"
             />
           </div>
 
@@ -86,7 +79,7 @@ export function SwapExerciseModal({
             <button
               type="button"
               onClick={() => setSwapMuscleFilter("default")}
-              className={`text-[11px] px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
+              className={`text-xs px-3 h-9 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
                 swapMuscleFilter === "default"
                   ? "bg-amber-500 text-black shadow-sm font-black"
                   : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
@@ -97,7 +90,7 @@ export function SwapExerciseModal({
             <button
               type="button"
               onClick={() => setSwapMuscleFilter("all")}
-              className={`text-[11px] px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
+              className={`text-xs px-3 h-9 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
                 swapMuscleFilter === "all"
                   ? "bg-amber-500 text-black shadow-sm font-black"
                   : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
@@ -110,7 +103,7 @@ export function SwapExerciseModal({
                 key={mg}
                 type="button"
                 onClick={() => setSwapMuscleFilter(mg)}
-                className={`text-[11px] px-2.5 py-1 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
+                className={`text-xs px-3 h-9 rounded-lg font-bold shrink-0 transition-all cursor-pointer ${
                   swapMuscleFilter === mg
                     ? "bg-amber-500 text-black shadow-sm font-black"
                     : "bg-[#181b26] text-gray-400 hover:text-white border border-[#262b3d]"
@@ -123,7 +116,7 @@ export function SwapExerciseModal({
         </div>
 
         {/* 動作清單 */}
-        <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+        <div className="max-h-[45dvh] overflow-y-auto overscroll-contain space-y-1.5 pr-1">
           {(() => {
             const query = swapSearchQuery.trim().toLowerCase();
             const available = exercises.filter((e) => {
@@ -142,8 +135,8 @@ export function SwapExerciseModal({
 
             if (available.length === 0) {
               return (
-                <div className="text-center py-6 text-xs text-gray-500">
-                  查無可替換之動作，請輸入關鍵字搜尋
+                <div className="text-center py-6 text-xs text-gray-400">
+                  找不到符合的動作，試試其他部位或關鍵字
                 </div>
               );
             }
@@ -161,13 +154,13 @@ export function SwapExerciseModal({
                 key={newEx.id}
                 type="button"
                 onClick={() => handleConfirmSwapExercise(newEx)}
-                className="w-full text-left p-2.5 rounded-xl bg-[#181b26] hover:bg-amber-500 hover:text-black border border-[#262b3d] hover:border-amber-400 transition-all group flex items-center justify-between cursor-pointer"
+                className="w-full text-left px-3 py-2.5 min-h-11 rounded-xl bg-[#181b26] hover:bg-amber-500 hover:text-black border border-[#262b3d] hover:border-amber-400 transition-all group flex items-center justify-between cursor-pointer"
               >
                 <div>
-                  <span className="font-bold text-xs text-gray-100 group-hover:text-black block">
+                  <span className="font-bold text-sm text-gray-100 group-hover:text-black block">
                     {newEx.name}
                   </span>
-                  <span className="text-[10px] text-gray-400 group-hover:text-black/80">
+                  <span className="text-xs text-gray-400 group-hover:text-black/80">
                     {newEx.muscle_group}
                     {newEx.weight_type === "dumbbell_single" && " • 單邊啞鈴"}
                     {newEx.weight_type === "bodyweight" && " • 自重"}
@@ -184,17 +177,12 @@ export function SwapExerciseModal({
         <div className="pt-1">
           <button
             type="button"
-            onClick={() => {
-              setShowSwapModal(false);
-              setSwapSourceExercise(null);
-              setSwapTargetSetIds([]);
-            }}
-            className="w-full bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
+            onClick={onClose}
+            className="w-full bg-[#181b26] text-gray-300 h-11 rounded-xl text-sm font-bold hover:bg-[#202533] cursor-pointer"
           >
             取消
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

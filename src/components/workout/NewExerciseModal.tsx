@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
-import { Plus, X } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { MuscleGroup, WeightType } from "@/lib/types";
+import { ModalCloseButton, ModalShell } from "./ModalShell";
 
 // 現場自訂建立新動作 Modal (隨時自訂啞鈴側平舉等新器材/動作)
 export interface NewExerciseModalProps {
@@ -11,6 +12,7 @@ export interface NewExerciseModalProps {
   setNewExMuscle: Dispatch<SetStateAction<MuscleGroup>>;
   newExType: WeightType;
   setNewExType: Dispatch<SetStateAction<WeightType>>;
+  isCreating: boolean;
   handleCreateCustomExercise: () => Promise<void>;
 }
 
@@ -22,35 +24,28 @@ export function NewExerciseModal({
   setNewExMuscle,
   newExType,
   setNewExType,
+  isCreating,
   handleCreateCustomExercise,
 }: NewExerciseModalProps) {
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
-      onClick={() => setShowNewExerciseModal(false)}
+    <ModalShell
+      label="現場自訂新動作"
+      onClose={() => setShowNewExerciseModal(false)}
+      panelClassName="border border-emerald-500/40 max-w-sm p-5 space-y-4"
     >
-      <div
-        className="bg-[#12141c] border border-emerald-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-center justify-between border-b border-[#262b3d] pb-3">
           <div className="flex items-center gap-2">
             <Plus className="w-5 h-5 text-emerald-400 stroke-[3]" />
             <h3 className="font-bold text-white text-base">現場自訂新動作</h3>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowNewExerciseModal(false)}
-            className="text-gray-400 hover:text-white p-1 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <ModalCloseButton onClose={() => setShowNewExerciseModal(false)} />
         </div>
 
         <div className="space-y-3">
           <div>
-            <label className="text-xs text-gray-300 block mb-1 font-bold">動作名稱</label>
+            <label htmlFor="new-ex-name" className="text-xs text-gray-300 block mb-1 font-bold">動作名稱</label>
             <input
+              id="new-ex-name"
               type="text"
               placeholder="例如：啞鈴側平舉、羅馬尼亞硬舉"
               value={newExName}
@@ -61,8 +56,9 @@ export function NewExerciseModal({
           </div>
 
           <div>
-            <label className="text-xs text-gray-300 block mb-1 font-bold">訓練部位</label>
+            <label htmlFor="new-ex-muscle" className="text-xs text-gray-300 block mb-1 font-bold">訓練部位</label>
             <select
+              id="new-ex-muscle"
               value={newExMuscle}
               onChange={(e) => setNewExMuscle(e.target.value as MuscleGroup)}
               className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 focus:border-emerald-500 outline-none"
@@ -79,8 +75,9 @@ export function NewExerciseModal({
           </div>
 
           <div>
-            <label className="text-xs text-gray-300 block mb-1 font-bold">重量類型</label>
+            <label htmlFor="new-ex-type" className="text-xs text-gray-300 block mb-1 font-bold">重量類型</label>
             <select
+              id="new-ex-type"
               value={newExType}
               onChange={(e) => setNewExType(e.target.value as WeightType)}
               className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2.5 focus:border-emerald-500 outline-none"
@@ -99,20 +96,19 @@ export function NewExerciseModal({
           <button
             type="button"
             onClick={() => setShowNewExerciseModal(false)}
-            className="flex-1 bg-[#181b26] text-gray-300 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
+            className="flex-1 bg-[#181b26] text-gray-300 h-11 rounded-xl text-sm font-bold hover:bg-[#202533] cursor-pointer"
           >
             取消
           </button>
           <button
             type="button"
-            disabled={!newExName.trim()}
+            disabled={!newExName.trim() || isCreating}
             onClick={handleCreateCustomExercise}
-            className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black py-2.5 rounded-xl text-xs font-black shadow transition-all cursor-pointer"
+            className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black h-11 rounded-xl text-sm font-black shadow transition-all cursor-pointer"
           >
-            建立並立即選取
+            {isCreating ? "建立中..." : "建立並立即選取"}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

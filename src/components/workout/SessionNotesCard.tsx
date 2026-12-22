@@ -24,11 +24,13 @@ export function SessionNotesCard({
 }: SessionNotesCardProps) {
   return (
     <div className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-3.5 space-y-2 shadow-sm transition-all">
-      <div
+      <button
+        type="button"
+        aria-expanded={showSessionNotesCard}
         onClick={() => setShowSessionNotesCard((prev) => !prev)}
-        className="flex items-center justify-between cursor-pointer select-none"
+        className="w-full min-h-9 -my-1 flex items-center justify-between text-left cursor-pointer select-none"
       >
-        <div className="flex items-center gap-2">
+        <span className="flex items-center gap-2">
           <span className="text-amber-400 font-bold text-xs flex items-center gap-1.5">
             <span>📝</span>
             <span>今日訓練備註 / 整體狀態感受度</span>
@@ -42,15 +44,16 @@ export function SessionNotesCard({
               (選填)
             </span>
           )}
-        </div>
+        </span>
         <span className="text-xs text-gray-400 font-bold hover:text-white transition-all">
           {showSessionNotesCard ? "收起 ▲" : "展開 ▼"}
         </span>
-      </div>
+      </button>
 
       {showSessionNotesCard ? (
         <div className="space-y-2 pt-1 animate-in fade-in duration-150">
           <textarea
+            aria-label="今日訓練備註"
             rows={2}
             value={sessionNotes}
             onChange={(e) => {
@@ -84,7 +87,7 @@ export function SessionNotesCard({
                       : `[${label}]`;
                     handleSaveSessionNotes(updated);
                   }}
-                  className={`text-[10px] px-2 py-0.5 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-300 active:scale-95 cursor-pointer font-bold transition-all ${cls}`}
+                  className={`text-xs px-2.5 h-9 rounded-lg bg-[#181b26] border border-[#262b3d] text-gray-300 active:scale-95 cursor-pointer font-bold transition-all ${cls}`}
                 >
                   +{label}
                 </button>
@@ -93,7 +96,7 @@ export function SessionNotesCard({
             <button
               type="button"
               onClick={() => handleSaveSessionNotes(sessionNotes)}
-              className="text-[11px] font-bold text-amber-400 hover:text-amber-300 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer"
+              className="text-xs font-bold text-amber-400 hover:text-amber-300 px-3 h-9 rounded-lg bg-amber-500/10 border border-amber-500/30 cursor-pointer"
             >
               {sessionNotesSavedToast ? "已儲存 ✓" : "儲存備註"}
             </button>

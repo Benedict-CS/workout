@@ -6,6 +6,7 @@ export type PRCelebration = {
   reps: number;
   diffText: string;
   prevText: string;
+  setId?: string;
 };
 
 // 🏆 PR 突破個人紀錄即時高光慶祝與卡片發光 ID
@@ -30,6 +31,7 @@ export function usePRCelebration() {
       reps,
       diffText,
       prevText,
+      setId,
     });
 
     if (setId) {
@@ -52,5 +54,11 @@ export function usePRCelebration() {
     }, 5500);
   }
 
-  return { prCelebration, setPrCelebration, recentPRSetId, triggerPRCelebration };
+  // 取消打勾 / 刪除 / 儲存失敗時，把那一組的慶祝一併收起
+  function dismissPRCelebrationFor(setId: string) {
+    setPrCelebration((cur) => (cur?.setId === setId ? null : cur));
+    setRecentPRSetId((cur) => (cur === setId ? null : cur));
+  }
+
+  return { prCelebration, setPrCelebration, recentPRSetId, triggerPRCelebration, dismissPRCelebrationFor };
 }

@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
-import { Pencil, X } from "lucide-react";
+import { Pencil } from "lucide-react";
 import { LOCATION_OPTIONS } from "@/lib/workout-page-helpers";
+import { ModalCloseButton, ModalShell } from "./ModalShell";
 
 // ✏️ 修改訓練標題與場次資訊 Modal
 export interface EditSessionModalProps {
@@ -15,6 +16,7 @@ export interface EditSessionModalProps {
   setEditLocation: Dispatch<SetStateAction<string>>;
   editMonthlyIndex: number;
   computedMonthlyIndex: number | undefined;
+  isSaving: boolean;
   handleSaveSessionDetails: () => Promise<void>;
 }
 
@@ -30,35 +32,28 @@ export function EditSessionModal({
   setEditLocation,
   editMonthlyIndex,
   computedMonthlyIndex,
+  isSaving,
   handleSaveSessionDetails,
 }: EditSessionModalProps) {
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto animate-in fade-in duration-200"
-      onClick={() => setShowEditSessionModal(false)}
+    <ModalShell
+      label="修改訓練場次資訊"
+      onClose={() => setShowEditSessionModal(false)}
+      panelClassName="border border-amber-500/40 max-w-sm p-5 space-y-4"
     >
-      <div
-        className="bg-[#12141c] border border-amber-500/40 rounded-2xl max-w-sm w-full max-h-[90dvh] overflow-y-auto my-auto p-5 space-y-4 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-center justify-between border-b border-[#262b3d] pb-2.5">
           <h3 className="font-bold text-white text-sm flex items-center gap-2">
             <Pencil className="w-4 h-4 text-amber-400" />
             <span>修改訓練場次資訊</span>
           </h3>
-          <button
-            type="button"
-            onClick={() => setShowEditSessionModal(false)}
-            className="text-gray-400 hover:text-white p-1 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <ModalCloseButton onClose={() => setShowEditSessionModal(false)} />
         </div>
 
         <div className="space-y-3 text-xs">
           <div>
-            <label className="text-gray-300 font-bold block mb-1">自訂訓練標題</label>
+            <label className="text-gray-300 font-bold block mb-1" htmlFor="edit-session-title">自訂訓練標題</label>
             <input
+              id="edit-session-title"
               type="text"
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
@@ -69,8 +64,9 @@ export function EditSessionModal({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="text-gray-300 font-bold block mb-1">訓練日期</label>
+              <label className="text-gray-300 font-bold block mb-1" htmlFor="edit-session-date">訓練日期</label>
               <input
+                id="edit-session-date"
                 type="date"
                 value={editDate}
                 onChange={(e) => setEditDate(e.target.value)}
@@ -78,7 +74,7 @@ export function EditSessionModal({
               />
             </div>
             <div>
-              <label className="text-gray-300 font-bold block mb-1">當月場次 (第幾次)</label>
+              <span className="text-gray-300 font-bold block mb-1">當月場次 (第幾次)</span>
               <div className="w-full bg-[#181b26]/60 border border-[#262b3d] text-gray-300 text-xs rounded-xl p-2 font-bold text-center select-none">
                 {editTargetMuscle === "游泳" || editTargetMuscle === "有氧"
                   ? `${editTargetMuscle}場次 (不計入重訓)`
@@ -88,14 +84,15 @@ export function EditSessionModal({
           </div>
 
           <div>
-            <label className="text-gray-300 font-bold block mb-1">訓練部位</label>
+            <span className="text-gray-300 font-bold block mb-1">訓練部位</span>
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
               {["胸", "背", "腿", "肩", "游泳", "有氧"].map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => setEditTargetMuscle(m)}
-                  className={`py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                  aria-pressed={editTargetMuscle === m}
+                  className={`h-10 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
                     editTargetMuscle === m
                       ? "bg-amber-500 text-black border-amber-400 font-black shadow-sm"
                       : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -108,14 +105,15 @@ export function EditSessionModal({
           </div>
 
           <div>
-            <label className="text-gray-300 font-bold block mb-1">訓練場地</label>
+            <span className="text-gray-300 font-bold block mb-1">訓練場地</span>
             <div className="grid grid-cols-2 gap-1.5 mb-1.5">
               {LOCATION_OPTIONS.map((loc) => (
                 <button
                   key={loc}
                   type="button"
                   onClick={() => setEditLocation(loc)}
-                  className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition-all truncate text-center cursor-pointer ${
+                  aria-pressed={editLocation === loc}
+                  className={`h-10 px-2 rounded-lg text-xs font-bold border transition-all truncate text-center cursor-pointer ${
                     editLocation === loc
                       ? "bg-emerald-500 text-black border-emerald-400 font-black"
                       : "bg-[#181b26] text-gray-400 border-[#262b3d]"
@@ -129,6 +127,7 @@ export function EditSessionModal({
               type="text"
               value={editLocation}
               onChange={(e) => setEditLocation(e.target.value)}
+              aria-label="自訂場地名稱"
               placeholder="自訂場地名稱..."
               className="w-full bg-[#181b26] border border-[#262b3d] text-white text-xs rounded-xl p-2 outline-none focus:border-amber-400"
             />
@@ -139,19 +138,19 @@ export function EditSessionModal({
           <button
             type="button"
             onClick={() => setShowEditSessionModal(false)}
-            className="flex-1 bg-[#181b26] text-gray-400 py-2.5 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
+            className="flex-1 bg-[#181b26] text-gray-300 py-3 rounded-xl text-xs font-bold hover:bg-[#202533] cursor-pointer"
           >
             取消
           </button>
           <button
             type="button"
+            disabled={isSaving}
             onClick={handleSaveSessionDetails}
-            className="flex-1 bg-amber-500 hover:bg-amber-400 text-black py-2.5 rounded-xl text-xs font-black shadow-lg cursor-pointer active:scale-95 transition-all"
+            className="flex-1 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-black py-3 rounded-xl text-xs font-black shadow-lg cursor-pointer active:scale-95 transition-all"
           >
-            儲存修改
+            {isSaving ? "儲存中..." : "儲存修改"}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

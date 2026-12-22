@@ -7,7 +7,7 @@ export interface BackfillBlockHintProps {
   setsByExercise: { exercise: Exercise | undefined; sets: SetItem[] }[];
   dockAppendMode: "append_end" | "backfill_block";
   setDockAppendMode: Dispatch<SetStateAction<"append_end" | "backfill_block">>;
-  handleSelectExercise: (exId: string, overrideTargetBlockIdx?: number) => Promise<void>;
+  handleSelectExercise: (exId: string, overrideTargetBlockIdx?: number) => void;
 }
 
 export function BackfillBlockHint({
@@ -41,12 +41,12 @@ export function BackfillBlockHint({
         onClick={() => {
           const nextMode = dockAppendMode === "append_end" ? "backfill_block" : "append_end";
           setDockAppendMode(nextMode);
-          void handleSelectExercise(
+          handleSelectExercise(
             selectedExId,
             nextMode === "backfill_block" ? earlierIdx : setsByExercise.length
           );
         }}
-        className="shrink-0 px-2 py-1 rounded-lg bg-[#12141c] border border-[#262b3d] hover:border-amber-400 text-amber-300 font-bold cursor-pointer"
+        className="shrink-0 px-2.5 h-10 rounded-lg bg-[#12141c] border border-[#262b3d] hover:border-amber-400 text-amber-300 font-bold cursor-pointer"
       >
         {dockAppendMode === "append_end"
           ? `改補入 #${earlierIdx + 1} 段`
