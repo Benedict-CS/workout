@@ -28,37 +28,86 @@ function handleUnauthorizedResponse() {
 }
 
 const NETWORK_RETRY_DELAY_MS = 600;
+/**
+ * 寫入卡在死掉的連線時，過這段時間就中斷並用新連線重送（同列後續寫入才不會一直排隊）。
+ * 只限第一次嘗試：重送那次不設上限，成功與否由伺服器或瀏覽器的實際結果決定，不會因逾時誤報失敗。
+ */
+const WRITE_RETRY_AFTER_MS = 20_000;
+/** 伺服器每批寫入 150 列；超過一批的匯入可能較久，不中斷 */
+const WRITE_RETRY_MAX_ROWS = 150;
+/** 讀取上限：有快取時畫面不等它（見 readOrCache），只是避免卡死的連線永遠擋住下一次更新 */
+const DELTA_TIMEOUT_MS = 30_000;
+const FULL_TIMEOUT_MS = 90_000;
+
+/** 沒有拿到伺服器的有效回應（離線、斷線、逾時），有別於伺服器明確回報的錯誤 */
+class CloudConnectionError extends Error {}
+
+const isOffline = () => typeof navigator !== "undefined" && !navigator.onLine;
+
+function connectionError(cause: unknown): CloudConnectionError {
+  return new CloudConnectionError(
+    isOffline() ? "目前離線，請恢復網路後再試" : "網路連線失敗，請檢查網路後再試",
+    { cause }
+  );
+}
+
+/** 執行 task，超過 timeoutMs 即中斷其中的請求 */
+async function withAbortTimeout<T>(
+  timeoutMs: number | undefined,
+  task: (signal?: AbortSignal) => Promise<T>
+): Promise<T> {
+  if (!timeoutMs) return task();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await task(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * 健身房訊號常瞬斷：連線層失敗（伺服器沒有回應）時自動重試一次。
  * 所有寫入都以固定 id upsert / 軟刪除，重送同一請求不會產生重複資料。
  */
-async function fetchCloud(url: string, init: RequestInit): Promise<Response> {
-  const isOffline = () => typeof navigator !== "undefined" && !navigator.onLine;
+async function fetchCloud(
+  url: string,
+  init: RequestInit,
+  retryAfterMs?: number
+): Promise<Response> {
   try {
-    return await fetch(url, init);
-  } catch (firstError) {
-    if (!isOffline()) {
-      await new Promise((resolve) => setTimeout(resolve, NETWORK_RETRY_DELAY_MS));
-      try {
-        return await fetch(url, init);
-      } catch {}
-    }
-    throw new Error(
-      isOffline() ? "目前離線，請恢復網路後再試" : "網路連線失敗，請檢查網路後再試",
-      { cause: firstError }
+    return await withAbortTimeout(retryAfterMs, (signal) =>
+      fetch(url, signal ? { ...init, signal } : init)
     );
+  } catch (firstError) {
+    // 讀取已逾時就不再重試；離線時重試也沒有意義
+    if (init.signal?.aborted || isOffline()) throw connectionError(firstError);
+    await new Promise((resolve) => setTimeout(resolve, NETWORK_RETRY_DELAY_MS));
+    try {
+      return await fetch(url, init);
+    } catch {
+      throw connectionError(firstError);
+    }
   }
 }
 
 async function cloudGet<T = any>(params: Record<string, string>): Promise<T> {
   const qs = new URLSearchParams(params).toString();
-  const res = await fetchCloud(`/api/cloud?${qs}`, {
-    method: "GET",
-    credentials: "include",
-    cache: "no-store",
+  const timeoutMs = params.mode === "delta" ? DELTA_TIMEOUT_MS : FULL_TIMEOUT_MS;
+  const { res, data } = await withAbortTimeout(timeoutMs, async (signal) => {
+    const res = await fetchCloud(`/api/cloud?${qs}`, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+      signal,
+    });
+    // 成功狀態但內容不完整（下載中斷、公共 Wi-Fi 登入頁）等同沒有連上
+    const data = await res.json().catch((err) => {
+      if (res.ok) throw connectionError(err);
+      return {};
+    });
+    return { res, data };
   });
-  const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     handleUnauthorizedResponse();
   }
@@ -83,7 +132,12 @@ function writeKeys(body: Record<string, any>): string[] {
  */
 async function cloudPost<T = any>(body: Record<string, any>): Promise<T> {
   const keys = writeKeys(body);
-  const before = Array.from(new Set(keys.map((k) => pendingWrites.get(k)).filter(Boolean)));
+  // 刪除場次會連帶刪除其組數：等所有進行中的寫入結束，避免較晚抵達的組數寫入讓組數復活成孤兒
+  const waitFor =
+    body.action === "delete_session"
+      ? Array.from(pendingWrites.values())
+      : keys.map((k) => pendingWrites.get(k)).filter(Boolean);
+  const before = Array.from(new Set(waitFor));
   const run = (before.length > 0 ? Promise.allSettled(before) : Promise.resolve()).then(() =>
     sendCloudPost<T>(body)
   );
@@ -101,7 +155,7 @@ async function sendCloudPost<T>(body: Record<string, any>): Promise<T> {
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify(body),
-  });
+  }, writeKeys(body).length <= WRITE_RETRY_MAX_ROWS ? WRITE_RETRY_AFTER_MS : undefined);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     handleUnauthorizedResponse();
@@ -118,6 +172,8 @@ export interface CloudSnapshot {
   sets: SetItem[];
   bigThree: BigThreeRecord | null;
   bodyWeights: BodyWeightRecord[];
+  /** 同日被較新紀錄蓋過、畫面不顯示的體重（例如手動值底下的匯入值）；舊版快取沒有此欄 */
+  hiddenBodyWeights?: BodyWeightRecord[];
   inbodyRecords: InBodyRecord[];
   fetchedAt: number;
   fingerprint: string;
@@ -127,6 +183,11 @@ let cachedSnapshot: CloudSnapshot | null = null;
 let inFlightFetch: Promise<CloudSnapshot> | null = null;
 let inFlightRefresh: Promise<{ snapshot: CloudSnapshot; changed: boolean }> | null = null;
 let inFlightRefreshShouldNotify = false;
+let inFlightFetchShouldNotify = false;
+/** 目前這次讀取的開始時間；多個呼叫端共用同一個等待額度 */
+let readStartedAt = 0;
+/** 最近一次讀取因連線失敗的時間；冷卻期內直接用快取，不讓每次換頁都重新等待 */
+let lastReadFailureAt = 0;
 /** 每次清空快取（登出 / 401）就 +1；較早發出的請求回來時不得再寫回快取或 localStorage */
 let cacheEpoch = 0;
 let migrationCheckedInSession = false;
@@ -453,6 +514,21 @@ function dedupeBodyWeightsByDate(list: BodyWeightRecord[]): BodyWeightRecord[] {
   return Array.from(bwByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** 每天只顯示一筆體重，其餘保留在 hiddenBodyWeights：刪除顯示中的那筆時才能立即換回，不必全量重抓 */
+function splitBodyWeights(all: BodyWeightRecord[], hiddenKnown = true) {
+  const bodyWeights = dedupeBodyWeightsByDate(all);
+  const shown = new Set(bodyWeights);
+  return {
+    bodyWeights,
+    hiddenBodyWeights: hiddenKnown ? all.filter((b) => !shown.has(b)) : undefined,
+  };
+}
+
+const allBodyWeights = (snap: Pick<CloudSnapshot, "bodyWeights" | "hiddenBodyWeights">) => [
+  ...snap.bodyWeights,
+  ...(snap.hiddenBodyWeights || []),
+];
+
 /** 時間戳統一轉毫秒比較：伺服器回傳 "+00:00"、本機為 "Z"，字串直接比對會誤判為不同 */
 function toMs(iso?: string | null): number {
   return iso ? Date.parse(iso) || 0 : 0;
@@ -772,21 +848,14 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     return cachedSnapshot;
   }
 
-  // 快取過期但已有同步水位：改走輕量 delta，而不是重新下載全部資料
-  if (
-    !force &&
-    cachedSnapshot &&
-    lastServerSyncAt &&
-    Date.now() - readLastFullSyncAt() < FULL_RESYNC_INTERVAL_MS
-  ) {
-    const fallback = cachedSnapshot;
-    try {
-      return (await refreshFromCloud(false)).snapshot;
-    } catch (err) {
-      // 離線或網路不穩：沿用現有快取，不讓頁面整個失敗
-      if (typeof navigator !== "undefined" && !navigator.onLine) return cachedSnapshot || fallback;
-      throw err;
-    }
+  if (!force && cachedSnapshot) {
+    if (Date.now() - lastReadFailureAt < READ_FAILURE_COOLDOWN_MS) return cachedSnapshot;
+    // 快取過期但已有同步水位：改走輕量 delta，而不是重新下載全部資料；每日一次才做全量校正
+    const useDelta = lastServerSyncAt && Date.now() - readLastFullSyncAt() < FULL_RESYNC_INTERVAL_MS;
+    return readOrCache(
+      useDelta ? refreshFromCloud(false).then((r) => r.snapshot) : startFullFetch(),
+      cachedSnapshot
+    );
   }
 
   // 冷啟動有唯讀快取時：0ms 先回傳快取畫面，並在背景立即跑 mode=delta 拉取跨裝置異動
@@ -803,17 +872,46 @@ export async function fetchCloudSnapshot(force = false): Promise<CloudSnapshot> 
     }
   }
 
-  // 每日全量校正時若離線（例如健身房收不到訊號），沿用現有快取而不是讓頁面整個失敗
-  if (!force && cachedSnapshot) {
-    const fallback = cachedSnapshot;
-    try {
-      return await startFullFetch();
-    } catch (err) {
-      if (typeof navigator !== "undefined" && !navigator.onLine) return cachedSnapshot || fallback;
-      throw err;
-    }
-  }
   return startFullFetch();
+}
+
+/** 有快取時換頁最多等網路這麼久，之後先顯示快取，請求留在背景完成並通知畫面更新 */
+const CACHED_READ_WAIT_MS = 5_000;
+const READ_FAILURE_COOLDOWN_MS = 15_000;
+
+async function readOrCache(request: Promise<CloudSnapshot>, cached: CloudSnapshot): Promise<CloudSnapshot> {
+  const epoch = cacheEpoch;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, readStartedAt + CACHED_READ_WAIT_MS - Date.now()));
+  });
+  try {
+    const fresh = await Promise.race([request, slow]);
+    if (fresh) return fresh;
+    if (epoch !== cacheEpoch) return await request;
+    if (inFlightRefresh) inFlightRefreshShouldNotify = true;
+    if (inFlightFetch) inFlightFetchShouldNotify = true;
+    return cachedSnapshot || cached;
+  } catch (err) {
+    // 只有連不上時才沿用快取；登入失效或伺服器明確回報的錯誤照常往外拋
+    if (err instanceof CloudConnectionError && epoch === cacheEpoch) return cachedSnapshot || cached;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function trackRead<T>(request: Promise<T>): Promise<T> {
+  readStartedAt = Date.now();
+  request.then(
+    () => {
+      lastReadFailureAt = 0;
+    },
+    (err) => {
+      if (err instanceof CloudConnectionError) lastReadFailureAt = Date.now();
+    }
+  );
+  return request;
 }
 
 function startFullFetch(): Promise<CloudSnapshot> {
@@ -897,8 +995,6 @@ function startFullFetch(): Promise<CloudSnapshot> {
       }
     }
 
-    // Deduplicate bodyWeights by date (prefer newer updated_at, breaking ties by okok/body_fat_pct)
-    const dedupedBodyWeights = dedupeBodyWeightsByDate(bodyWeights);
     inbodyRecords.sort(compareInBodyChronological);
 
     const sessions = dedupeById(rawSessions)
@@ -927,7 +1023,7 @@ function startFullFetch(): Promise<CloudSnapshot> {
       exercises,
       sets,
       bigThree,
-      bodyWeights: dedupedBodyWeights,
+      ...splitBodyWeights(bodyWeights),
       inbodyRecords,
     };
     const sealed = (data: SnapshotData): CloudSnapshot => ({
@@ -948,6 +1044,7 @@ function startFullFetch(): Promise<CloudSnapshot> {
 
     const writtenWhileLoading = Array.from(localTouchedAt.values()).some((t) => t >= requestStartedAt);
     const hadCache = Boolean(cachedSnapshot);
+    const prevFp = cachedSnapshot?.fingerprint;
     lastServerSyncAt = {
       workout_sessions: maxRawUpdated(rawSessions),
       exercises: maxRawUpdated(rawExercises),
@@ -963,6 +1060,8 @@ function startFullFetch(): Promise<CloudSnapshot> {
     );
     cachedSnapshot = snapshot;
     writeWorkoutDiskCache();
+    // 畫面已先用快取顯示：全量結果晚到且內容不同時通知更新
+    if (inFlightFetchShouldNotify && prevFp !== snapshot.fingerprint) dispatchDataChanged(true);
 
     // 首次載入期間就有寫入、但當時還沒有快取可保留：立即補一次增量，避免剛寫入的資料暫時看不到
     if (writtenWhileLoading && !hadCache) {
@@ -970,11 +1069,13 @@ function startFullFetch(): Promise<CloudSnapshot> {
     }
     return snapshot;
   })().finally(() => {
-    if (inFlightFetch === request) inFlightFetch = null;
+    if (inFlightFetch !== request) return;
+    inFlightFetch = null;
+    inFlightFetchShouldNotify = false;
   });
 
   inFlightFetch = request;
-  return request;
+  return trackRead(request);
 }
 
 type SnapshotData = Omit<CloudSnapshot, "fetchedAt" | "fingerprint">;
@@ -1010,7 +1111,7 @@ function keepLocalChanges(
       local.bigThree && touchedAfter(local.bigThree.id, requestStartedAt)
         ? local.bigThree
         : loaded.bigThree,
-    bodyWeights: dedupeBodyWeightsByDate(keep(loaded.bodyWeights, local.bodyWeights, BW_ID_PREFIX)),
+    ...splitBodyWeights(keep(allBodyWeights(loaded), allBodyWeights(local), BW_ID_PREFIX)),
     inbodyRecords: keep(loaded.inbodyRecords, local.inbodyRecords, INBODY_ID_PREFIX).sort(
       compareInBodyChronological
     ),
@@ -1101,7 +1202,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     const sessMap = new Map(snap.sessions.map((s) => [s.id, s]));
     const setMap = new Map(snap.sets.map((s) => [s.id, s]));
     const exMap = new Map(snap.exercises.map((e) => [e.id, e]));
-    const bwMap = new Map(snap.bodyWeights.map((b) => [b.id, b]));
+    const bwMap = new Map(allBodyWeights(snap).map((b) => [b.id, b]));
     const ibMap = new Map(snap.inbodyRecords.map((ib) => [ib.id, ib]));
     let bigThree = snap.bigThree;
 
@@ -1223,7 +1324,10 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
     const sessions = Array.from(sessMap.values()).sort(compareSessionsChronological);
     const exercises = Array.from(exMap.values());
     const sets = Array.from(setMap.values()).sort((a, b) => a.set_order - b.set_order);
-    const bodyWeights = dedupeBodyWeightsByDate(Array.from(bwMap.values()));
+    const { bodyWeights, hiddenBodyWeights } = splitBodyWeights(
+      Array.from(bwMap.values()),
+      Boolean(snap.hiddenBodyWeights)
+    );
     const inbodyRecords = Array.from(ibMap.values()).sort(compareInBodyChronological);
 
     const fingerprint = computeSnapshotFingerprint(
@@ -1241,6 +1345,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
       sets,
       bigThree,
       bodyWeights,
+      hiddenBodyWeights,
       inbodyRecords,
       fetchedAt: Date.now(),
       fingerprint,
@@ -1260,7 +1365,7 @@ export async function refreshFromCloud(notifyIfChanged = true): Promise<{
   });
 
   inFlightRefresh = request;
-  return request;
+  return trackRead(request);
 }
 
 export function clearCloudMemoryCache(): void {
@@ -1268,6 +1373,8 @@ export function clearCloudMemoryCache(): void {
   inFlightFetch = null;
   inFlightRefresh = null;
   inFlightRefreshShouldNotify = false;
+  inFlightFetchShouldNotify = false;
+  lastReadFailureAt = 0;
   localTouchedAt.clear();
   cachedSnapshot = null;
   lastServerSyncAt = null;
@@ -1467,12 +1574,8 @@ export async function upsertCloudBodyWeight(record: BodyWeightRecord): Promise<B
 
   const synced: BodyWeightRecord = JSON.parse(row.default_notes);
   updateCachedSnapshot((snap) => {
-    const exists = snap.bodyWeights.some((b) => b.id === synced.id);
-    const merged = exists
-      ? snap.bodyWeights.map((b) => (b.id === synced.id ? synced : b))
-      : [...snap.bodyWeights, synced];
-    const bodyWeights = dedupeBodyWeightsByDate(merged);
-    return { ...snap, bodyWeights };
+    const others = allBodyWeights(snap).filter((b) => b.id !== synced.id);
+    return { ...snap, ...splitBodyWeights([...others, synced], Boolean(snap.hiddenBodyWeights)) };
   });
   return synced;
 }
@@ -1483,8 +1586,17 @@ export async function deleteCloudBodyWeight(id: string): Promise<void> {
 
   updateCachedSnapshot((snap) => ({
     ...snap,
-    bodyWeights: snap.bodyWeights.filter((b) => b.id !== id),
+    ...splitBodyWeights(
+      allBodyWeights(snap).filter((b) => b.id !== id),
+      Boolean(snap.hiddenBodyWeights)
+    ),
   }));
+
+  // 舊版快取不知道同日是否另有被蓋過的紀錄：背景全量讀一次（之後快取就有了），有變動會通知畫面
+  if (cachedSnapshot && !cachedSnapshot.hiddenBodyWeights) {
+    void startFullFetch().catch(() => {});
+    inFlightFetchShouldNotify = true;
+  }
 }
 
 export async function upsertCloudInBody(record: InBodyRecord): Promise<InBodyRecord> {
@@ -1545,7 +1657,8 @@ export async function importBackupToCloud(data: {
   if (data.sessions?.length) {
     await cloudPost({
       action: "upsert_sessions",
-      rows: data.sessions.map(serializeSessionRow),
+      // 舊備份檔可能有缺 id 的殘列；伺服器會因此拒絕整批，先在此略過
+      rows: dedupeById(data.sessions).map(serializeSessionRow),
     });
   }
 
@@ -1619,10 +1732,11 @@ export async function importParsedMarkdownToCloud(parsed: {
   const parsedSets = setsBySession(parsed.sets);
   const existingContent = new Set(activeSessions.map((s) => contentKey(s, cloudSets.get(s.id))));
 
-  const isSameDayAndMuscle = (a: WorkoutSession, b?: WorkoutSession) =>
-    Boolean(b && a.date === b.date && a.target_muscle === b.target_muscle);
+  // 同 id 即同一場，即使日期或部位後來在 App 內改過；只有重訓與游泳／有氧撞號才是不同場
+  const isSameSession = (a: WorkoutSession, b?: WorkoutSession) =>
+    Boolean(b && isNonWeightSessionForImport(a) === isNonWeightSessionForImport(b));
   const sessionsToImport = parsed.sessions.filter((s) => {
-    if (isSameDayAndMuscle(s, existingById.get(s.id)) || existingKeys.has(sessionKey(s))) return false;
+    if (isSameSession(s, existingById.get(s.id)) || existingKeys.has(sessionKey(s))) return false;
     const content = contentKey(s, parsedSets.get(s.id));
     return !content || !existingContent.has(content);
   });
