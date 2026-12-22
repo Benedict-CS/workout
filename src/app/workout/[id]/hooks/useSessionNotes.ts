@@ -69,6 +69,13 @@ export function useSessionNotes(
     return () => document.removeEventListener("visibilitychange", flush);
   }, []);
 
+  // 打字停頓 2 秒自動儲存：不必先點別處，重新整理或 App 被系統關閉也不會遺失
+  useEffect(() => {
+    if (!sessionNotesDirtyRef.current) return;
+    const timer = setTimeout(() => flushRef.current(), 2000);
+    return () => clearTimeout(timer);
+  }, [sessionNotes]);
+
   return {
     sessionNotes,
     setSessionNotes,

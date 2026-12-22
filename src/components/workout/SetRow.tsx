@@ -247,7 +247,7 @@ export function SetRow({
 
       {/* 剛完成的正式組：一鍵附加「休」或「補」 */}
       {lastCompletedFormalSetId === s.id && !(s.sub_fields && s.sub_fields.length > 0) && (
-        <div className="flex items-center gap-1.5 mt-2 ml-8 sm:ml-9 flex-wrap">
+        <div className="flex items-center gap-1.5 mt-2 ml-0 min-[380px]:ml-8 sm:ml-9 flex-wrap">
           <span className="text-[11px] text-gray-400 font-bold w-full sm:w-auto">這組有加做？</span>
           {[3, 4, 5].map((n) => (
             <button
