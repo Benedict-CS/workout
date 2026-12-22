@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx src/lib/workout-blocks.test.ts && tsx src/lib/workout-page-helpers.test.ts && tsx src/lib/db/cloud-sync.test.ts && tsx src/components/charts/chart-math.test.ts",
+    "test": "tsx src/lib/workout-blocks.test.ts && tsx src/lib/workout-page-helpers.test.ts && tsx src/lib/db/cloud-sync.test.ts && tsx src/components/charts/chart-math.test.ts && tsx src/components/exercises/exercise-stats.test.ts && tsx src/components/history/history-utils.test.ts",
     "import-data": "tsx scripts/import-markdown.ts",
     "deploy": "npx vercel deploy --yes --prod"
   },
