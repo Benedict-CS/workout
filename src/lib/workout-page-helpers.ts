@@ -1,6 +1,7 @@
 // 訓練頁面 (src/app/workout/[id]/page.tsx) 使用的純函式工具（不依賴元件 state）
 import { calculateBarbellPlates as calculatePlatesPerSide } from "@/lib/calc";
 import { resolveCanonicalExerciseId } from "@/lib/db/cloud";
+import { withoutTimingMarks } from "@/lib/set-timing";
 import {
   computeOrderMatchedExercisePR,
   findContiguousBlockSets,
@@ -99,7 +100,7 @@ export function isSetDone(
 }
 
 export function markSetDone(s: SetItem, done: boolean, now: string): SetItem {
-  const rest = (s.feedback || "").replace(/\|?completed/g, "").trim();
+  const rest = withoutTimingMarks((s.feedback || "").replace(/\|?completed/g, "")).trim();
   return {
     ...s,
     is_completed: done,

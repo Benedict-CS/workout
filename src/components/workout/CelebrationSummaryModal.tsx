@@ -15,6 +15,7 @@ export interface CelebrationSummaryModalProps {
   setSummaryCopyToast: Dispatch<SetStateAction<string | null>>;
   session: WorkoutSession | null;
   sets: SetItem[];
+  timingText: string;
   exercises: Exercise[];
   computedMonthlyIndex: number | undefined;
   onClose: () => void;
@@ -27,6 +28,7 @@ export function CelebrationSummaryModal({
   setSummaryCopyToast,
   session,
   sets,
+  timingText,
   exercises,
   computedMonthlyIndex,
   onClose,
@@ -54,6 +56,7 @@ export function CelebrationSummaryModal({
                 )
               : "今日力量訓練"}
           </p>
+          {timingText && <p className="text-xs text-gray-300 tabular-nums">{timingText}</p>}
         </div>
 
         {/* 3 核心成就指標卡 */}

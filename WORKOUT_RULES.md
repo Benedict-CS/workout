@@ -32,11 +32,13 @@
 - **❌ 絕不使用全螢幕蓋板**：訓練中使用者需隨時滑動、記錄、修改，全螢幕會打斷操作。
 - **✅ 一律使用大字 HUD Bar**（`src/components/RestTimerHud.tsx`）：
   - 倒數字體 `text-3xl sm:text-4xl font-mono font-black text-amber-300 drop-shadow`，黑底金色等寬發光，手機立在地上或槓鈴片旁（1~3 公尺）也一眼可讀。
-  - 懸浮於底部導覽列上方（`bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]`），高約 48px，單行不折行；上方動作卡片、組數、打勾按鈕 100% 可操作。
+  - 懸浮於底部導覽列上方（`bottom-[calc(6rem+env(safe-area-inset-bottom,0px))]`），高約 48px，單行不折行；下一組若被蓋住，頁面自動往上捲到剛好露出；上方動作卡片、組數、打勾按鈕 100% 可操作。
   - 一啟動就直接顯示大字 Bar，不做縮小／展開切換模式。
   - 微調按鈕對稱：只有 **`-30` 與 `+30`**（不要 `+60`）。
   - 歸零時切換為翡翠綠高亮「休息結束！出擊下一組保持節奏 💪」＋「開始下一組」按鈕，點擊即關閉；搭配 Web Audio 雙音叮咚與原生震動（`navigator.vibrate`）。
 - **打勾完成一組／新增一組後：直接自動開始休息倒數**，秒數依動作決定（`workout-utils.ts`）：孤立／小肌群 90 秒、大重量複合動作 180 秒、其餘 150 秒（目前程式行為；若已有計時中則不重啟）。不再跳出需要再點一次的「開始休息」提示氣泡，也沒有 `60s` 按鈕。（舊規範曾寫「提示氣泡永久停留、需點擊才開始」，已被現行程式取代。）
+- **時間紀錄**（`src/lib/set-timing.ts`）：現場打勾時自動在 `feedback` 加上 `at:<epoch 秒>`（完成時間）與 `rest:<秒>`（計時器設定秒數，含 ±30；提早結束為實際秒數）；場次按「完成訓練」時在 notes JSON 存 `ended_at`。取消打勾會清掉。補登過去日期、「全部標記為已完成」不記時間。
+  - 畫面：組數下方小字「間隔 3:10（計時 3:00）」、動作標頭「平均間隔」、頁首「19:05–20:20 · 75 分」。間隔＝與上一次打勾相差的時間（含做這一組），換動作的第一組不算，少於 20 秒（補勾）或超過 60 分不顯示，超過 10 分（等器材）不列入平均。僅供參考，不做提醒。
 
 ## 3. 資料架構：全雲端單一來源（NO Local DB）
 
@@ -103,7 +105,7 @@
 ## 9. PWA、iOS 安全區與快取
 
 - 頂部元素須有 `pt-[max(...,env(safe-area-inset-top))]`（避開瀏海／動態島）；底部浮動元素須有 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`（避開 Home Bar）。
-- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v25`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
+- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v26`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
 - **離線行為**：離線只能瀏覽（畫面來自 SW 的 HTML／靜態檔，資料來自 `cloud.ts` 的唯讀快取），寫入一律需要連線。文案不得宣稱「離線紀錄」。
 - **安全更新**：新 HTML 只在它引用的靜態檔全部到齊後才寫入快取；抓不到新版時沿用舊版離線頁，連首頁都沒有就不啟用新版。最近 3 個訓練頁會一起帶到新版。行為由 `src/lib/service-worker.test.ts` 驗證。
 - 新版啟用後自動重新整理，但訓練頁、輸入中、彈窗開啟或 `aria-busy="true"`（匯入／匯出中）時延後，等使用者離開 App 再套用。長時間執行的操作請標 `aria-busy`。

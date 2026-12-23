@@ -15,7 +15,16 @@ import {
 import { deleteSessionAndReconcile } from "@/lib/db/crud";
 import { formatSessionToMarkdown } from "@/lib/markdown-generator";
 import { copyTextToClipboard } from "@/lib/clipboard";
-import { stopRestTimer } from "@/lib/rest-timer";
+import { stopRestTimer, takeRestSeconds } from "@/lib/rest-timer";
+import {
+  averageInterval,
+  computeSetIntervals,
+  formatSessionTiming,
+  getSessionTiming,
+  getSetDoneAt,
+  isLiveSession,
+  withTiming,
+} from "@/lib/set-timing";
 import { clearDockDraft, readDockDraft, writeDockDraft } from "@/lib/workout-draft";
 import {
   collectReconciledMonthSessions,
@@ -636,6 +645,14 @@ export default function WorkoutDetailPage({
     triggerPRCelebration(name, s.weight_kg, s.reps, details.diffText, details.prevText, s.id);
   }
 
+  // 現場打勾時記下完成時間與這次休息設定的秒數（要在開始下一次休息倒數之前呼叫）
+  function recordTiming(s: SetItem, nowMs: number): SetItem {
+    const sess = sessionRef.current;
+    if (!isLiveSession(sess, new Date(nowMs)) || isNonWeightMuscle(sess?.target_muscle)) return s;
+    const lastDoneAt = Math.max(0, ...setsRef.current.map((x) => getSetDoneAt(x) ?? 0));
+    return withTiming(s, nowMs, takeRestSeconds(id, (lastDoneAt - 5) * 1000));
+  }
+
   // 完成一組後開始休息倒數（補改舊紀錄時不啟動；已有計時中則不重啟）
   function startRestAfterSet(setId: string) {
     setLastDoneSetId(setId);
@@ -681,10 +698,11 @@ export default function WorkoutDetailPage({
       }
     }
 
-    const now = new Date().toISOString();
+    const nowMs = currentTimeMs();
+    const now = new Date(nowMs).toISOString();
     const formalIndex =
       input.type === "warmup" ? 0 : blockSets.filter((s) => !isWarmupOrActivation(s)).length + 1;
-    const newSet: SetItem = {
+    const newSet: SetItem = recordTiming({
       id: generateRandomSetId(),
       session_id: id,
       exercise_id: selectedExId,
@@ -700,7 +718,7 @@ export default function WorkoutDetailPage({
       created_at: now,
       updated_at: now,
       sync_status: "synced",
-    };
+    }, nowMs);
 
     startRestAfterSet(newSet.id);
     celebrateIfPR(newSet, activeBlock ? blocks.indexOf(activeBlock) : blocks.length, prevSets);
@@ -764,7 +782,9 @@ export default function WorkoutDetailPage({
     if (!target || isDoubleTap(`toggle:${setId}`)) return;
 
     const done = !isSetCompleted(target);
-    const updated = markSetDone(target, done, new Date().toISOString());
+    const nowMs = currentTimeMs();
+    const marked = markSetDone(target, done, new Date(nowMs).toISOString());
+    const updated = done ? recordTiming(marked, nowMs) : marked;
     if (done) {
       celebrateIfPR(updated, undefined, setsRef.current);
       startRestAfterSet(setId);
@@ -923,6 +943,8 @@ export default function WorkoutDetailPage({
       const updated: WorkoutSession = {
         ...withLatestNotes(current),
         status: "completed",
+        // 只有現場結束才記時間；補登或事後修改舊紀錄不改原本的結束時間
+        ended_at: isLiveSession(current, new Date(now)) ? now : current.ended_at,
         updated_at: now,
         sync_status: "synced",
       };
@@ -1245,7 +1267,7 @@ export default function WorkoutDetailPage({
       alert("次數至少需為 1 下");
       return;
     }
-    if (completeNow) updated = markSetDone(updated, true, updated.updated_at);
+    if (completeNow) updated = recordTiming(markSetDone(updated, true, updated.updated_at), currentTimeMs());
 
     const blockSets = findContiguousBlockSets(prevSets, original.id).map((s) =>
       s.id === original.id ? updated : s
@@ -1490,12 +1512,16 @@ export default function WorkoutDetailPage({
     return true;
   });
 
+  const setIntervals = computeSetIntervals(sets);
+  const timingText = formatSessionTiming(getSessionTiming(session, sets));
+
   return (
     <div className="space-y-4 pb-16 max-w-3xl lg:max-w-4xl mx-auto">
       {/* 頂部導覽列 — 手機版改為上下兩列佈局避免擠壓 */}
       <WorkoutHeader
         id={id}
         session={session}
+        timingText={timingText}
         computedMonthlyIndex={computedMonthlyIndex}
         handleExitClick={handleExitClick}
         handleOpenEditSessionModal={handleOpenEditSessionModal}
@@ -1559,6 +1585,7 @@ export default function WorkoutDetailPage({
                   exSets={exSets}
                   setsByExercise={setsByExercise}
                   session={session}
+                  avgInterval={averageInterval(exSets, setIntervals)}
                   isSetNewPR={isSetNewPR}
                   handleMoveExercise={handleMoveExercise}
                   handleOpenSwapModal={swap.handleOpenSwapModal}
@@ -1592,6 +1619,7 @@ export default function WorkoutDetailPage({
                       handleMoveSet={handleMoveSet}
                       handleDeleteSet={handleDeleteSet}
                       handleQuickAddSubField={handleQuickAddSubField}
+                      interval={setIntervals.get(s.id)}
                     />
                   ))}
                   {/* 動作卡片底部：多做一組快速加組按鈕 */}
@@ -1835,6 +1863,7 @@ export default function WorkoutDetailPage({
           setSummaryCopyToast={setSummaryCopyToast}
           session={session}
           sets={sets}
+          timingText={timingText}
           exercises={exercises}
           computedMonthlyIndex={computedMonthlyIndex}
           onClose={() => setSummaryReportData(null)}
@@ -1860,6 +1889,7 @@ export default function WorkoutDetailPage({
           return getDefaultRestSeconds(exercises.find((e) => e.id === promptSet.exercise_id)?.name);
         })()}
         onDismissRestPrompt={() => setRestPromptSetId(null)}
+        nextSetId={nextUpSet?.id}
       />
 
       {/* ✏️ 修改訓練標題與場次資訊 Modal */}

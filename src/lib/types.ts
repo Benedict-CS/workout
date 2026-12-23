@@ -68,6 +68,7 @@ export interface WorkoutSession {
   location?: string;          // 訓練場地 e.g. "三健客", "交大健身房", "交大游泳池", 或自訂地點
   notes?: string;
   status?: "in_progress" | "completed"; // ⭐ 訓練狀態：進行中草稿 vs 已完成訓練
+  ended_at?: string;          // 第一次按下「完成訓練」的時間
   user_id?: string;
   created_at: string;
   updated_at: string;

@@ -124,6 +124,8 @@ interface RestTimerHudProps {
   /** 這一組動作的預設休息秒數（依動作類型），未提供時用 DEFAULT_REST_SECONDS */
   restSeconds?: number;
   onDismissRestPrompt: () => void;
+  /** 下一組要做的組：被計時器蓋住時，頁面自動往上捲一點讓它露出來 */
+  nextSetId?: string;
 }
 
 export function RestTimerHud({
@@ -134,7 +136,9 @@ export function RestTimerHud({
   restPromptSetId,
   restSeconds,
   onDismissRestPrompt,
+  nextSetId,
 }: RestTimerHudProps) {
+  const hudRef = useRef<HTMLDivElement>(null);
   const [seconds, setSeconds] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
 
@@ -194,11 +198,29 @@ export function RestTimerHud({
     if (restPromptSetId) beginRestRef.current();
   }, [restPromptSetId]);
 
-  if (hidden || (seconds === null && !finished)) return null;
+  const visible = !hidden && (seconds !== null || finished);
+  useEffect(() => {
+    if (!visible || !nextSetId) return;
+    // 等列表（休／補快捷、換下一組）排好版再量位置
+    const timer = setTimeout(() => {
+      const hud = hudRef.current;
+      const row = document.getElementById(`set-${nextSetId}`);
+      if (!hud || !row || document.activeElement instanceof HTMLInputElement) return;
+      const rect = row.getBoundingClientRect();
+      const covered = rect.bottom + 12 - hud.getBoundingClientRect().top;
+      // 離畫面太遠代表使用者正在看別的地方，不拉走畫面
+      if (covered <= 0 || rect.top >= window.innerHeight * 1.3) return;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollBy({ top: covered, behavior: reduced ? "auto" : "smooth" });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [visible, nextSetId]);
+
+  if (!visible) return null;
 
   return (
     // 休息計時器：大字放遠看 HUD Bar（放地上遠遠看一清二楚，不擋組數列表與編輯操作）
-    <div className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
+    <div ref={hudRef} className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1rem)] animate-in slide-in-from-bottom-2 duration-150 select-none">
       {finished ? (
         <div
           role="status"

@@ -1,6 +1,8 @@
 // 組間休息計時器共用邏輯：以「結束時間戳」存 localStorage，鎖屏 / 切到背景 / 重新整理後仍準確
 const END_KEY = "workout_timer_end";
 const INFO_KEY = "workout_timer_info";
+/** 這次休息的開始時間與設定秒數；打勾下一組時寫進紀錄 */
+const RECORD_KEY = "workout_rest_record";
 
 export const DEFAULT_REST_SECONDS = 150;
 /** 結束後超過這段時間才回到 App：不再補響提示音（避免隔很久突然響） */
@@ -43,6 +45,42 @@ function readEnd(): number | null {
   }
 }
 
+interface RestRecord {
+  sessionId: string;
+  startedAt: number;
+  seconds: number;
+}
+
+function readRestRecord(): RestRecord | null {
+  try {
+    const r = JSON.parse(localStorage.getItem(RECORD_KEY) || "null");
+    return r && typeof r.sessionId === "string" && r.startedAt > 0 && r.seconds > 0 ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+function updateRestSeconds(seconds: (r: RestRecord) => number) {
+  const r = readRestRecord();
+  if (!r) return;
+  try {
+    localStorage.setItem(RECORD_KEY, JSON.stringify({ ...r, seconds: Math.round(seconds(r)) }));
+  } catch {}
+}
+
+/** 取出並清掉這次休息的秒數；別場訓練、或上一組打勾之前的休息不算 */
+export function takeRestSeconds(sessionId: string, notBeforeMs: number): number | null {
+  const r = readRestRecord();
+  clearRestRecord();
+  return r && r.sessionId === sessionId && r.startedAt >= notBeforeMs ? r.seconds : null;
+}
+
+export function clearRestRecord() {
+  try {
+    localStorage.removeItem(RECORD_KEY);
+  } catch {}
+}
+
 function notifyTimerChanged() {
   window.dispatchEvent(new Event("workout_timer_update"));
 }
@@ -78,6 +116,10 @@ export function startRestTimer(seconds: number, info: RestTimerInfo) {
   try {
     localStorage.setItem(END_KEY, String(Date.now() + seconds * 1000));
     localStorage.setItem(INFO_KEY, JSON.stringify(info));
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({ sessionId: info.sessionId, startedAt: Date.now(), seconds })
+    );
   } catch {}
   notifyTimerChanged();
 }
@@ -92,11 +134,14 @@ export function adjustRestTimer(deltaSeconds: number) {
   try {
     localStorage.setItem(END_KEY, String(next));
   } catch {}
+  updateRestSeconds((r) => (next - r.startedAt) / 1000);
   notifyTimerChanged();
 }
 
 export function stopRestTimer() {
   if (typeof window === "undefined") return;
+  // 倒數中提早結束：記實際休息了多久
+  if (peekRestSeconds() !== null) updateRestSeconds((r) => (Date.now() - r.startedAt) / 1000);
   try {
     localStorage.removeItem(END_KEY);
     localStorage.removeItem(INFO_KEY);

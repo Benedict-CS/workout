@@ -1,4 +1,4 @@
-const CACHE_NAME = "workout-pwa-v25";
+const CACHE_NAME = "workout-pwa-v26";
 const STATIC_CACHE_NAME = "workout-static-v3";
 // 健身房訊號弱時，頁面導覽最多等網路 3 秒，逾時改用離線快取
 const NAVIGATION_TIMEOUT_MS = 3000;

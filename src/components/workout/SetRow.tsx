@@ -1,5 +1,7 @@
 import { Check, ChevronDown, ChevronUp, Pencil, Trash2, Trophy } from "lucide-react";
 import { isWarmupOrActivationSet, sanitizeSetNotes } from "@/lib/workout-utils";
+import { formatRestTime } from "@/lib/rest-timer";
+import type { SetInterval } from "@/lib/set-timing";
 import type { Exercise, SetItem, SetSubField, WorkoutSession } from "@/lib/types";
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
@@ -28,6 +30,8 @@ export interface SetRowProps {
   handleMoveSet: (setId: string, direction: "up" | "down") => Promise<void>;
   handleDeleteSet: (setId: string) => Promise<void>;
   handleQuickAddSubField: (target: SetItem, field: SetSubField) => Promise<void>;
+  /** 距離上一組打勾的時間；舊資料或換動作後第一組沒有 */
+  interval: SetInterval | undefined;
 }
 
 export function SetRow({
@@ -53,6 +57,7 @@ export function SetRow({
   handleMoveSet,
   handleDeleteSet,
   handleQuickAddSubField,
+  interval,
 }: SetRowProps) {
   const isDone = isSetCompleted(s);
   const isCurrent = nextUpSet?.id === s.id;
@@ -72,6 +77,7 @@ export function SetRow({
 
   return (
     <div
+      id={`set-${s.id}`}
       className={`px-2.5 sm:px-3 py-2.5 rounded-xl border transition-all duration-300 relative ${
         isPR
           ? isCurrent
@@ -240,6 +246,12 @@ export function SetRow({
           {isDone && (
             <span className="text-[11px] text-emerald-400 font-bold whitespace-nowrap">
               已完成 ✓
+            </span>
+          )}
+          {isDone && interval && (
+            <span className="text-[11px] text-gray-400 whitespace-nowrap tabular-nums">
+              間隔 {formatRestTime(interval.seconds)}
+              {interval.restSeconds !== null && `（計時 ${formatRestTime(interval.restSeconds)}）`}
             </span>
           )}
         </div>

@@ -1,3 +1,4 @@
+import { withoutTimingMarks } from "@/lib/set-timing";
 import { compareInBodyChronological, compareSessionsChronological } from "@/lib/workout-utils";
 import type {
   BigThreeRecord,
@@ -319,12 +320,14 @@ function parseSessionRow(rs: any): WorkoutSession {
   let noteText = rs.notes || undefined;
   let status: "in_progress" | "completed" = "completed";
   let parsedLocation: string | undefined;
+  let endedAt: string | undefined;
 
   if (typeof rs.notes === "string" && rs.notes.startsWith("{")) {
     try {
       const parsed = JSON.parse(rs.notes);
       noteText = parsed.note || undefined;
       parsedLocation = parsed.location || undefined;
+      endedAt = parsed.ended_at || undefined;
       if (parsed.status === "in_progress") {
         status = "in_progress";
       }
@@ -341,6 +344,7 @@ function parseSessionRow(rs: any): WorkoutSession {
     location: parsedLocation || extractLocationFromSession(rs),
     notes: noteText,
     status,
+    ended_at: endedAt,
     created_at: rs.created_at,
     updated_at: rs.updated_at,
     deleted_at: rs.deleted_at || null,
@@ -360,6 +364,7 @@ function serializeSessionRow(s: WorkoutSession) {
       note: s.notes || "",
       location: s.location || "",
       status: s.status || "completed",
+      ...(s.ended_at ? { ended_at: s.ended_at } : {}),
     }),
     created_at: s.created_at,
     updated_at: s.updated_at,
@@ -451,7 +456,7 @@ function serializeSetRow(s: SetItem) {
     forced_reps: s.forced_reps || null,
     is_failure: !!s.is_failure,
     feedback: [
-      withoutSetMarks(s.feedback),
+      s.is_completed === false ? withoutTimingMarks(withoutSetMarks(s.feedback)) : withoutSetMarks(s.feedback),
       s.is_completed ? "completed" : hasNotDoneMark(s.feedback) ? NOT_DONE_MARK : "",
     ]
       .filter(Boolean)
@@ -1536,7 +1541,7 @@ export async function upsertCloudSets(
   );
   const markCompletion = (s: SetItem) =>
     s.is_completed === false
-      ? [withoutSetMarks(s.feedback), finishedIds.has(s.session_id) ? NOT_DONE_MARK : ""]
+      ? [withoutTimingMarks(withoutSetMarks(s.feedback)), finishedIds.has(s.session_id) ? NOT_DONE_MARK : ""]
           .filter(Boolean)
           .join("|") || undefined
       : s.feedback;

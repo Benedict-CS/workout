@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp, Dumbbell, Repeat, Trash2, Trophy } from "lucide-react";
 import { getExerciseDisplayName, isWarmupOrActivationSet } from "@/lib/workout-utils";
+import { formatRestTime } from "@/lib/rest-timer";
 import type { Exercise, SetItem, WorkoutSession } from "@/lib/types";
 
 const isWarmupOrActivation = isWarmupOrActivationSet;
@@ -11,6 +12,8 @@ export interface ExerciseBlockHeaderProps {
   exSets: SetItem[];
   setsByExercise: { exercise: Exercise | undefined; sets: SetItem[] }[];
   session: WorkoutSession;
+  /** 正式組平均間隔（秒） */
+  avgInterval: number | null;
   isSetNewPR: (s: SetItem, blockIdx?: number) => boolean;
   handleMoveExercise: (exIdx: number, direction: "up" | "down") => Promise<void>;
   handleOpenSwapModal: (ex?: Exercise, blockSetIds?: string[], fallbackExId?: string) => void;
@@ -23,6 +26,7 @@ export function ExerciseBlockHeader({
   exSets,
   setsByExercise,
   session,
+  avgInterval,
   isSetNewPR,
   handleMoveExercise,
   handleOpenSwapModal,
@@ -83,6 +87,11 @@ export function ExerciseBlockHeader({
               </span>
             );
           })()}
+          {avgInterval !== null && (
+            <div className="text-[11px] text-gray-400 mt-1 whitespace-nowrap tabular-nums">
+              平均間隔 {formatRestTime(avgInterval)}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

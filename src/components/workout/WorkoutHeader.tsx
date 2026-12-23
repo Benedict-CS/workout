@@ -9,6 +9,8 @@ import type { WorkoutSession } from "@/lib/types";
 export interface WorkoutHeaderProps {
   id: string;
   session: WorkoutSession;
+  /** 例：「19:05–20:20 · 75 分」；沒有紀錄時為空字串 */
+  timingText: string;
   computedMonthlyIndex: number | undefined;
   handleExitClick: () => void;
   handleOpenEditSessionModal: () => void;
@@ -28,6 +30,7 @@ export interface WorkoutHeaderProps {
 export function WorkoutHeader({
   id,
   session,
+  timingText,
   computedMonthlyIndex,
   handleExitClick,
   handleOpenEditSessionModal,
@@ -88,6 +91,8 @@ export function WorkoutHeader({
               <span>{session.location || "三健客"}</span>
               <ChevronDown className="w-3 h-3 opacity-60" />
             </button>
+
+            {timingText && <span className="text-gray-400 whitespace-nowrap tabular-nums">{timingText}</span>}
 
             {/* 切換場地下拉 + 其他自訂場地輸入 */}
             {showLocationQuickPicker && (

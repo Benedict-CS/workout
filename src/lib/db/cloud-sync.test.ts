@@ -1169,6 +1169,30 @@ async function main() {
     assert.equal(calls.length, 2);
   });
 
+  await test("set timing marks and session end time survive a reload; unticking clears them", async () => {
+    seedBasic();
+    const snap = await cloud.fetchCloudSnapshot();
+    const sess = { ...snap.sessions[0], status: "in_progress" as const };
+    await cloud.upsertCloudSession(sess);
+    const done = { ...snap.sets[0], is_completed: true, feedback: "completed|at:1766483000|rest:180" };
+    await cloud.upsertCloudSets([done]);
+    await cloud.upsertCloudSession({ ...sess, status: "completed", ended_at: "2026-12-23T12:20:00.000Z" });
+
+    const reloaded = await cloud.fetchCloudSnapshot(true);
+    const row = reloaded.sets.find((s) => s.id === done.id)!;
+    assert.equal(row.is_completed, true);
+    assert.match(row.feedback!, /at:1766483000/);
+    assert.match(row.feedback!, /rest:180/);
+    const again = reloaded.sessions.find((s) => s.id === sess.id)!;
+    assert.equal(again.ended_at, "2026-12-23T12:20:00.000Z");
+    assert.equal(again.location, sess.location);
+
+    await cloud.upsertCloudSets([{ ...row, is_completed: false }]);
+    const cleared = (await cloud.fetchCloudSnapshot(true)).sets.find((s) => s.id === done.id)!;
+    assert.equal(cleared.is_completed, false);
+    assert.doesNotMatch(cleared.feedback || "", /at:|rest:/);
+  });
+
   Date.now = realDateNow;
   if (knownBugs.length) {
     console.log(`\n${knownBugs.length} known bug(s) documented (not failing):`);
