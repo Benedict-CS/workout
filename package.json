@@ -17,7 +17,7 @@
     "@vercel/schedules": "^0.0.4",
     "dexie": "^4.0.11",
     "lucide-react": "^0.475.0",
-    "next": "16.3.4",
+    "next": "16.5.3",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
@@ -27,9 +27,14 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "eslint": "^9.21.0",
-    "eslint-config-next": "16.3.4",
+    "eslint-config-next": "16.5.3",
     "tailwindcss": "^4.0.8",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "^4.6.7"
+    }
   }
 }
