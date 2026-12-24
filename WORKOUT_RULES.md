@@ -42,7 +42,7 @@
 
 ## 3. 資料架構：全雲端單一來源（NO Local DB）
 
-- **嚴禁任何本地資料庫（IndexedDB / Dexie）、Local-First、離線雙軌或背景游標同步設計**。訓練場次、組數、動作庫、三項、體重、InBody **一律直接讀寫雲端 Supabase**（`src/lib/db/cloud.ts`，經 `/api/cloud`），確保手機與電腦永遠一致。
+- **嚴禁任何本地資料庫（IndexedDB / Dexie）、Local-First、離線雙軌或背景游標同步設計**。訓練場次、組數、動作庫、三項、體重、InBody **一律直接讀寫雲端 Supabase**（公開入口 `src/lib/db/cloud.ts`，實作分在同目錄的 `cloud-*.ts`，經 `/api/cloud`；一律從 `cloud.ts` import），確保手機與電腦永遠一致。
 - 歷史根因：早期「Dexie 本地優先 + 遊標雙向同步」因外鍵衝突靜默失敗、5 分鐘同步冷卻、體重／InBody 僅存本地，導致裝置資料長期不一致甚至缺失。
 - 精準單筆／單批寫入，不做無謂全庫重拉：單組操作直接 upsert 該筆（~300 bytes）並更新記憶體狀態；僅在開啟 App、切回視窗、恢復連線時刷新雲端快照（`refreshFromCloud` delta）。
 - **Supabase PostgREST 1000 筆上限**：單一查詢可能超過 1000 筆時必須用 `.range(offset, offset + batchSize - 1)` 全量分頁，不可用 `.limit(5000)`（會被截在 1000 筆導致漏歷史組數）。
@@ -50,7 +50,7 @@
 - 讀取：有快取時換頁最多等網路 5 秒，之後先顯示快取、請求在背景完成並通知畫面；連線失敗後 15 秒內不重試（不輪詢）。寫入不可因逾時判定成敗，只有第一次嘗試卡住 20 秒會中斷重送。
 - 已完成場次取消打勾的組數在 `feedback` 寫入 `not_done`；沒有標記的舊資料在已完成場次一律視為已做。
 - 資料分析必須以有效 session ID 篩選組數：雲端 session 與 sets 分表查詢，只過濾 `set.deleted_at` 不足以排除已刪場次的組數。
-- 說明：`src/lib/db/schema.ts`、`seed.ts`、`crud.ts` 與 `cloud.ts` 內的一次性 `migrateLocalDexieToCloudOnce` 為舊版遺留／搬遷用途，不得擴充成新的本地資料層。
+- 說明：`src/lib/db/schema.ts`、`seed.ts`、`crud.ts` 與 `cloud-legacy-migration.ts` 內的一次性 `migrateLocalDexieToCloudOnce` 為舊版遺留／搬遷用途，不得擴充成新的本地資料層。
 
 ## 4. 資料真實性與 PR 基準
 

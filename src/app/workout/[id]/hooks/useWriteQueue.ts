@@ -81,3 +81,5 @@ export function useWriteQueue() {
     return { enqueue, saveSets, saveSession, overlaySets, overlaySession };
   }, []);
 }
+
+export type WriteQueue = ReturnType<typeof useWriteQueue>;
