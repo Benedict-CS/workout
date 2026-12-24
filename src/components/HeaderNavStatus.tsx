@@ -90,8 +90,8 @@ export function HeaderNavStatus() {
       {user && (
         <Link
           href="/settings"
-          // 窄螢幕同時有「進行中」與異常狀態時讓出空間（底部導覽仍可進設定）
-          className={`${showActivePill && hasProblem ? "hidden sm:flex" : "flex"} items-center justify-center gap-1.5 min-w-9 min-h-9 sm:px-2.5 rounded-full bg-[#121520] hover:bg-[#181b26] border border-[#262b3d] text-gray-300 hover:text-emerald-400 text-xs font-bold transition-all active:scale-95`}
+          // 窄螢幕同時有「進行中」與異常狀態，或寬度不到 360px 時讓出空間（底部導覽仍可進設定）
+          className={`${showActivePill && hasProblem ? "hidden sm:flex" : showActivePill ? "flex max-[359px]:hidden" : "flex"} items-center justify-center gap-1.5 min-w-9 min-h-9 sm:px-2.5 rounded-full bg-[#121520] hover:bg-[#181b26] border border-[#262b3d] text-gray-300 hover:text-emerald-400 text-xs font-bold transition-all active:scale-95`}
           title={`已登入：${user}（前往設定與登出）`}
           aria-label={`已登入：${user}，前往設定`}
         >
