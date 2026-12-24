@@ -188,8 +188,10 @@ export function BodyWeightSection({
         </span>
       </div>
 
+      {/* 電腦版左欄放指標與輸入、右欄放圖；手機依序直排 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 lg:grid-rows-[auto_1fr] gap-3.5 lg:gap-x-5">
       {/* 3 大指標卡 */}
-      <div className={`grid ${latestFat !== null ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-2.5 text-center`}>
+      <div className={`lg:col-start-1 lg:row-start-1 grid ${latestFat !== null ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-2.5 text-center`}>
         <div className="bg-[#181b26] p-3 rounded-xl border border-[#262b3d]/70">
           <span className="text-xs text-gray-400 block mb-1 font-medium">起始體重</span>
           <span className="text-lg font-black text-gray-200">{startBw ?? "--"}</span>
@@ -221,6 +223,7 @@ export function BodyWeightSection({
         )}
       </div>
 
+      <div className="min-w-0 space-y-3.5 lg:col-start-2 lg:row-start-1 lg:row-span-2">
       {/* 曲線切換分頁與時間範圍 */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-1">
         <div className="flex items-center gap-1.5">
@@ -286,9 +289,11 @@ export function BodyWeightSection({
           />
       </div>
 
+      </div>
+
       {/* 快速記錄體重 / 體脂 / 骨骼肌 輸入列 */}
-      <div className="space-y-2 pt-2 border-t border-[#262b3d]/40">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className="lg:col-start-1 lg:row-start-2 space-y-2 pt-2 border-t border-[#262b3d]/40">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
           <div className="col-span-2 sm:col-span-1">
             <label htmlFor="bw-field-1" className="text-[10px] text-gray-400 block mb-1">日期</label>
             <input
@@ -354,6 +359,8 @@ export function BodyWeightSection({
             <span>{bwSaving ? "儲存中..." : "記錄數據"}</span>
           </button>
         </div>
+      </div>
+
       </div>
 
       {/* 查看全部歷史紀錄 */}

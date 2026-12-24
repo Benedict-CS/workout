@@ -30,6 +30,8 @@ export function TimingTrendSection({ trend }: { trend: TimingTrend }) {
   const weightLabel = (kg: number) => (kg > 0 ? `${exercise?.isAssisted ? "輔助 " : ""}${kg} kg` : "自重");
 
   if (sessionLengths.length === 0 && !weight) return null;
+  // 只有一張圖時用整排寬，不留空半邊
+  const sideBySide = sessionLengths.length > 0 && !!weight;
 
   return (
     <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-3 shadow-md">
@@ -38,10 +40,10 @@ export function TimingTrendSection({ trend }: { trend: TimingTrend }) {
         <h2 className="text-sm font-bold text-gray-100">休息與訓練時長</h2>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+      <div className={`grid grid-cols-1 gap-5 items-start ${sideBySide ? "lg:grid-cols-2" : ""}`}>
         {sessionLengths.length > 0 && (
           <div className="min-w-0 space-y-2">
-            <h3 className="text-xs font-bold text-gray-300">每次練多久</h3>
+            <h3 className={`text-xs font-bold text-gray-300 ${sideBySide ? "lg:min-h-11 lg:flex lg:items-center" : ""}`}>每次練多久</h3>
             {sessionLengths.length === 1 ? (
               <SingleValue date={sessionLengths[0].date} value={`${sessionLengths[0].minutes} 分`} />
             ) : (
@@ -62,8 +64,10 @@ export function TimingTrendSection({ trend }: { trend: TimingTrend }) {
 
         {exercise && weight && (
           <div className="min-w-0 space-y-2">
-            <h3 className="text-xs font-bold text-gray-300">同重量平均間隔</h3>
-            <div className="flex gap-2">
+            {/* 電腦版標題與選單同一列，兩張圖才會對齊 */}
+            <div className="space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-3">
+            <h3 className="text-xs font-bold text-gray-300 shrink-0">同重量平均間隔</h3>
+            <div className="flex gap-2 min-w-0 lg:flex-1">
               <select
                 aria-label="選擇動作"
                 value={exercise.exerciseId}
@@ -101,6 +105,7 @@ export function TimingTrendSection({ trend }: { trend: TimingTrend }) {
                   {weightLabel(weight.weightKg)}
                 </span>
               )}
+            </div>
             </div>
             {weight.points.length === 1 ? (
               <SingleValue date={weight.points[0].date} value={formatRestTime(weight.points[0].seconds)} />

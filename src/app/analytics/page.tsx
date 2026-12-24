@@ -250,9 +250,10 @@ export default function AnalyticsPage() {
             </p>
           </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+      {/* 電腦版：這一排左右等高；其他卡片長短差很多，一律整排寬，避免參差不齊 */}
+      <div className={`grid grid-cols-1 gap-5 ${bigThree ? "lg:grid-cols-2" : ""}`}>
       {/* 全歷史累計訓練總量 */}
-      <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 shadow-lg">
+      <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 shadow-lg flex flex-col">
         <div className="flex items-center justify-between mb-2.5">
           <div className="flex items-center gap-2">
             <Trophy className="w-4 h-4 text-emerald-400" />
@@ -263,12 +264,14 @@ export default function AnalyticsPage() {
           </span>
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-[repeat(auto-fit,minmax(4rem,1fr))] gap-2 text-center">
+        <div className="flex-1 grid grid-cols-3 sm:grid-cols-[repeat(auto-fit,minmax(4rem,1fr))] lg:grid-cols-3 gap-2 text-center">
           {COUNT_TILES.filter((t) => !t.optional || allTimeStats[t.key] > 0).map((t) => (
-            <div key={t.key} className="bg-[#181b26] p-2.5 rounded-xl border border-[#262b3d]/70">
+            <div key={t.key} className="bg-[#181b26] p-2.5 rounded-xl border border-[#262b3d]/70 flex flex-col justify-center">
               <span className="text-[11px] text-gray-400 block mb-0.5">{t.label}</span>
-              <span className="text-lg font-black text-white">{allTimeStats[t.key]}</span>
-              <span className="text-[11px] text-gray-400 ml-1">次</span>
+              <span>
+                <span className="text-lg font-black text-white">{allTimeStats[t.key]}</span>
+                <span className="text-[11px] text-gray-400 ml-1">次</span>
+              </span>
             </div>
           ))}
         </div>
@@ -277,7 +280,6 @@ export default function AnalyticsPage() {
       {bigThree && <BigThreeCard bigThree={bigThree} prReps={prReps} />}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
       {/* 每月三項最高重量成長曲線 (Kg) */}
       <section className="bg-[#12141c] border border-[#262b3d] rounded-2xl p-4 space-y-3 shadow-md">
         <div className="flex items-center justify-between">
@@ -308,7 +310,6 @@ export default function AnalyticsPage() {
       </section>
 
       <BodyWeightSection bodyWeights={bodyWeights} bigThree={bigThree} onBigThreeChange={setBigThree} />
-      </div>
 
       <TimingTrendSection trend={timingTrend} />
 
