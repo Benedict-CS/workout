@@ -194,7 +194,7 @@ export default function WorkoutDetailPage({
     editMonthlyIndex,
     handleOpenEditSessionModal,
     handleSaveSessionDetails,
-  } = useSessionDetailsEditor({ session, writes, applySession, setComputedMonthlyIndex });
+  } = useSessionDetailsEditor({ session, sessionRef, writes, applySession, setComputedMonthlyIndex });
 
   const {
     showLocationQuickPicker,
@@ -681,6 +681,7 @@ export default function WorkoutDetailPage({
     const exSets = setsRef.current.filter((s) => s.exercise_id === selectedExId);
     const last = exSets[exSets.length - 1];
     if (!last || isDoubleTap("add-set")) return;
+    setDockAppendMode("append_end");
     await addCompletedSet({
       type: isWarmupOrActivation(last) ? "warmup" : last.set_type,
       weight: last.weight_kg,

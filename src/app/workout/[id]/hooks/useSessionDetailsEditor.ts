@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { RefObject } from "react";
 import { bulkUpsertCloudSessions, fetchCloudSnapshot } from "@/lib/db/cloud";
 import { collectReconciledMonthSessions, computeMonthlyIndices } from "@/lib/workout-utils";
 import { describeWriteError, isNonWeightMuscle } from "@/lib/workout-page-helpers";
@@ -7,6 +8,7 @@ import type { WriteQueue } from "./useWriteQueue";
 
 interface UseSessionDetailsEditorArgs {
   session: WorkoutSession | null;
+  sessionRef: RefObject<WorkoutSession | null>;
   writes: WriteQueue;
   applySession: (next: WorkoutSession) => void;
   setComputedMonthlyIndex: (index: number | undefined) => void;
@@ -15,6 +17,7 @@ interface UseSessionDetailsEditorArgs {
 // 修改場次標題與資訊 Modal：state 與開啟 / 儲存 handler
 export function useSessionDetailsEditor({
   session,
+  sessionRef,
   writes,
   applySession,
   setComputedMonthlyIndex,
@@ -80,6 +83,18 @@ export function useSessionDetailsEditor({
       sync_status: "synced",
     };
 
+    // 只取這個對話框會改的欄位：等待期間自動儲存的備註等其他變更要保留
+    const editedFields = (s: WorkoutSession) => ({
+      date: s.date,
+      month_key: s.month_key,
+      target_muscle: s.target_muscle,
+      location: s.location,
+      monthly_index: s.monthly_index,
+      display_title: s.display_title,
+    });
+    const previousFields = editedFields(session);
+    let applied = false;
+
     setIsSavingSession(true);
     try {
       const snap = await fetchCloudSnapshot();
@@ -100,7 +115,17 @@ export function useSessionDetailsEditor({
         };
       }
 
+      // 先更新畫面再寫入：寫入期間才觸發的備註儲存會以新的標題與日期為底，不會把它們蓋回去
+      updated = {
+        ...(sessionRef.current ?? session),
+        ...editedFields(updated),
+        updated_at: new Date().toISOString(),
+        sync_status: "synced",
+      };
+      applySession(updated);
+      applied = true;
       await writes.saveSession(updated);
+      applied = false;
 
       const finalSessions = nextSessions.map((s) => (s.id === updated.id ? updated : s));
       const monthReconcileUpdates = collectReconciledMonthSessions(finalSessions, [
@@ -112,9 +137,10 @@ export function useSessionDetailsEditor({
       }
 
       setComputedMonthlyIndex(dynamicIdx);
-      applySession(updated);
       setShowEditSessionModal(false);
     } catch (err) {
+      const latest = sessionRef.current;
+      if (applied && latest) applySession({ ...latest, ...previousFields });
       alert(`雲端儲存場次設定失敗：${describeWriteError(err)}`);
     } finally {
       setIsSavingSession(false);
