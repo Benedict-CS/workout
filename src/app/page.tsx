@@ -476,7 +476,10 @@ export default function HomePage() {
         <div className="bg-gradient-to-r from-emerald-950/80 via-[#13221b] to-emerald-950/80 border-2 border-emerald-500 rounded-2xl p-4 space-y-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="relative flex w-2 h-2">
+                <span className="absolute inline-flex w-full h-full rounded-full bg-emerald-400 opacity-75 animate-ping" />
+                <span className="relative inline-flex w-2 h-2 rounded-full bg-emerald-400" />
+              </span>
               <span className="text-xs font-black text-emerald-400 uppercase tracking-wider">
                 正在進行中的訓練
               </span>
@@ -485,7 +488,7 @@ export default function HomePage() {
 
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <h3 className="font-black text-white text-base truncate">
+              <h3 className="font-black text-white text-sm leading-snug line-clamp-2 text-balance">
                 {titleOf(activeSession)}
               </h3>
               {(() => {

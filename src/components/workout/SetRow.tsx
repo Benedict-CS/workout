@@ -139,7 +139,7 @@ export function SetRow({
           onClick={() => handleStartEditSet(s)}
           title="點擊修改此組"
         >
-          <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-400 line-through decoration-emerald-500/50" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
+          <span className={`text-[13px] sm:text-sm font-bold break-words leading-snug ${isDone ? "text-gray-300" : isCurrent ? "text-white font-black" : "text-gray-100"}`}>
             {displayStr}
           </span>
           {session.target_muscle !== "游泳" &&

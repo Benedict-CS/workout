@@ -268,7 +268,7 @@ export default function AnalyticsPage() {
             <div key={t.key} className="bg-[#181b26] p-2.5 rounded-xl border border-[#262b3d]/70">
               <span className="text-[11px] text-gray-400 block mb-0.5">{t.label}</span>
               <span className="text-lg font-black text-white">{allTimeStats[t.key]}</span>
-              <span className="text-[11px] text-gray-400 block">次</span>
+              <span className="text-[11px] text-gray-400 ml-1">次</span>
             </div>
           ))}
         </div>

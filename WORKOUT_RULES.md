@@ -105,7 +105,7 @@
 ## 9. PWA、iOS 安全區與快取
 
 - 頂部元素須有 `pt-[max(...,env(safe-area-inset-top))]`（避開瀏海／動態島）；底部浮動元素須有 `bottom-[calc(...+env(safe-area-inset-bottom,0px))]`（避開 Home Bar）。
-- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v27`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
+- **Service Worker 版本遞增**：修改 Modal 或重要 UI 後，必須遞增 `public/sw.js` 的 `CACHE_NAME`（目前 `workout-pwa-v28`，靜態快取 `workout-static-v3`），並維持 `skipWaiting()` 與清理舊快取。
 - **離線行為**：離線只能瀏覽（畫面來自 SW 的 HTML／靜態檔，資料來自 `cloud.ts` 的唯讀快取），寫入一律需要連線。文案不得宣稱「離線紀錄」。
 - **安全更新**：新 HTML 只在它引用的靜態檔全部到齊後才寫入快取；抓不到新版時沿用舊版離線頁，連首頁都沒有就不啟用新版。最近 3 個訓練頁會一起帶到新版。行為由 `src/lib/service-worker.test.ts` 驗證。
 - 新版啟用後自動重新整理，但訓練頁、輸入中、彈窗開啟或 `aria-busy="true"`（匯入／匯出中）時延後，等使用者離開 App 再套用。長時間執行的操作請標 `aria-busy`。

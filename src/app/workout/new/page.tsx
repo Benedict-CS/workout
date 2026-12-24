@@ -25,7 +25,7 @@ import {
   upsertCloudSets,
 } from "@/lib/db/cloud";
 import { deleteSessionAndReconcile, getPreviousSessionTemplate } from "@/lib/db/crud";
-import { cleanSessionTitle, getLocalDateString, groupSetsIntoExerciseBlocks, isWarmupOrActivationSet, normalizeSessionSets } from "@/lib/workout-utils";
+import { getLocalDateString, groupSetsIntoExerciseBlocks, isWarmupOrActivationSet, normalizeSessionSets } from "@/lib/workout-utils";
 import { isSetDone } from "@/lib/workout-page-helpers";
 import { stopRestTimer } from "@/lib/rest-timer";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
@@ -618,7 +618,7 @@ function NewWorkoutForm() {
         </div>
       </div>
 
-      {/* ⚡ 進行中訓練防呆提醒橫幅 (醒目脈衝光暈) */}
+      {/* ⚡ 進行中訓練提醒橫幅 */}
       {existingActiveSession && (
         <div className="relative overflow-hidden bg-gradient-to-r from-amber-500/15 via-[#121520] to-amber-500/10 border-2 border-amber-500/60 rounded-2xl p-4 shadow-[0_0_25px_rgba(245,158,11,0.25)] space-y-3 animate-in fade-in slide-in-from-top-2 duration-300">
           <div className="flex items-center justify-between">
@@ -627,31 +627,17 @@ function NewWorkoutForm() {
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500"></span>
               </span>
-              <span className="text-xs font-black text-amber-300 uppercase tracking-wider flex items-center gap-1">
-                <span>⚡</span>
-                <span>進行中訓練防呆提醒</span>
+              <span className="text-xs font-black text-amber-300 tracking-wider">
+                還有一場訓練沒完成
               </span>
             </div>
-            <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/50 px-2 py-0.5 rounded-full font-black animate-pulse">
-              LIVE 進行中
-            </span>
           </div>
 
           <div>
             <h3 className="text-sm sm:text-base font-black text-white leading-snug">
-              ⚡ 您目前有一場進行中的訓練：【{existingActiveSession.target_muscle}】(
-              {existingActiveSession.location || "未指定地點"})，是否直接返回？
+              {existingActiveSession.target_muscle} · {existingActiveSession.location || "未指定地點"}
             </h3>
-            <p className="text-xs text-gray-400 mt-1 flex items-center gap-2">
-              <span>📅 日期：{existingActiveSession.date}</span>
-              <span>•</span>
-              <span className="truncate max-w-[200px]">
-                {cleanSessionTitle(
-                  existingActiveSession.display_title,
-                  existingActiveSession.target_muscle
-                )}
-              </span>
-            </p>
+            <p className="text-xs text-gray-400 mt-1">{existingActiveSession.date}</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -659,7 +645,7 @@ function NewWorkoutForm() {
               href={`/workout/${existingActiveSession.id}`}
               className="w-full bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-black text-xs font-black py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-amber-500/30 active:scale-[0.98] transition-all cursor-pointer"
             >
-              <span>一鍵返回繼續訓練</span>
+              <span>繼續訓練</span>
               <ArrowRight className="w-4 h-4 stroke-[3]" />
             </Link>
             <button
@@ -668,7 +654,7 @@ function NewWorkoutForm() {
               onClick={handleEndExistingAndStartNew}
               className="w-full bg-[#181b26] hover:bg-rose-500/10 disabled:opacity-50 border border-[#262b3d] hover:border-rose-500/40 text-gray-300 hover:text-rose-300 text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
             >
-              <span>{isEndingOld ? "處理中..." : "結束舊場次開新訓練"}</span>
+              <span>{isEndingOld ? "處理中..." : "結束那場，開新訓練"}</span>
             </button>
           </div>
         </div>
