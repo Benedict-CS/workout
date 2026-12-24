@@ -9,7 +9,9 @@ import type { WorkoutSession } from "@/lib/types";
 export function useSessionNotes(
   sessionRef: RefObject<WorkoutSession | null>,
   setSession: Dispatch<SetStateAction<WorkoutSession | null>>,
-  saveSession: (session: WorkoutSession) => Promise<void>
+  saveSession: (session: WorkoutSession) => Promise<void>,
+  /** 結算／離開儲存中為 true：備註已併入那次寫入，不可再送出仍是「進行中」的場次 */
+  isFinishingRef: RefObject<boolean>
 ) {
   const [sessionNotes, setSessionNotes] = useState<string>("");
   const latestSessionNotesRef = useRef<string>("");
@@ -22,7 +24,7 @@ export function useSessionNotes(
     latestSessionNotesRef.current = newNotes;
     setSessionNotes(newNotes);
     const session = sessionRef.current;
-    if (!session) return;
+    if (!session || isFinishingRef.current) return;
     const previousNotes = session.notes;
     if (newNotes === (previousNotes || "")) {
       sessionNotesDirtyRef.current = false;

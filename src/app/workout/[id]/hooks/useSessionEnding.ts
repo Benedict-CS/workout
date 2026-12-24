@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { deleteSessionAndReconcile } from "@/lib/db/crud";
@@ -34,6 +34,8 @@ interface UseSessionEndingArgs {
   leavingRef: RefObject<boolean>;
   latestSessionNotesRef: RefObject<string>;
   sessionNotesDirtyRef: RefObject<boolean>;
+  /** 防連點結算；備註自動儲存也靠它暫停 */
+  isFinishingRef: RefObject<boolean>;
   writes: WriteQueue;
   isSetCompleted: (s: SetItem) => boolean;
   applySets: (next: SetItem[]) => void;
@@ -53,6 +55,7 @@ export function useSessionEnding({
   leavingRef,
   latestSessionNotesRef,
   sessionNotesDirtyRef,
+  isFinishingRef,
   writes,
   isSetCompleted,
   applySets,
@@ -66,8 +69,7 @@ export function useSessionEnding({
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [summaryReportData, setSummaryReportData] = useState<SessionSummaryReport | null>(null);
 
-  // 防連點結算
-  const isFinishingRef = useRef(false);
+  // 儲存中：page 以此鎖住整頁操作
   const [isFinishing, setIsFinishing] = useState(false);
 
   // 沒填任何數字的空白組

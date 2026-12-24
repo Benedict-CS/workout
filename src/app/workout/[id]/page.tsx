@@ -108,6 +108,7 @@ export default function WorkoutDetailPage({
   const setsRef = useRef<SetItem[]>([]);
   const sessionRef = useRef<WorkoutSession | null>(null);
   const writes = useWriteQueue();
+  const isFinishingRef = useRef(false);
 
   const [summaryCopyToast, setSummaryCopyToast] = useState<string | null>(null);
 
@@ -156,7 +157,7 @@ export default function WorkoutDetailPage({
     setShowSessionNotesCard,
     sessionNotesSavedToast,
     handleSaveSessionNotes,
-  } = useSessionNotes(sessionRef, setSession, writes.saveSession);
+  } = useSessionNotes(sessionRef, setSession, writes.saveSession, isFinishingRef);
 
   // 替換動作 Modal (state / 開啟 / 確認替換 handler 都在 hook 內)
   const swap = useExerciseSwap({
@@ -304,6 +305,7 @@ export default function WorkoutDetailPage({
     leavingRef,
     latestSessionNotesRef,
     sessionNotesDirtyRef,
+    isFinishingRef,
     writes,
     isSetCompleted,
     applySets,
@@ -779,7 +781,12 @@ export default function WorkoutDetailPage({
   const timingText = formatSessionTiming(getSessionTiming(session, sets));
 
   return (
-    <div className="space-y-4 pb-16 max-w-3xl lg:max-w-4xl mx-auto">
+    // 結算／離開儲存中鎖住整頁：此時再打勾、改組數或換場地，較晚送出的寫入會與結算結果不一致
+    // （組數只存在雲端、或把場次改回進行中）。pointer-events-none 給不支援 inert 的舊版 iOS
+    <div
+      inert={isFinishing}
+      className={`space-y-4 pb-16 max-w-3xl lg:max-w-4xl mx-auto ${isFinishing ? "pointer-events-none" : ""}`}
+    >
       {/* 頂部導覽列 — 手機版改為上下兩列佈局避免擠壓 */}
       <WorkoutHeader
         id={id}
