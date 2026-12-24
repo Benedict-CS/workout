@@ -36,6 +36,8 @@ import {
   groupSetsIntoExerciseBlocks,
   getLocalDateString,
 } from "@/lib/workout-utils";
+import { computeSetIntervals, formatSessionTiming, getSessionTiming } from "@/lib/set-timing";
+import { formatRestTime } from "@/lib/rest-timer";
 import type { WorkoutSession, SetItem, Exercise } from "@/lib/types";
 
 interface MonthGroupData {
@@ -830,6 +832,8 @@ export default function HomePage() {
                 const computedIdx = monthlyIndicesMap.get(sess.id) || sess.monthly_index;
                 const cleanedTitle = cleanSessionTitle(sess.display_title, sess.target_muscle, computedIdx);
                 const primaryMuscle = getPrimaryMuscle(sess.target_muscle);
+                const timingText = formatSessionTiming(getSessionTiming(sess, sessSets));
+                const intervals = isExpanded ? computeSetIntervals(sessSets) : null;
 
                 return (
                   <div
@@ -898,6 +902,9 @@ export default function HomePage() {
                                   )}
                                 </span>
                               )
+                            )}
+                            {timingText && (
+                              <span className="text-[11px] sm:text-xs text-gray-400 font-medium">{timingText}</span>
                             )}
                           </div>
 
@@ -1025,6 +1032,7 @@ export default function HomePage() {
                                       }
 
                                       const isPending = sess.status === "in_progress" && st.is_completed === false;
+                                      const interval = intervals?.get(st.id);
 
                                       return (
                                         <div
@@ -1037,6 +1045,11 @@ export default function HomePage() {
                                           {isPending && (
                                             <span className="text-[10px] text-amber-400/90 font-sans font-bold not-italic shrink-0 whitespace-nowrap">
                                               (未完成)
+                                            </span>
+                                          )}
+                                          {interval && (
+                                            <span className="text-[11px] text-gray-400 font-sans shrink-0 whitespace-nowrap">
+                                              間隔 {formatRestTime(interval.seconds)}
                                             </span>
                                           )}
                                         </div>

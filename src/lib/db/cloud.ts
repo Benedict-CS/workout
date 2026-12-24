@@ -1,5 +1,10 @@
 import { withoutTimingMarks } from "@/lib/set-timing";
-import { compareInBodyChronological, compareSessionsChronological } from "@/lib/workout-utils";
+import {
+  compareInBodyChronological,
+  compareSessionsChronological,
+  getExerciseDisplayName,
+} from "@/lib/workout-utils";
+import type { WeeklyBackupTables } from "@/lib/backup-format";
 import type {
   BigThreeRecord,
   BodyWeightRecord,
@@ -1668,6 +1673,57 @@ export async function deleteCloudInBody(id: string): Promise<void> {
   }));
 }
 
+/**
+ * 備份檔的組數可能引用檔內沒有的動作（已刪除或隱藏的動作不會匯出）。
+ * 雲端也沒有時先補一個已刪除的同 id 動作，否則外鍵會擋下整批組數，重試也不會成功。
+ */
+async function createMissingExercises(sets: SetItem[], justWritten: Exercise[] = []): Promise<void> {
+  const needed = new Set(
+    sets.filter((s) => s?.id && s.exercise_id).map((s) => resolveCanonicalExerciseId(s.exercise_id))
+  );
+  for (const e of [...justWritten, ...(cachedSnapshot?.exercises || [])]) needed.delete(e?.id);
+  if (needed.size === 0) return;
+  const { exercisesAll } = await cloudGet<{ exercisesAll: { id: string }[] }>({ mode: "all_ids" });
+  for (const e of exercisesAll) needed.delete(e.id);
+  if (needed.size === 0) return;
+  const now = new Date().toISOString();
+  await cloudPost({
+    action: "upsert_exercises",
+    rows: Array.from(needed, (id) => {
+      const name = getExerciseDisplayName(id);
+      return {
+        id,
+        name: name === "動作" ? "已刪除的動作" : name,
+        muscle_group: "其他",
+        weight_type: "barbell_total",
+        default_notes: null,
+        is_favorite: false,
+        created_at: now,
+        updated_at: now,
+        deleted_at: now,
+      };
+    }),
+  });
+}
+
+/** 還原每週自動備份：資料庫原始列（含已刪除的列）原樣寫回；備份之後新增的紀錄不受影響 */
+export async function importWeeklyBackupToCloud(tables: WeeklyBackupTables): Promise<void> {
+  const BATCH = 1000;
+  const send = async (action: string, rows: { id: string }[]) => {
+    for (let i = 0; i < rows.length; i += BATCH) {
+      await cloudPost({ action, rows: rows.slice(i, i + BATCH) });
+    }
+  };
+  // 組數以外鍵引用動作與場次，必須最後寫
+  await send("upsert_exercises", tables.exercises);
+  await send("upsert_sessions", tables.workout_sessions);
+  await send("upsert_sets", tables.workout_sets);
+  for (const row of tables.big_three_records) await cloudPost({ action: "upsert_big_three", row });
+
+  if (inFlightRefresh) await inFlightRefresh.catch(() => {});
+  await refreshFromCloud(true);
+}
+
 export async function importBackupToCloud(data: {
   sessions?: WorkoutSession[];
   exercises?: Exercise[];
@@ -1705,6 +1761,7 @@ export async function importBackupToCloud(data: {
   }
 
   if (data.sets?.length) {
+    await createMissingExercises(data.sets, data.exercises);
     await upsertCloudSets(data.sets, data.sessions);
   }
 

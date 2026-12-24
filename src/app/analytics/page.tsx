@@ -5,8 +5,10 @@ import { TrendingUp, Trophy } from "lucide-react";
 import { BigThreeCard } from "@/components/analytics/BigThreeCard";
 import { BodyWeightSection } from "@/components/analytics/BodyWeightSection";
 import { InBodySection } from "@/components/analytics/InBodySection";
+import { TimingTrendSection } from "@/components/analytics/TimingTrendSection";
 import { MonthlyTrendSvgChart } from "@/components/charts/NativeCharts";
 import { fetchCloudSnapshot } from "@/lib/db/cloud";
+import { buildTimingTrend, type TimingTrend } from "@/lib/timing-trend";
 import {
   compareInBodyChronological,
   computeBigThreeMaxFromSets,
@@ -46,6 +48,7 @@ export default function AnalyticsPage() {
   const [bigThree, setBigThree] = useState<BigThreeRecord | null>(null);
   const [allTimeStats, setAllTimeStats] = useState<MuscleSessionCounts>(() => countSessionsByMuscle([]));
   const [monthlyTrend, setMonthlyTrend] = useState<MonthBigThreeData[]>([]);
+  const [timingTrend, setTimingTrend] = useState<TimingTrend>({ sessionLengths: [], exercises: [] });
 
   const [bodyWeights, setBodyWeights] = useState<BodyWeightRecord[]>([]);
   const [inbodyList, setInbodyList] = useState<InBodyRecord[]>([]);
@@ -188,6 +191,7 @@ export default function AnalyticsPage() {
         });
       }
       setMonthlyTrend(trendList);
+      setTimingTrend(buildTimingTrend(snap.sessions, snap.sets, allExercises));
     } catch (err: any) {
       if (requestId !== loadRequestId.current) return;
       console.error("Failed to load analytics:", err);
@@ -305,6 +309,8 @@ export default function AnalyticsPage() {
 
       <BodyWeightSection bodyWeights={bodyWeights} bigThree={bigThree} onBigThreeChange={setBigThree} />
       </div>
+
+      <TimingTrendSection trend={timingTrend} />
 
       <InBodySection inbodyList={inbodyList} />
         </>

@@ -14,10 +14,15 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { fetchCloudSnapshot, importBackupToCloud, importParsedMarkdownToCloud } from "@/lib/db/cloud";
+import {
+  fetchCloudSnapshot,
+  importBackupToCloud,
+  importParsedMarkdownToCloud,
+  importWeeklyBackupToCloud,
+} from "@/lib/db/cloud";
 import { exportAllSessionsToMarkdown } from "@/lib/markdown-generator";
 import { parseWorkoutMarkdown } from "@/lib/parser/markdown-parser";
-import { detectBackupFormat } from "@/lib/backup-format";
+import { detectBackupFormat, readWeeklyTables } from "@/lib/backup-format";
 import { getLocalDateString } from "@/lib/workout-utils";
 
 interface Notice {
@@ -114,9 +119,15 @@ export default function SettingsPage() {
     }
     const format = detectBackupFormat(parsed);
     if (format === "weekly") {
-      throw new Error(
-        "這是每週自動備份的檔案，內容是資料庫原始格式，無法在這裡還原，雲端資料沒有變動。此處請使用「匯出 JSON 備份」產生的檔案"
+      const tables = readWeeklyTables(parsed);
+      const active = (rows: any[]) => rows.filter((r) => !r.deleted_at).length;
+      const text = `訓練：${active(tables.workout_sessions)} 場、組數：${active(tables.workout_sets)} 組`;
+      const yes = confirm(
+        `偵測到每週自動備份（${String(parsed.exportedAt || "").slice(0, 10)}）：\n${text}\n\n確定要還原到雲端嗎？\n同一筆紀錄會回到備份當時的內容，備份之後的修改與刪除會被取代。`
       );
+      if (!yes) return null;
+      await importWeeklyBackupToCloud(tables);
+      return { ok: true, text: `已還原至雲端。${text}` };
     }
     if (format !== "app") {
       throw new Error("無效的 JSON 備份格式（缺少 sessions 或 sets）");
@@ -130,7 +141,7 @@ export default function SettingsPage() {
     ].filter(Boolean);
 
     const ok = confirm(
-      `偵測到 JSON 備份：\n${summary.join("\n")}\n\n確定要還原到雲端嗎？\n同一筆紀錄會以備份檔的內容覆蓋，備份之後的修改會被取代。`
+      `偵測到 JSON 備份：\n${summary.join("\n")}\n\n確定要還原到雲端嗎？\n同一筆紀錄會以備份檔的內容覆蓋，備份之後的修改與刪除會被取代。`
     );
     if (!ok) return null;
 

@@ -116,11 +116,12 @@ async function main() {
   assert.equal(timer.consumeRestTimer().status, "finished");
   timer.stopRestTimer();
   assert.equal(timer.takeRestSeconds("s", T0 - 1), 210);
-  assert.equal(timer.takeRestSeconds("s", T0 - 1), null, "used once");
+  assert.equal(timer.takeRestSeconds("s", T0), null, "used once");
+  assert.equal(timer.takeRestSeconds("s", T0), null);
   timer.startRestTimer(180, info);
   now += 95_000;
   timer.stopRestTimer();
-  assert.equal(timer.takeRestSeconds("s", 0), 95, "ended early");
+  assert.equal(timer.takeRestSeconds("s", 1), 95, "ended early");
   timer.startRestTimer(180, info);
   assert.equal(timer.takeRestSeconds("other", 0), null);
   timer.startRestTimer(180, info);
@@ -129,7 +130,20 @@ async function main() {
   timer.startRestTimer(60, info);
   now += 40_000;
   timer.adjustRestTimer(-30);
-  assert.equal(timer.takeRestSeconds("s", 0), 40);
+  assert.equal(timer.takeRestSeconds("s", 2), 40);
+  // 勾錯後取消、或儲存失敗再重勾：上一組相同，仍是同一段休息
+  timer.startRestTimer(150, info);
+  timer.stopRestTimer();
+  timer.clearRestRecord();
+  assert.equal(timer.takeRestSeconds("s", 2), 40, "re-tick keeps the same rest");
+  // 倒數還在跑就打勾：剩下的秒數留給下一組
+  timer.startRestTimer(180, info);
+  now += 60_000;
+  assert.equal(timer.takeRestSeconds("s", now - 60_000), 180);
+  const tickedAt = now;
+  now += 130_000;
+  timer.consumeRestTimer();
+  assert.equal(timer.takeRestSeconds("s", tickedAt), 120, "remaining rest goes to the next set");
   Date.now = realNow;
 
   console.log("set-timing tests passed");

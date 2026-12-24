@@ -446,6 +446,7 @@ export function SingleMetricSvgChart({
   metricName = "數值",
   timeScale = false,
   emptyText = "尚無足夠數據繪製趨勢圖",
+  formatValue = String,
 }: {
   data: SingleSeriesPoint[];
   color?: string;
@@ -454,6 +455,8 @@ export function SingleMetricSvgChart({
   /** X 軸依實際日期比例排列（適合每日量測）；預設為逐筆等距 */
   timeScale?: boolean;
   emptyText?: string;
+  /** 刻度與數值的顯示格式（例如秒數顯示為 3:10） */
+  formatValue?: (value: number) => string;
 }) {
   const [rawHoverIndex, setHoverIndex] = useState<number | null>(null);
   const [chartBoxRef, measuredWidth] = useMeasuredWidth();
@@ -573,7 +576,7 @@ export function SingleMetricSvgChart({
                   fontSize="10"
                   fontFamily="monospace"
                 >
-                  {tick}
+                  {formatValue(tick)}
                 </text>
               </g>
             );
@@ -637,7 +640,7 @@ export function SingleMetricSvgChart({
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="text-gray-400 text-[11px]">{metricName}:</span>
             <strong className="font-bold text-white text-sm" style={{ color }}>
-              {activeItem.value} {unit}
+              {formatValue(activeItem.value)} {unit}
             </strong>
           </div>
         </div>

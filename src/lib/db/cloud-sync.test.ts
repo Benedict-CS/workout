@@ -163,6 +163,10 @@ const since = (m: Map<string, Row>, sinceIso: string) =>
       if (deltaGate) await deltaGate;
       return jsonResponse(data);
     }
+    if (params.mode === "all_ids") {
+      const all = (m: Map<string, Row>) => Array.from(m.values()).map((r) => ({ ...r }));
+      return jsonResponse({ sessionsAll: all(server.sessions), exercisesAll: all(server.exercises), setsAll: all(server.sets) });
+    }
     return jsonResponse({ error: "unknown mode" }, 400);
   }
 
@@ -947,6 +951,42 @@ async function main() {
     for (const c of calls.filter((x) => x.method === "POST")) {
       assert.ok(c.body.rows.every((r: any) => r.id), `${c.body.action} sent a row without id`);
     }
+  });
+
+  await test("backup restore creates exercises missing from the file, so their sets are not rejected", async () => {
+    seedBasic();
+    const snap = await cloud.fetchCloudSnapshot();
+    const orphan = { ...snap.sets[0], id: "orphan", exercise_id: "ex-gone" };
+    calls = [];
+    await cloud.importBackupToCloud({ sessions: snap.sessions, sets: [orphan] });
+    const posts = calls.filter((c) => c.method === "POST");
+    const made = posts.findIndex((c) => c.body.action === "upsert_exercises");
+    assert.ok(made >= 0 && made < posts.findIndex((c) => c.body.action === "upsert_sets"));
+    assert.deepEqual(posts[made].body.rows.map((r: any) => r.id), ["ex-gone"]);
+    assert.ok(server.exercises.get("ex-gone")!.deleted_at, "stays out of the exercise library");
+
+    // Already in the cloud (hidden or deleted): never overwritten
+    server.exercises.set("ex-gone", { ...server.exercises.get("ex-gone")!, name: "原本的名字" });
+    await cloud.importBackupToCloud({ sessions: snap.sessions, sets: [orphan] });
+    assert.equal(server.exercises.get("ex-gone")!.name, "原本的名字");
+  });
+
+  await test("weekly backup rows are written back unchanged, exercises first and sets last", async () => {
+    seedBasic();
+    await cloud.fetchCloudSnapshot();
+    const rows = (m: Map<string, Row>) => Array.from(m.values()).map((r) => ({ ...r }));
+    const strip = (list: Row[]) => list.map(({ updated_at: _, ...r }) => r).sort((a: any, b: any) => (a.id < b.id ? -1 : 1));
+    server.sets.set("dead", { ...setRow("dead", "s1", 9), deleted_at: iso() });
+    server.bigThree.set("big-three-global", { id: "big-three-global", bench_press_kg: 60, squat_kg: 90, deadlift_kg: 90, total_kg: 240, updated_at: iso() });
+    const tables = { workout_sessions: rows(server.sessions), exercises: rows(server.exercises), workout_sets: rows(server.sets), big_three_records: rows(server.bigThree) };
+    resetServer();
+    await cloud.importWeeklyBackupToCloud(tables);
+    assert.deepEqual(strip(rows(server.sessions)), strip(tables.workout_sessions));
+    assert.deepEqual(strip(rows(server.exercises)), strip(tables.exercises));
+    assert.deepEqual(strip(rows(server.sets)), strip(tables.workout_sets));
+    assert.deepEqual(strip(rows(server.bigThree)), strip(tables.big_three_records));
+    const order = calls.filter((c) => c.method === "POST").map((c) => c.body.action);
+    assert.deepEqual(order, ["upsert_exercises", "upsert_sessions", "upsert_sets", "upsert_big_three"]);
   });
 
   await test("markdown import does not duplicate a session whose date or muscle was edited in the app", async () => {

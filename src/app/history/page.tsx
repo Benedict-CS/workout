@@ -55,6 +55,7 @@ import {
   groupSetsIntoExerciseBlocks,
   getLocalDateString,
 } from "@/lib/workout-utils";
+import { formatSessionTiming, getSessionTiming } from "@/lib/set-timing";
 import type { WorkoutSession, SetItem, Exercise, BigThreeRecord } from "@/lib/types";
 
 const LIST_PAGE_SIZE = 40;
@@ -793,6 +794,7 @@ export default function HistoryPage() {
 
                   const normalizedSessSets = normalizeSessionSets(sessSets, s.target_muscle, s.display_title);
                   const formalSets = normalizedSessSets.filter((st) => !isWarmupOrActivationSet(st));
+                  const timingText = formatSessionTiming(getSessionTiming(s, sessSets));
 
                   // 依實際訓練順序提取每個動作段落與最高重量 (支援同一動作在開頭與結尾分開出現)
                   const blockSummaries = groupSetsIntoExerciseBlocks(normalizedSessSets).map((block, bIdx) => {
@@ -851,6 +853,12 @@ export default function HistoryPage() {
                                     </span>
                                   )}
                                 </span>
+                              </>
+                            )}
+                            {timingText && (
+                              <>
+                                <span className="text-gray-500">•</span>
+                                <span className="text-[11px]">{timingText}</span>
                               </>
                             )}
                           </div>
@@ -1094,6 +1102,7 @@ export default function HistoryPage() {
                 const sessSets = setsBySession.get(s.id) || [];
                 const normalized = normalizeSessionSets(sessSets, s.target_muscle, s.display_title);
                 const blockCount = groupSetsIntoExerciseBlocks(normalized).length;
+                const timingText = formatSessionTiming(getSessionTiming(s, sessSets));
 
                 return (
                   <div
@@ -1138,6 +1147,12 @@ export default function HistoryPage() {
                               <MapPin className="w-2.5 h-2.5" />
                               {s.location}
                             </span>
+                          </>
+                        )}
+                        {timingText && (
+                          <>
+                            <span>•</span>
+                            <span>{timingText}</span>
                           </>
                         )}
                       </div>

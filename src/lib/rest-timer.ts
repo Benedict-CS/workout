@@ -68,11 +68,25 @@ function updateRestSeconds(seconds: (r: RestRecord) => number) {
   } catch {}
 }
 
-/** 取出並清掉這次休息的秒數；別場訓練、或上一組打勾之前的休息不算 */
+/** 最近一次取出的休息：勾錯、取消或儲存失敗後重新打勾時，仍是同一段休息 */
+let lastTaken: { sessionId: string; notBeforeMs: number; seconds: number } | null = null;
+
+/** 打勾時取出這次休息的秒數；別場訓練、或上一組打勾之前的休息不算 */
 export function takeRestSeconds(sessionId: string, notBeforeMs: number): number | null {
   const r = readRestRecord();
   clearRestRecord();
-  return r && r.sessionId === sessionId && r.startedAt >= notBeforeMs ? r.seconds : null;
+  const now = Date.now();
+  const remaining = peekRestSeconds();
+  if (r && r.sessionId === sessionId && remaining !== null) {
+    // 倒數還在跑就打勾：計時器不重啟，剩下的秒數就是下一組的休息
+    try {
+      localStorage.setItem(RECORD_KEY, JSON.stringify({ sessionId, startedAt: now, seconds: remaining }));
+    } catch {}
+  }
+  if (lastTaken?.sessionId === sessionId && lastTaken.notBeforeMs === notBeforeMs) return lastTaken.seconds;
+  if (!r || r.sessionId !== sessionId || r.startedAt < notBeforeMs) return null;
+  lastTaken = { sessionId, notBeforeMs, seconds: r.seconds };
+  return r.seconds;
 }
 
 export function clearRestRecord() {
